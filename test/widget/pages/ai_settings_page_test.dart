@@ -1799,5 +1799,96 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(UserGuidePage), findsOneWidget);
     });
+
+    testWidgets(
+        'deleting a service preserves its API key when saving settings fails',
+        (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      final failingSettings = _FailingSaveSettingsService(prefs);
+      addTearDown(failingSettings.dispose);
+
+      await APIKeyManager()
+          .saveProviderApiKey('p_default', 'sk-default-123456');
+      await APIKeyManager().saveProviderApiKey('p_alt', 'sk-alt-key-123456');
+      await failingSettings.saveMultiAISettings(
+        const MultiAISettings(
+          providers: [
+            AIProviderSettings(
+              id: 'p_default',
+              name: '默认服务',
+              apiUrl: 'https://open.bigmodel.cn/api/paas/v4',
+              model: 'glm-4-flash',
+            ),
+            AIProviderSettings(
+              id: 'p_alt',
+              name: '备选服务',
+              apiUrl: 'https://api.deepseek.com/v1',
+              model: 'deepseek-chat',
+            ),
+          ],
+          currentProviderId: 'p_default',
+        ),
+      );
+
+      await tester.pumpWidget(_wrap(failingSettings, memoryService));
+      await tester.pumpAndSettle();
+      await _openServiceConfig(tester);
+      final l10n = _l10n(tester);
+
+      failingSettings.saveMultiError = StateError('模拟删除保存失败');
+
+      final altTile = find.byKey(const ValueKey('ai_provider_tile_p_alt'));
+      await _scrollTo(tester, altTile);
+      await tester.tap(
+        find.descendant(
+          of: altTile,
+          matching: find.byIcon(Icons.more_vert),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text(l10n.delete).last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text(l10n.delete).last);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining(
+          l10n.saveSettingsError('Bad state: 模拟删除保存失败'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        failingSettings.multiAISettings.providers.any((p) => p.id == 'p_alt'),
+        isTrue,
+      );
+      expect(
+        await APIKeyManager().hasValidProviderApiKey('p_alt'),
+        isTrue,
+      );
+
+      failingSettings.saveMultiError = null;
+      await tester.tap(
+        find.descendant(
+          of: altTile,
+          matching: find.byIcon(Icons.more_vert),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l10n.delete).last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l10n.delete).last);
+      await tester.pumpAndSettle();
+
+      expect(
+        failingSettings.multiAISettings.providers.any((p) => p.id == 'p_alt'),
+        isFalse,
+      );
+      expect(
+        await APIKeyManager().hasValidProviderApiKey('p_alt'),
+        isFalse,
+      );
+    });
   });
 }

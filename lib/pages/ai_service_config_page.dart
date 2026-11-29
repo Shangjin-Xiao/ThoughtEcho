@@ -323,15 +323,27 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
     if (newName == null || newName.isEmpty || newName == provider.name) return;
     if (!mounted) return;
 
-    await context.read<SettingsService>().saveMultiAISettings(
-          _multiSettings.copyWith(
-            providers: _multiSettings.providers
-                .map(
-                  (p) => p.id == provider.id ? p.copyWith(name: newName) : p,
-                )
-                .toList(growable: false),
-          ),
-        );
+    try {
+      await context.read<SettingsService>().saveMultiAISettings(
+            _multiSettings.copyWith(
+              providers: _multiSettings.providers
+                  .map(
+                    (p) => p.id == provider.id ? p.copyWith(name: newName) : p,
+                  )
+                  .toList(growable: false),
+            ),
+          );
+    } catch (e, stack) {
+      logError(
+        '重命名 AI 服务失败: $e',
+        error: e,
+        stackTrace: stack,
+        source: 'AIServiceConfigPage._rename',
+      );
+      if (!mounted) return;
+      AppSnackBar.error(context, l10n.saveSettingsError(e.toString()));
+      return;
+    }
     if (!mounted) return;
     setState(_reload);
     AppSnackBar.success(context, l10n.presetRenamed(newName));
@@ -361,12 +373,32 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
     );
     if (confirmed != true || !mounted) return;
 
-    await APIKeyManager().removeProviderApiKey(provider.id);
+    try {
+      await context.read<SettingsService>().saveMultiAISettings(
+            _multiSettings.withoutProvider(provider.id),
+          );
+    } catch (e, stack) {
+      logError(
+        '删除 AI 服务配置失败: $e',
+        error: e,
+        stackTrace: stack,
+        source: 'AIServiceConfigPage._delete',
+      );
+      if (!mounted) return;
+      AppSnackBar.error(context, l10n.saveSettingsError(e.toString()));
+      return;
+    }
 
-    if (!mounted) return;
-    await context.read<SettingsService>().saveMultiAISettings(
-          _multiSettings.withoutProvider(provider.id),
-        );
+    try {
+      await APIKeyManager().removeProviderApiKey(provider.id);
+    } catch (e, stack) {
+      logError(
+        '清理已删除 AI 服务的密钥失败: $e',
+        error: e,
+        stackTrace: stack,
+        source: 'AIServiceConfigPage._delete',
+      );
+    }
 
     if (!mounted) return;
     setState(_reload);
