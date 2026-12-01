@@ -1,0 +1,119 @@
+name: Export Play App Signing Key (Temporary)
+on:
+  workflow_dispatch:
+    inputs:
+      encryption_public_key_base64:
+        description: 'Base64 of encryption_public_key.pem from Play Console (public key only)'
+        required: true
+        type: string
+      pepk_sha256:
+        description: 'Expected SHA-256 of official pepk.jar (change only if Google rotated it)'
+        required: false
+        default: 'aaccc0774b240aa5304bdad2a49865e92f229ca73209ecb6eaafe75dc858e24e'
+        type: string
+
+permissions: {}
+
+jobs:
+  export-key:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Setup Java 17 (matches flutter-release-build.yml)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Download official pepk.jar and export encrypted signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          ENCRYPTION_KEY_BASE64: ${{ inputs.encryption_public_key_base64 }}
+          PEPK_SHA256: ${{ inputs.pepk_sha256 }}
+          PEPK_JAR: ${{ runner.temp }}/pepk.jar
+          ENCRYPTION_KEY_PATH: ${{ runner.temp }}/encryption_public_key.pem
+          KEYSTORE_FILE: ${{ runner.temp }}/upload-keystore.jks
+          OUTPUT_FILE: ${{ runner.temp }}/output.zip
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+
+          cleanup() {
+            rm -f "$KEYSTORE_FILE" "$ENCRYPTION_KEY_PATH" "$PEPK_JAR"
+          }
+          trap cleanup EXIT
+
+          for secret_name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_PASSWORD KEY_ALIAS; do
+            if [[ -z "${!secret_name:-}" ]]; then
+              echo "::error::Missing required secret: $secret_name"
+              exit 1
+            fi
+          done
+
+          printf '%s' "$ENCRYPTION_KEY_BASE64" | tr -d '[:space:]' | base64 --decode > "$ENCRYPTION_KEY_PATH"
+          if ! openssl pkey -pubin -inform PEM -in "$ENCRYPTION_KEY_PATH" -noout 2>/dev/null; then
+            echo "::error::encryption_public_key_base64 is not a valid PEM public key"
+            exit 1
+          fi
+
+          curl -fsSL -o "$PEPK_JAR" "https://www.gstatic.com/play-apps-publisher-rapid/signing-tool/prod/pepk.jar"
+          actual_sha256="$(sha256sum "$PEPK_JAR" | awk '{print $1}')"
+          if [[ -n "$PEPK_SHA256" && "$actual_sha256" != "$PEPK_SHA256" ]]; then
+            echo "::error::pepk.jar SHA-256 mismatch (got: $actual_sha256, expected: $PEPK_SHA256)"
+            exit 1
+          fi
+
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$KEYSTORE_FILE"
+          if [[ ! -s "$KEYSTORE_FILE" ]]; then
+            echo "::error::Decoded keystore is empty"
+            exit 1
+          fi
+
+          echo "=== Keystore Public Certificate Fingerprints (verify vs GitHub Release APK) ==="
+          LC_ALL=C keytool -list -v \
+            -keystore "$KEYSTORE_FILE" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -alias "$KEY_ALIAS" \
+            | grep -E '^(Alias name:|Owner:|Valid from:|[[:space:]]+SHA1:|[[:space:]]+SHA256:)'
+
+          java -jar "$PEPK_JAR" \
+            --keystore="$KEYSTORE_FILE" \
+            --alias="$KEY_ALIAS" \
+            --output="$OUTPUT_FILE" \
+            --include-cert \
+            --rsa-aes-encryption \
+            --encryption-key-path="$ENCRYPTION_KEY_PATH" \
+            --keystore-pass="$KEYSTORE_PASSWORD" \
+            --key-pass="$KEY_PASSWORD"
+
+          rm -f "$KEYSTORE_FILE"
+
+          if [[ ! -s "$OUTPUT_FILE" ]]; then
+            echo "::error::output.zip was not generated"
+            exit 1
+          fi
+          zip_entries="$(jar tf "$OUTPUT_FILE" | sort)"
+          echo "=== output.zip contents ==="
+          echo "$zip_entries"
+          if ! grep -qx 'encryptedPrivateKey' <<< "$zip_entries" || ! grep -qx 'certificate.pem' <<< "$zip_entries"; then
+            echo "::error::Unexpected output.zip contents"
+            exit 1
+          fi
+
+      - name: Upload encrypted Play signing key (DELETE IMMEDIATELY AFTER DOWNLOAD)
+        uses: actions/upload-artifact@v7
+        with:
+          name: play-signing-output
+          path: ${{ runner.temp }}/output.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Cleanup temp files
+        if: always()
+        run: rm -f "${{ runner.temp }}/upload-keystore.jks" "${{ runner.temp }}/output.zip" "${{ runner.temp }}/encryption_public_key.pem" "${{ runner.temp }}/pepk.jar"
