@@ -301,8 +301,9 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
           decoration: InputDecoration(
             labelText: l10n.presetName,
             border: OutlineInputBorder(
-              borderRadius:
-                  BorderRadius.circular(AppShapeTokens.of(context).inputRadius),
+              borderRadius: BorderRadius.circular(
+                AppShapeTokens.of(context).inputRadius,
+              ),
             ),
           ),
         ),
@@ -327,9 +328,8 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
       await context.read<SettingsService>().saveMultiAISettings(
             _multiSettings.copyWith(
               providers: _multiSettings.providers
-                  .map(
-                    (p) => p.id == provider.id ? p.copyWith(name: newName) : p,
-                  )
+                  .map((p) =>
+                      p.id == provider.id ? p.copyWith(name: newName) : p)
                   .toList(growable: false),
             ),
           );
@@ -389,6 +389,12 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
       return;
     }
 
+    // Reload immediately so concurrent actions (e.g., routing mode edits)
+    // cannot save stale provider data while API key cleanup is awaited.
+    if (mounted) {
+      setState(_reload);
+    }
+
     try {
       await APIKeyManager().removeProviderApiKey(provider.id);
     } catch (e, stack) {
@@ -398,10 +404,15 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
         stackTrace: stack,
         source: 'AIServiceConfigPage._delete',
       );
+      if (!mounted) return;
+      AppSnackBar.warning(
+        context,
+        l10n.presetDeletedKeyCleanupFailed(provider.name),
+      );
+      return;
     }
 
     if (!mounted) return;
-    setState(_reload);
     AppSnackBar.info(context, l10n.presetDeleted(provider.name));
   }
 
@@ -440,9 +451,8 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
   }
 
   void _openUserGuide() {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const UserGuidePage()),
-    );
+    Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => const UserGuidePage()));
   }
 
   // --- UI ---
@@ -594,10 +604,7 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
     );
   }
 
-  Widget _buildProviderTile(
-    BuildContext context,
-    AIProviderSettings provider,
-  ) {
+  Widget _buildProviderTile(BuildContext context, AIProviderSettings provider) {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final semantic = AppSemanticColors.of(context);
@@ -624,9 +631,7 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
       ),
       title: Row(
         children: [
-          Flexible(
-            child: Text(provider.name, overflow: TextOverflow.ellipsis),
-          ),
+          Flexible(child: Text(provider.name, overflow: TextOverflow.ellipsis)),
           if (isCurrent) ...[
             const SizedBox(width: 8),
             _Badge(
@@ -937,8 +942,9 @@ class _Badge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
         color: background,
-        borderRadius:
-            BorderRadius.circular(AppShapeTokens.of(context).buttonRadius),
+        borderRadius: BorderRadius.circular(
+          AppShapeTokens.of(context).buttonRadius,
+        ),
       ),
       child: Text(
         label,
@@ -1159,10 +1165,7 @@ Widget _buildProviderOptionTile({
       Icons.dns_outlined,
       color: isSelected ? theme.colorScheme.primary : null,
     ),
-    title: Text(
-      provider.name,
-      overflow: TextOverflow.ellipsis,
-    ),
+    title: Text(provider.name, overflow: TextOverflow.ellipsis),
     subtitle: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

@@ -1850,7 +1850,7 @@ void main() {
       await tester.tap(find.text(l10n.delete).last);
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text(l10n.delete).last);
+      await tester.tap(find.widgetWithText(TextButton, l10n.delete));
       await tester.pumpAndSettle();
 
       expect(
@@ -1878,7 +1878,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text(l10n.delete).last);
       await tester.pumpAndSettle();
-      await tester.tap(find.text(l10n.delete).last);
+      await tester.tap(find.widgetWithText(TextButton, l10n.delete));
       await tester.pumpAndSettle();
 
       expect(
@@ -1888,6 +1888,108 @@ void main() {
       expect(
         await APIKeyManager().hasValidProviderApiKey('p_alt'),
         isFalse,
+      );
+    });
+
+    testWidgets(
+        'deleting a service shows warning when API key cleanup fails after saving removal',
+        (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      final settings = SettingsService(prefs);
+      addTearDown(settings.dispose);
+
+      // Override secure storage fake so write fails during key cleanup
+      final store = <String, String>{};
+      var failWrites = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_secureStorageChannel, (call) async {
+        final args = (call.arguments as Map?)?.cast<String, dynamic>() ?? {};
+        switch (call.method) {
+          case 'read':
+            return store[args['key'] as String];
+          case 'readAll':
+            return Map<String, String>.from(store);
+          case 'write':
+            if (failWrites) {
+              throw PlatformException(
+                code: 'WRITE_FAILED',
+                message: '模拟密钥清理失败',
+              );
+            }
+            store[args['key'] as String] = args['value'] as String;
+            return null;
+          case 'delete':
+            store.remove(args['key'] as String);
+            return null;
+          case 'deleteAll':
+            store.clear();
+            return null;
+          case 'containsKey':
+            return store.containsKey(args['key'] as String);
+          default:
+            return null;
+        }
+      });
+
+      await APIKeyManager()
+          .saveProviderApiKey('p_default', 'sk-default-123456');
+      await APIKeyManager().saveProviderApiKey('p_alt', 'sk-alt-key-123456');
+      await settings.saveMultiAISettings(
+        const MultiAISettings(
+          providers: [
+            AIProviderSettings(
+              id: 'p_default',
+              name: '默认服务',
+              apiUrl: 'https://open.bigmodel.cn/api/paas/v4',
+              model: 'glm-4-flash',
+            ),
+            AIProviderSettings(
+              id: 'p_alt',
+              name: '备选服务',
+              apiUrl: 'https://api.deepseek.com/v1',
+              model: 'deepseek-chat',
+            ),
+          ],
+          currentProviderId: 'p_default',
+        ),
+      );
+
+      await tester.pumpWidget(_wrap(settings, memoryService));
+      await tester.pumpAndSettle();
+      await _openServiceConfig(tester);
+      final l10n = _l10n(tester);
+
+      failWrites = true;
+      final altTile = find.byKey(const ValueKey('ai_provider_tile_p_alt'));
+      await _scrollTo(tester, altTile);
+      await tester.tap(
+        find.descendant(
+          of: altTile,
+          matching: find.byIcon(Icons.more_vert),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text(l10n.delete).last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, l10n.delete));
+      await tester.pumpAndSettle();
+
+      expect(
+        settings.multiAISettings.providers.any((p) => p.id == 'p_alt'),
+        isFalse,
+      );
+      expect(
+        find.textContaining(l10n.presetDeletedKeyCleanupFailed('备选服务')),
+        findsOneWidget,
+      );
+      expect(
+        find.text(l10n.presetDeleted('备选服务')),
+        findsNothing,
+      );
+      expect(
+        await APIKeyManager().hasValidProviderApiKey('p_alt'),
+        isTrue,
       );
     });
   });
