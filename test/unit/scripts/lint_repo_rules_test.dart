@@ -920,6 +920,408 @@ Future<void> runCalls(AIService ai, SyncService sync, DateTime now) async {
     );
   });
 
+  group('Wave 1 architectural & hygiene rules', () {
+    test(
+      'no-ui-italic blocks FontStyle.italic in UI widgets/pages while exempting markdown/update dialog, utils, and ignore directives',
+      () async {
+        await initGitRepo();
+
+        await _writeFile(
+          tempDir,
+          'lib/pages/italic_demo_page.dart',
+          '''
+import 'package:flutter/material.dart';
+
+Text buildItalic() => const Text(
+      'demo',
+      style: TextStyle(fontStyle: FontStyle.italic),
+    );
+
+Text buildAllowedWithIgnore() => const Text(
+      'allowed',
+      style: TextStyle(fontStyle: FontStyle.italic), // ignore: repo_lint
+    );
+''',
+        );
+
+        await _writeFile(
+          tempDir,
+          'lib/widgets/enhanced_markdown_widgets.dart',
+          '''
+import 'package:flutter/material.dart';
+
+const markdownItalic = FontStyle.italic;
+''',
+        );
+
+        await _writeFile(
+          tempDir,
+          'lib/widgets/update_dialog.dart',
+          '''
+import 'package:flutter/material.dart';
+
+const updateEmItalic = FontStyle.italic;
+''',
+        );
+
+        await _writeFile(
+          tempDir,
+          'lib/utils/delta_rich_text_parser.dart',
+          '''
+import 'package:flutter/material.dart';
+
+const richParserItalic = FontStyle.italic;
+''',
+        );
+
+        final result = await runLint([
+          '--files',
+          './lib/pages/italic_demo_page.dart',
+          './lib/widgets/enhanced_markdown_widgets.dart',
+          './lib/widgets/update_dialog.dart',
+          './lib/utils/delta_rich_text_parser.dart',
+        ]);
+        expect(result.exitCode, equals(1));
+        final err = result.stderr as String;
+        expect(
+          err,
+          contains('lib/pages/italic_demo_page.dart:5 [no-ui-italic]'),
+        );
+        expect(err, isNot(contains('italic_demo_page.dart:10')));
+        expect(err, isNot(contains('enhanced_markdown_widgets.dart')));
+        expect(err, isNot(contains('update_dialog.dart')));
+        expect(err, isNot(contains('delta_rich_text_parser.dart')));
+      },
+    );
+
+    test(
+      'no-new-web-code blocks new *_web.dart files and new kIsWeb in lib/ and test/ while ignoring untouched legacy kIsWeb lines in incremental diff',
+      () async {
+        await initGitRepo();
+
+        // Commit a legacy file containing kIsWeb so we can verify incremental edits elsewhere do not trigger.
+        await _writeFile(
+          tempDir,
+          'lib/services/legacy_platform.dart',
+          '''
+const bool kIsWeb = false;
+
+bool isDesktopPlatform() {
+  if (kIsWeb) return false;
+  return true;
+}
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/utils/platform_helper_web.dart',
+          '''
+String platformLabel() => 'web';
+''',
+        );
+        await _git(tempDir.path, [
+          'add',
+          'lib/services/legacy_platform.dart',
+          'lib/utils/platform_helper_web.dart',
+        ]);
+        await _git(
+            tempDir.path, ['commit', '-m', 'chore: baseline legacy web']);
+
+        // Edit an unrelated line in legacy_platform.dart and add new web code elsewhere.
+        await _writeFile(
+          tempDir,
+          'lib/services/legacy_platform.dart',
+          '''
+const bool kIsWeb = false;
+
+bool isDesktopPlatform() {
+  if (kIsWeb) return false;
+  return true;
+}
+
+String nonWebHelper() => 'native';
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/services/new_feature_web.dart',
+          '''
+String newWebStub() => 'nope';
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/pages/new_web_check_page.dart',
+          '''
+import 'package:flutter/foundation.dart' show kIsWeb;
+
+bool checkWeb() => kIsWeb;
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'test/unit/new_web_usage_test.dart',
+          '''
+import 'package:flutter/foundation.dart' show kIsWeb;
+
+void main() {
+  final onWeb = kIsWeb;
+}
+''',
+        );
+
+        await _git(tempDir.path, [
+          'add',
+          'lib/services/legacy_platform.dart',
+          'lib/services/new_feature_web.dart',
+          'lib/pages/new_web_check_page.dart',
+          'test/unit/new_web_usage_test.dart',
+        ]);
+
+        final stagedResult = await runLint(['--staged']);
+        expect(stagedResult.exitCode, equals(1));
+        final err = stagedResult.stderr as String;
+        expect(err, isNot(contains('legacy_platform.dart')));
+        expect(
+          err,
+          contains('lib/services/new_feature_web.dart:1 [no-new-web-code]'),
+        );
+        expect(
+          err,
+          contains('lib/pages/new_web_check_page.dart:1 [no-new-web-code]'),
+        );
+        expect(
+          err,
+          contains('lib/pages/new_web_check_page.dart:3 [no-new-web-code]'),
+        );
+        expect(
+          err,
+          contains('test/unit/new_web_usage_test.dart:1 [no-new-web-code]'),
+        );
+        expect(
+          err,
+          contains('test/unit/new_web_usage_test.dart:4 [no-new-web-code]'),
+        );
+
+        final legacyWebHelperCheck = await runLint([
+          '--files',
+          './lib/utils/platform_helper_web.dart',
+        ]);
+        expect(legacyWebHelperCheck.exitCode, equals(0));
+      },
+    );
+
+    test(
+      'no-ai-sentry-network-tracing blocks SentryNetworkTracing in AI/OpenAI/Agent paths while allowing general network paths',
+      () async {
+        await initGitRepo();
+
+        await _writeFile(
+          tempDir,
+          'lib/services/ai_service.dart',
+          '''
+void attach(dynamic dio) {
+  SentryNetworkTracing.addToGeneralDioIfEnabled(dio);
+}
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/services/openai_stream_service.dart',
+          '''
+void attach(dynamic dio) {
+  SentryNetworkTracing.addToGeneralDioIfEnabled(dio);
+}
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/services/agent_tools/web_fetch_tool.dart',
+          '''
+void attach(dynamic dio) {
+  SentryNetworkTracing.addToGeneralDioIfEnabled(dio);
+}
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/utils/ai_network_manager.dart',
+          '''
+void attach(dynamic dio) {
+  SentryNetworkTracing.addToGeneralDioIfEnabled(dio);
+}
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/services/network_service.dart',
+          '''
+void attach(dynamic dio) {
+  SentryNetworkTracing.addToGeneralDioIfEnabled(dio);
+}
+''',
+        );
+
+        final result = await runLint([
+          '--files',
+          './lib/services/ai_service.dart',
+          './lib/services/openai_stream_service.dart',
+          './lib/services/agent_tools/web_fetch_tool.dart',
+          './lib/utils/ai_network_manager.dart',
+          './lib/services/network_service.dart',
+        ]);
+        expect(result.exitCode, equals(1));
+        final err = result.stderr as String;
+        expect(
+          err,
+          contains(
+            'lib/services/ai_service.dart:2 [no-ai-sentry-network-tracing]',
+          ),
+        );
+        expect(
+          err,
+          contains(
+            'lib/services/openai_stream_service.dart:2 [no-ai-sentry-network-tracing]',
+          ),
+        );
+        expect(
+          err,
+          contains(
+            'lib/services/agent_tools/web_fetch_tool.dart:2 [no-ai-sentry-network-tracing]',
+          ),
+        );
+        expect(
+          err,
+          contains(
+            'lib/utils/ai_network_manager.dart:2 [no-ai-sentry-network-tracing]',
+          ),
+        );
+        expect(err, isNot(contains('network_service.dart')));
+      },
+    );
+
+    test(
+      'no-test-root-or-legacy-diag blocks test/<foo>.dart and test/**/test_*.dart while exempting test_harness, test_harness_test, and *.mocks.dart',
+      () async {
+        await initGitRepo();
+
+        await _writeFile(
+            tempDir, 'test/stray_root_test.dart', 'void main() {}\n');
+        await _writeFile(
+          tempDir,
+          'test/unit/test_legacy_diag.dart',
+          'void main() {}\n',
+        );
+        await _writeFile(
+            tempDir, 'test/test_harness.dart', 'void setup() {}\n');
+        await _writeFile(
+          tempDir,
+          'test/unit/test_harness_test.dart',
+          'void main() {}\n',
+        );
+        await _writeFile(
+          tempDir,
+          'test/unit/valid_feature_test.dart',
+          'void main() {}\n',
+        );
+        await _writeFile(
+          tempDir,
+          'test/integration/sync_integration_test.mocks.dart',
+          '// generated mock with FontStyle.italic kIsWeb\nclass MockFoo {}\n',
+        );
+
+        final result = await runLint([
+          '--files',
+          './test/stray_root_test.dart',
+          './test/unit/test_legacy_diag.dart',
+          './test/test_harness.dart',
+          './test/unit/test_harness_test.dart',
+          './test/unit/valid_feature_test.dart',
+          './test/integration/sync_integration_test.mocks.dart',
+        ]);
+        expect(result.exitCode, equals(1));
+        final err = result.stderr as String;
+        expect(
+          err,
+          contains('test/stray_root_test.dart:1 [no-test-root-or-legacy-diag]'),
+        );
+        expect(
+          err,
+          contains(
+            'test/unit/test_legacy_diag.dart:1 [no-test-root-or-legacy-diag]',
+          ),
+        );
+        expect(err, isNot(contains('test/test_harness.dart')));
+        expect(err, isNot(contains('test/unit/test_harness_test.dart')));
+        expect(err, isNot(contains('valid_feature_test.dart')));
+        expect(err, isNot(contains('.mocks.dart')));
+      },
+    );
+
+    test(
+      'no-manual-gen-l10n and no-legacy-constants block lib/gen_l10n/ edits and additions to thoughtecho_constants.dart while allowing empty placeholder and app_constants.dart',
+      () async {
+        await initGitRepo();
+
+        await _writeFile(
+          tempDir,
+          'lib/constants/thoughtecho_constants.dart',
+          '\n',
+        );
+        await _git(tempDir.path, [
+          'add',
+          'lib/constants/thoughtecho_constants.dart',
+        ]);
+        await _git(tempDir.path, ['commit', '-m', 'chore: empty placeholder']);
+
+        final cleanPlaceholder = await runLint([
+          '--files',
+          './lib/constants/thoughtecho_constants.dart',
+        ]);
+        expect(cleanPlaceholder.exitCode, equals(0));
+
+        await _writeFile(
+          tempDir,
+          'lib/constants/thoughtecho_constants.dart',
+          'const int legacyTimeoutSeconds = 30;\n',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/constants/app_constants.dart',
+          'const int appTimeoutSeconds = 30;\n',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/gen_l10n/app_localizations.dart',
+          'class AppLocalizations {}\n',
+        );
+        await _git(tempDir.path, [
+          'add',
+          'lib/constants/thoughtecho_constants.dart',
+          'lib/constants/app_constants.dart',
+          'lib/gen_l10n/app_localizations.dart',
+        ]);
+
+        final stagedResult = await runLint(['--staged']);
+        expect(stagedResult.exitCode, equals(1));
+        final err = stagedResult.stderr as String;
+        expect(
+          err,
+          contains(
+            'lib/constants/thoughtecho_constants.dart:1 [no-legacy-constants]',
+          ),
+        );
+        expect(
+          err,
+          contains(
+            'lib/gen_l10n/app_localizations.dart:1 [no-manual-gen-l10n]',
+          ),
+        );
+        expect(err, isNot(contains('lib/constants/app_constants.dart:')));
+      },
+    );
+  });
+
   group('Pre-commit hook SIGPIPE (141) regression guard', () {
     test(
       'blocks secret token on line 1 of a large (>256KB) staged diff without pipefail SIGPIPE bypass',

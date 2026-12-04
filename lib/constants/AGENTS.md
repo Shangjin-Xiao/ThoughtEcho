@@ -15,5 +15,5 @@
 - AI Prompt 不包含真实密钥、私人数据或仅某个 Provider 支持的未说明语法。修改后至少验证结构、
   插值/转义、输出约束和多个 Provider 的兼容路径。
 
-针对性测试位于 `test/card_templates_test.dart`、`test/sota_card_templates_test.dart`、
-`test/ai_card_prompts_test.dart` 和 `test/unit/constants/`。
+针对性测试位于 `test/unit/constants/`（含 `card_templates_test.dart`、`sota_card_templates_test.dart`、
+`ai_card_prompts_test.dart` 等）。
