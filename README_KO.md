@@ -20,6 +20,9 @@
     <a href="https://www.microsoft.com/store/apps/9NC7GDG6KFMC">
       <img src="https://img.shields.io/badge/Microsoft_Store-0078D7?style=flat-square&logo=windows&logoColor=white" alt="Microsoft Store">
     </a>
+    <a href="https://play.google.com/store/apps/details?id=com.shangjin.thoughtecho">
+      <img src="https://img.shields.io/badge/Google_Play-414141?style=flat-square&logo=google-play&logoColor=white" alt="Google Play">
+    </a>
     <a href="https://flutter.dev/">
       <img src="https://img.shields.io/badge/Flutter-3.29+-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.29+">
     </a>
@@ -49,10 +52,12 @@
   <p align="center">
     <a href="https://www.microsoft.com/store/apps/9NC7GDG6KFMC"><img src="https://get.microsoft.com/images/ko-kr%20dark.svg" width="160" alt="Microsoft Store에서 다운로드"></a>
     &nbsp;&nbsp;&nbsp;
+    <a href="https://play.google.com/store/apps/details?id=com.shangjin.thoughtecho"><img src="https://img.shields.io/badge/Google_Play-414141?style=for-the-badge&logo=google-play&logoColor=white" alt="Google Play에서 받기"></a>
+    &nbsp;&nbsp;&nbsp;
     <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest"><img src="https://img.shields.io/badge/Android_APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android APK"></a>
   </p>
 
-  <p><sub>Windows: Microsoft Store 권장 (자동 업데이트 지원) · Android: <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest">GitHub Releases</a>에서 APK 다운로드</sub></p>
+  <p><sub>Windows: Microsoft Store 권장 (자동 업데이트 지원) · Android: Google Play 권장 (자동 업데이트 지원), <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest">GitHub Releases</a>에서 64비트 APK 다운로드도 가능</sub></p>
   <p><sub>🌍 <b>다국어 지원:</b> <b>한국어</b>, <b>English</b>, <b>简体中文</b>, <b>日本語</b> 완벽 지원 (독일어, 스페인어, 프랑스어 등 순차 지원 예정)</sub></p>
 
 </div>

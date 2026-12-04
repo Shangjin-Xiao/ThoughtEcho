@@ -20,6 +20,9 @@
     <a href="https://www.microsoft.com/store/apps/9NC7GDG6KFMC">
       <img src="https://img.shields.io/badge/Microsoft_Store-0078D7?style=flat-square&logo=windows&logoColor=white" alt="Microsoft Store">
     </a>
+    <a href="https://play.google.com/store/apps/details?id=com.shangjin.thoughtecho">
+      <img src="https://img.shields.io/badge/Google_Play-414141?style=flat-square&logo=google-play&logoColor=white" alt="Google Play">
+    </a>
     <a href="https://flutter.dev/">
       <img src="https://img.shields.io/badge/Flutter-3.29+-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.29+">
     </a>
@@ -50,10 +53,12 @@
   <p align="center">
     <a href="https://www.microsoft.com/store/apps/9NC7GDG6KFMC"><img src="https://get.microsoft.com/images/zh-tw%20dark.svg" width="160" alt="從 Microsoft Store 取得"></a>
     &nbsp;&nbsp;&nbsp;
+    <a href="https://play.google.com/store/apps/details?id=com.shangjin.thoughtecho"><img src="https://img.shields.io/badge/Google_Play-414141?style=for-the-badge&logo=google-play&logoColor=white" alt="前往 Google Play 取得"></a>
+    &nbsp;&nbsp;&nbsp;
     <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest"><img src="https://img.shields.io/badge/Android_APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android APK"></a>
   </p>
 
-  <p><sub>Windows：推薦由 Microsoft Store 安裝（支援自動更新）· Android：請至 <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest">GitHub Releases</a> 下載 APK</sub></p>
+  <p><sub>Windows：推薦由 Microsoft Store 安裝（支援自動更新）· Android：推薦由 Google Play 安裝（支援自動更新），亦可至 <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest">GitHub Releases</a> 下載 64 位元 APK</sub></p>
   <p><sub>🌍 <b>語言支援：</b>完整支援 <b>繁體中文</b>、<b>简体中文</b>、<b>English</b>、<b>日本語</b> 與 <b>한국어</b>（德語、西班牙語、法語等正在完善中）</sub></p>
 
 </div>
