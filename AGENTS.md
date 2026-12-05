@@ -33,9 +33,9 @@ dart run build_runner build --delete-conflicting-outputs
 
 主题风格是独立于亮暗/动态取色的第三维度：`material`（默认，`ThemeStyle.defaultStyle` 不可改）、`paper`（纸与墨）、`plain`（素笺）。动主题前先读 [`docs/paper-ink-theme-handoff-2026-07-31.md`](docs/paper-ink-theme-handoff-2026-07-31.md)，改色板必须过 `test/theme/theme_style_contrast_test.dart`（手工色板亮色路径须关 `keyColors` 与表面混合）。
 
-- **形状令牌**：边框、圆角、投影与纸纹差异统一由 `AppShapeTokens.of(context)`（`borderWidth`、`ruleSpacing`、`cardRadius` / `buttonRadius` / `inputRadius` / `dialogRadius` / `fabRadius`）提供，避免主题切换时硬编码圆角或 `ThemeStyle` 分支破坏一致性。
-- **颜色令牌**：状态色用 `AppSemanticColors.of(context)`（`success` / `warning` / `danger` / `info` / `favorite`），次要文字用 `colorScheme.onSurfaceVariant`，背景用 `surfaceContainer*`，确保三套主题与亮暗模式自动适配。
-- **排版**：从 `Theme.of(context).textTheme` 派生样式（纸墨横线间距由「正文字号 × 行高」推导，覆盖字号/行高/字重会导致文字逐行漂移；`label*` 保持系统黑体不缩放）；斜体仅用于富文本编辑器内容、PDF 导出与 Markdown `em`。
+- **形状令牌**：边框、圆角、投影与纸纹差异统一由 `AppShapeTokens.of(context)`（`borderWidth`、`ruleSpacing`、`cardRadius` / `buttonRadius` / `inputRadius` / `dialogRadius` / `fabRadius`）表达；禁在 Widget 判断 `ThemeStyle`，禁止手写 `BorderRadius.circular(N)` 或引用静态 `AppTheme.*Radius`。
+- **颜色令牌**：状态色用 `AppSemanticColors.of(context)`（`success` / `warning` / `danger` / `info` / `favorite`），次要文字用 `colorScheme.onSurfaceVariant`，背景用 `surfaceContainer*`；禁止在 `lib/pages/` 与 `lib/widgets/` 使用 `Colors.*` 命名色或 Tailwind 十六进制字面量。
+- **排版**：禁止在 Widget 写死 `fontSize:`、正文 `height:`、`fontWeight:`，样式从 `Theme.of(context).textTheme` 派生（纸墨横线间距由「正文字号 × 行高」推导，覆盖任一会导致文字逐行漂移；`label*` 保持系统黑体不缩放）。禁止将 `FontStyle.italic` 用作 UI 装饰（仅富文本编辑器内容、PDF 导出与 Markdown `em` 保留斜体）。
 - **通用组件**：提示统一用 `AppSnackBar.info/success/warning/error`；加载/空态/错误态用 `AppLoadingView` / `AppEmptyView` / `AppErrorView`；开发者/实验开关放入设置页 `_buildLabSection`。
 
 ## 数据库与领域陷阱
@@ -48,10 +48,10 @@ dart run build_runner build --delete-conflicting-outputs
 ## AI、Thoughter 记忆与可观测性埋点
 
 - **AI 链路**：`MultiAISettings → AIProviderSettings → AINetworkManager / OpenAIStreamService`，API Key 仅走 `APIKeyManager`。`AIConnectionTester` 必须复用 `OpenAIStreamService → openai_dart` 真实链路，超时下沉到 client 配置而非外层 `Future.timeout`。
-- **接口替代（由 `lint_repo_rules.dart` 拦截旧签名）**：每日提示流式生成用 `streamGenerateDailyPrompt`，时间格式化用 `formatRelativeDateTime` / `formatQuoteTime`，局域网同步走当前合并流。
+- **已删除 API（禁止恢复）**：`AIService.generateDailyPrompt`（改用 `streamGenerateDailyPrompt`）、`TimeUtils.formatTime`（改用 `formatRelativeDateTime` / `formatQuoteTime`）、`NoteSyncService.receiveAndMerge`（改用 `processSyncPackage`）。由 `lint_repo_rules.dart` 拦截。
 - **Thoughter 长期记忆（`AgentMemoryService`）**：独立库 `agent_memory.db`（开启记忆开关时进入手动备份/恢复、LocalSend 局域网同步与 WebDAV 同步；关闭时不导出、不合并；偏好设置只进备份覆盖恢复、不同步，API Key 永不同步），只存笔记推导不出的用户画像/偏好，通过独立 user 消息经 `wrapUserProfile` 注入（禁拼 system prompt），偏好变更原位 supersede，跨端合并经墓碑、`cleared_at` 屏障与 Dreaming 笔记依据启发式确定性收敛。详见 [`docs/agent-memory-research-2026-08-08.md`](docs/agent-memory-research-2026-08-08.md)。
 - **新功能可观测性与隐私埋点（默认均关闭，双独立开关，由 `lint_repo_rules.dart` 把关）**：
-  - **Aptabase 匿名统计**：在页面/核心动作成功边界调用 `AptabaseHelper.trackPageView('<snake_case_page>')` 或 `AptabaseHelper.trackEvent('feature_used', {'action': '<snake_case_action>'})`（`props` 仅限固定枚举/布尔/数值，严禁含笔记正文、标签、搜索词或位置隐私，确保匿名统计零敏感字段）。
+  - **Aptabase 匿名统计**：新增独立页面或用户显式触发的核心功能动作时，在成功触发边界调用 `AptabaseHelper.trackPageView('<snake_case_page>')` 或 `AptabaseHelper.trackEvent('feature_used', {'action': '<snake_case_action>'})`（禁裸调 `Aptabase.instance`；`props` 仅限固定枚举/布尔/数值，严禁含笔记正文、标签、搜索词或位置隐私）。
   - **Sentry 诊断与追踪**：Service 不持有 `BuildContext`；异常统一经 `logError` / `AppLogger.e` 由 `UnifiedLogService` 按开关脱敏上报；重度加载/渲染链路用 `AppTracer`；AI/Agent 链路隔离在 `SentryNetworkTracing` 之外以免泄露用户提示与上下文。
 
 ## 代码卫生与 Git

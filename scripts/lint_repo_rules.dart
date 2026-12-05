@@ -115,11 +115,16 @@ class _FileScanTarget {
   /// Whether all lines are considered candidate lines (explicit `--files` mode).
   final bool fullFileScan;
 
+  /// Whether this file path was newly added, copied, or renamed in the diff
+  /// (defaults to `true` for explicit `--files` scans).
+  final bool isNewOrRenamedPath;
+
   const _FileScanTarget({
     required this.repoPath,
     required this.addedLines,
     this.diskPath,
     this.fullFileScan = false,
+    this.isNewOrRenamedPath = true,
   });
 }
 
@@ -329,6 +334,7 @@ Future<_ScanPlan> _buildScanPlan(_ScanMode mode) async {
               repoPath: t.repoPath,
               diskPath: '$repoRoot/${t.repoPath}',
               addedLines: t.addedLines,
+              isNewOrRenamedPath: t.isNewOrRenamedPath,
             ),
         ],
       );
@@ -422,15 +428,35 @@ Future<List<_FileScanTarget>> _collectGitDiffTargets({
   required List<String> diffBaseArgs,
 }) async {
   // 1. Obtain the unambiguous NUL-delimited list of added/copied/modified/renamed
-  //    paths so paths containing spaces or ` b/` never produce bogus targets.
-  final nameOnlyOutput = await _runGitOrFail(
-    [...diffBaseArgs, '--name-only', '-z'],
+  //    paths with status codes so paths containing spaces or ` b/` never produce
+  //    bogus targets and newly introduced paths can be distinguished from edits.
+  final nameStatusOutput = await _runGitOrFail(
+    [...diffBaseArgs, '--name-status', '-z'],
     workingDirectory: repoRoot,
   );
-  final addedLinesByFile = <String, Set<int>>{
-    for (final rawName in nameOnlyOutput.split('\x00'))
-      if (rawName.isNotEmpty) _cleanSlashes(rawName): <int>{},
-  };
+  final addedLinesByFile = <String, Set<int>>{};
+  final isNewOrRenamedByFile = <String, bool>{};
+  final statusTokens = nameStatusOutput.split('\x00');
+  var tokenIndex = 0;
+  while (tokenIndex < statusTokens.length) {
+    final status = statusTokens[tokenIndex++];
+    if (status.isEmpty) continue;
+    if (status.startsWith('R') || status.startsWith('C')) {
+      if (tokenIndex + 1 >= statusTokens.length) break;
+      final oldPath = _cleanSlashes(statusTokens[tokenIndex++]);
+      final newPath = _cleanSlashes(statusTokens[tokenIndex++]);
+      if (newPath.isEmpty) continue;
+      addedLinesByFile.putIfAbsent(newPath, () => <int>{});
+      isNewOrRenamedByFile[newPath] =
+          status.startsWith('C') || oldPath != newPath;
+    } else {
+      if (tokenIndex >= statusTokens.length) break;
+      final filePath = _cleanSlashes(statusTokens[tokenIndex++]);
+      if (filePath.isEmpty) continue;
+      addedLinesByFile.putIfAbsent(filePath, () => <int>{});
+      isNewOrRenamedByFile[filePath] = status == 'A';
+    }
+  }
   if (addedLinesByFile.isEmpty) {
     return const <_FileScanTarget>[];
   }
@@ -513,6 +539,7 @@ Future<List<_FileScanTarget>> _collectGitDiffTargets({
       _FileScanTarget(
         repoPath: entry.key,
         addedLines: entry.value,
+        isNewOrRenamedPath: isNewOrRenamedByFile[entry.key] ?? false,
       ),
   ];
 }
@@ -754,7 +781,12 @@ const _exemptRawSentryPaths = <String>{
 };
 
 const _exemptUiItalicPaths = <String>{
+  // Rich-text / Quill / Markdown rendering & toolbar config paths
+  'lib/widgets/quote_content_widget.dart',
+  'lib/widgets/note_list/collapsed_rich_text.dart',
   'lib/widgets/enhanced_markdown_widgets.dart',
+  'lib/widgets/quill_enhanced_toolbar_unified.dart',
+  // Changelog Markdown dialog
   'lib/widgets/update_dialog.dart',
 };
 
@@ -777,12 +809,21 @@ final _sentryNetworkTracingRegex = RegExp(r'\bSentryNetworkTracing\b');
 final _testRootDartFileRegex = RegExp(r'^test/[^/]+\.dart$');
 final _testLegacyDiagFileRegex = RegExp(r'^test/(?:.+/)?test_[^/]+\.dart$');
 
+final _aiServiceSegmentRegex = RegExp(
+  r'(?:^|[/_])(ai|openai)(?:[/_.]|$)',
+  caseSensitive: false,
+);
+final _openaiOrAgentSegmentRegex = RegExp(
+  r'(?:^|[/_])openai(?:[/_.]|$)|(?:^|[/_])(?<!user_)agent(?:[/_.]|$)',
+  caseSensitive: false,
+);
+
 bool _isAiSentryRestrictedPath(String path) {
   if (!path.startsWith('lib/')) return false;
   if (path.startsWith('lib/utils/ai_')) return true;
-  if (path.contains('openai') || path.contains('agent')) return true;
+  if (_openaiOrAgentSegmentRegex.hasMatch(path)) return true;
   if (path.startsWith('lib/services/') &&
-      path.substring('lib/services/'.length).contains('ai')) {
+      _aiServiceSegmentRegex.hasMatch(path.substring('lib/services/'.length))) {
     return true;
   }
   return false;
@@ -842,8 +883,9 @@ Future<void> _scanFileTarget(
   final isDart = path.endsWith('.dart');
   final hasBannedSuffix = _bannedFileSuffixRegex.hasMatch(path);
   final isManualGenL10n = path.startsWith('lib/gen_l10n/');
-  final isNewWebFile =
-      _newWebFileRegex.hasMatch(path) && !_exemptWebHelperPaths.contains(path);
+  final isNewWebFile = target.isNewOrRenamedPath &&
+      _newWebFileRegex.hasMatch(path) &&
+      !_exemptWebHelperPaths.contains(path);
   final isBadTestPath = _isDisallowedTestPath(path);
   final hasPathViolation =
       hasBannedSuffix || isManualGenL10n || isNewWebFile || isBadTestPath;
@@ -1072,21 +1114,21 @@ Future<void> _scanFileTarget(
         violations: violations,
         seenViolationKeys: seenViolationKeys,
       );
+    }
 
-      if (!_exemptUiItalicPaths.contains(path)) {
-        _scanRegexWithClauseWindows(
-          regex: _uiItalicRegex,
-          ruleId: 'no-ui-italic',
-          message:
-              'Do not use FontStyle.italic in UI widgets/pages; italic is reserved for rich-text editor content, PDF export, and Markdown em.',
-          filePath: path,
-          lex: lex,
-          lineStarts: lineStarts,
-          addedLines: target.addedLines,
-          violations: violations,
-          seenViolationKeys: seenViolationKeys,
-        );
-      }
+    if (!_exemptUiItalicPaths.contains(path)) {
+      _scanRegexWithClauseWindows(
+        regex: _uiItalicRegex,
+        ruleId: 'no-ui-italic',
+        message:
+            'Do not use FontStyle.italic in UI widgets/pages; italic is reserved for rich-text editor content, PDF export, and Markdown em.',
+        filePath: path,
+        lex: lex,
+        lineStarts: lineStarts,
+        addedLines: target.addedLines,
+        violations: violations,
+        seenViolationKeys: seenViolationKeys,
+      );
     }
   }
 

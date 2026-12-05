@@ -974,10 +974,51 @@ const richParserItalic = FontStyle.italic;
 ''',
         );
 
+        await _writeFile(
+          tempDir,
+          'lib/pages/annual_report_page.dart',
+          '''
+import 'package:flutter/material.dart';
+
+const annualItalic = FontStyle.italic;
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/widgets/quote_content_widget.dart',
+          '''
+import 'package:flutter/material.dart';
+
+const richQuoteItalic = FontStyle.italic;
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/widgets/note_list/collapsed_rich_text.dart',
+          '''
+import 'package:flutter/material.dart';
+
+const collapsedRichItalic = FontStyle.italic;
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/widgets/quill_enhanced_toolbar_unified.dart',
+          '''
+import 'package:flutter/material.dart';
+
+const quillToolbarItalic = FontStyle.italic;
+''',
+        );
+
         final result = await runLint([
           '--files',
           './lib/pages/italic_demo_page.dart',
+          './lib/pages/annual_report_page.dart',
+          './lib/widgets/quote_content_widget.dart',
+          './lib/widgets/note_list/collapsed_rich_text.dart',
           './lib/widgets/enhanced_markdown_widgets.dart',
+          './lib/widgets/quill_enhanced_toolbar_unified.dart',
           './lib/widgets/update_dialog.dart',
           './lib/utils/delta_rich_text_parser.dart',
         ]);
@@ -987,8 +1028,15 @@ const richParserItalic = FontStyle.italic;
           err,
           contains('lib/pages/italic_demo_page.dart:5 [no-ui-italic]'),
         );
+        expect(
+          err,
+          contains('lib/pages/annual_report_page.dart:3 [no-ui-italic]'),
+        );
         expect(err, isNot(contains('italic_demo_page.dart:10')));
+        expect(err, isNot(contains('quote_content_widget.dart')));
+        expect(err, isNot(contains('collapsed_rich_text.dart')));
         expect(err, isNot(contains('enhanced_markdown_widgets.dart')));
+        expect(err, isNot(contains('quill_enhanced_toolbar_unified.dart')));
         expect(err, isNot(contains('update_dialog.dart')));
         expect(err, isNot(contains('delta_rich_text_parser.dart')));
       },
@@ -1019,15 +1067,24 @@ bool isDesktopPlatform() {
 String platformLabel() => 'web';
 ''',
         );
+        await _writeFile(
+          tempDir,
+          'lib/utils/legacy_compat_web.dart',
+          '''
+String legacyCompatLabel() => 'legacy';
+''',
+        );
         await _git(tempDir.path, [
           'add',
           'lib/services/legacy_platform.dart',
           'lib/utils/platform_helper_web.dart',
+          'lib/utils/legacy_compat_web.dart',
         ]);
         await _git(
             tempDir.path, ['commit', '-m', 'chore: baseline legacy web']);
 
-        // Edit an unrelated line in legacy_platform.dart and add new web code elsewhere.
+        // Edit an unrelated line in legacy_platform.dart and an existing *_web.dart,
+        // and add new web code elsewhere.
         await _writeFile(
           tempDir,
           'lib/services/legacy_platform.dart',
@@ -1040,6 +1097,13 @@ bool isDesktopPlatform() {
 }
 
 String nonWebHelper() => 'native';
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/utils/legacy_compat_web.dart',
+          '''
+String legacyCompatLabel() => 'legacy-updated';
 ''',
         );
         await _writeFile(
@@ -1073,6 +1137,7 @@ void main() {
         await _git(tempDir.path, [
           'add',
           'lib/services/legacy_platform.dart',
+          'lib/utils/legacy_compat_web.dart',
           'lib/services/new_feature_web.dart',
           'lib/pages/new_web_check_page.dart',
           'test/unit/new_web_usage_test.dart',
@@ -1082,6 +1147,7 @@ void main() {
         expect(stagedResult.exitCode, equals(1));
         final err = stagedResult.stderr as String;
         expect(err, isNot(contains('legacy_platform.dart')));
+        expect(err, isNot(contains('legacy_compat_web.dart')));
         expect(
           err,
           contains('lib/services/new_feature_web.dart:1 [no-new-web-code]'),
@@ -1161,6 +1227,33 @@ void attach(dynamic dio) {
 }
 ''',
         );
+        await _writeFile(
+          tempDir,
+          'lib/services/api_service_daily_quote_remote.dart',
+          '''
+void attach(dynamic dio) {
+  SentryNetworkTracing.addToGeneralDioIfEnabled(dio);
+}
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/services/media_path_repair_service.dart',
+          '''
+void attach(dynamic dio) {
+  SentryNetworkTracing.addToGeneralDioIfEnabled(dio);
+}
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/services/localsend/utils/user_agent_analyzer.dart',
+          '''
+void attach(dynamic dio) {
+  SentryNetworkTracing.addToGeneralDioIfEnabled(dio);
+}
+''',
+        );
 
         final result = await runLint([
           '--files',
@@ -1169,6 +1262,9 @@ void attach(dynamic dio) {
           './lib/services/agent_tools/web_fetch_tool.dart',
           './lib/utils/ai_network_manager.dart',
           './lib/services/network_service.dart',
+          './lib/services/api_service_daily_quote_remote.dart',
+          './lib/services/media_path_repair_service.dart',
+          './lib/services/localsend/utils/user_agent_analyzer.dart',
         ]);
         expect(result.exitCode, equals(1));
         final err = result.stderr as String;
@@ -1197,6 +1293,9 @@ void attach(dynamic dio) {
           ),
         );
         expect(err, isNot(contains('network_service.dart')));
+        expect(err, isNot(contains('api_service_daily_quote_remote.dart')));
+        expect(err, isNot(contains('media_path_repair_service.dart')));
+        expect(err, isNot(contains('user_agent_analyzer.dart')));
       },
     );
 
