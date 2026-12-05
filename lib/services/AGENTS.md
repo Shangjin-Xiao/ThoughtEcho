@@ -37,9 +37,6 @@ Provider 配置以 `AIProviderSettings` 为中心，密钥由 `APIKeyManager` �
 `AINetworkManager`、`OpenAIStreamService` 或 Agent 流程。新增 Provider 或修改 SSE/REST 字段
 前查询当前官方协议，并覆盖请求头、请求体、错误映射、流结束、取消和测试。
 
-已删除的 `AIService.generateDailyPrompt` 和 `NoteSyncService.receiveAndMerge` 不得恢复；使用当前
-调用链和同步合并流程。
-
 ## 测试
 
 测试路径优先镜像 `test/unit/services/`。外部 I/O 用现有 mock/fake 边界，至少覆盖成功、失败、
