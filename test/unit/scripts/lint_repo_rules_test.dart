@@ -1211,6 +1211,24 @@ void attach(dynamic dio) {
         );
         await _writeFile(
           tempDir,
+          'lib/services/agents_router.dart',
+          '''
+void attach(dynamic dio) {
+  SentryNetworkTracing.addToGeneralDioIfEnabled(dio);
+}
+''',
+        );
+        await _writeFile(
+          tempDir,
+          'lib/services/agentic_service.dart',
+          '''
+void attach(dynamic dio) {
+  SentryNetworkTracing.addToGeneralDioIfEnabled(dio);
+}
+''',
+        );
+        await _writeFile(
+          tempDir,
           'lib/utils/ai_network_manager.dart',
           '''
 void attach(dynamic dio) {
@@ -1260,6 +1278,8 @@ void attach(dynamic dio) {
           './lib/services/ai_service.dart',
           './lib/services/openai_stream_service.dart',
           './lib/services/agent_tools/web_fetch_tool.dart',
+          './lib/services/agents_router.dart',
+          './lib/services/agentic_service.dart',
           './lib/utils/ai_network_manager.dart',
           './lib/services/network_service.dart',
           './lib/services/api_service_daily_quote_remote.dart',
@@ -1284,6 +1304,18 @@ void attach(dynamic dio) {
           err,
           contains(
             'lib/services/agent_tools/web_fetch_tool.dart:2 [no-ai-sentry-network-tracing]',
+          ),
+        );
+        expect(
+          err,
+          contains(
+            'lib/services/agents_router.dart:2 [no-ai-sentry-network-tracing]',
+          ),
+        );
+        expect(
+          err,
+          contains(
+            'lib/services/agentic_service.dart:2 [no-ai-sentry-network-tracing]',
           ),
         );
         expect(

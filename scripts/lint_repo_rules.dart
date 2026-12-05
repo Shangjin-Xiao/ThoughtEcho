@@ -814,7 +814,7 @@ final _aiServiceSegmentRegex = RegExp(
   caseSensitive: false,
 );
 final _openaiOrAgentSegmentRegex = RegExp(
-  r'(?:^|[/_])openai(?:[/_.]|$)|(?:^|[/_])(?<!user_)agent(?:[/_.]|$)',
+  r'(?:^|[/_])openai(?:[/_.]|$)|(?<!user[_-])agent',
   caseSensitive: false,
 );
 
