@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -137,9 +138,15 @@ class _FailingSaveSettingsService extends SettingsService {
   _FailingSaveSettingsService(super.prefs);
 
   Object? saveMultiError;
+  Completer<void>? nextSaveGate;
 
   @override
   Future<void> saveMultiAISettings(MultiAISettings settings) async {
+    final gate = nextSaveGate;
+    if (gate != null) {
+      nextSaveGate = null;
+      await gate.future;
+    }
     if (saveMultiError != null) {
       throw saveMultiError!;
     }
@@ -450,15 +457,15 @@ void main() {
 
       await tester.tap(find.text(l10n.testConnectionButton));
       await tester.pumpAndSettle();
+      expect(testedDrafts.last.apiUrl, 'http://localhost:11434/v1');
       expect(testedDrafts.last.modelMetadata, isNull);
 
       await tester.tap(find.text(l10n.save));
       await tester.pumpAndSettle();
 
-      expect(
-        settingsService.multiAISettings.providers.single.modelMetadata,
-        isNull,
-      );
+      final savedProvider = settingsService.multiAISettings.providers.single;
+      expect(savedProvider.apiUrl, 'http://localhost:11434/v1');
+      expect(savedProvider.modelMetadata, isNull);
     });
 
     testWidgets(
@@ -1012,15 +1019,15 @@ void main() {
 
       await tester.tap(find.text(l10n.testConnectionButton));
       await tester.pumpAndSettle();
+      expect(testedDrafts.last.apiUrl, 'https://corp.example/gateway/v1');
       expect(testedDrafts.last.modelMetadata, isNull);
 
       await tester.tap(find.text(l10n.save));
       await tester.pumpAndSettle();
 
-      expect(
-        settingsService.multiAISettings.providers.single.modelMetadata,
-        isNull,
-      );
+      final savedGateway = settingsService.multiAISettings.providers.single;
+      expect(savedGateway.apiUrl, 'https://corp.example/gateway/v1');
+      expect(savedGateway.modelMetadata, isNull);
     });
 
     testWidgets(
@@ -1798,6 +1805,337 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(UserGuidePage), findsOneWidget);
+    });
+
+    testWidgets(
+        'deleting a service preserves its API key when saving settings fails',
+        (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      final failingSettings = _FailingSaveSettingsService(prefs);
+      addTearDown(failingSettings.dispose);
+
+      await APIKeyManager()
+          .saveProviderApiKey('p_default', 'sk-default-123456');
+      await APIKeyManager().saveProviderApiKey('p_alt', 'sk-alt-key-123456');
+      await failingSettings.saveMultiAISettings(
+        const MultiAISettings(
+          providers: [
+            AIProviderSettings(
+              id: 'p_default',
+              name: '默认服务',
+              apiUrl: 'https://open.bigmodel.cn/api/paas/v4',
+              model: 'glm-4-flash',
+            ),
+            AIProviderSettings(
+              id: 'p_alt',
+              name: '备选服务',
+              apiUrl: 'https://api.deepseek.com/v1',
+              model: 'deepseek-chat',
+            ),
+          ],
+          currentProviderId: 'p_default',
+        ),
+      );
+
+      await tester.pumpWidget(_wrap(failingSettings, memoryService));
+      await tester.pumpAndSettle();
+      await _openServiceConfig(tester);
+      final l10n = _l10n(tester);
+
+      failingSettings.saveMultiError = StateError('模拟删除保存失败');
+
+      final altTile = find.byKey(const ValueKey('ai_provider_tile_p_alt'));
+      await _scrollTo(tester, altTile);
+      await tester.tap(
+        find.descendant(
+          of: altTile,
+          matching: find.byIcon(Icons.more_vert),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text(l10n.delete).last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(TextButton, l10n.delete));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining(
+          l10n.saveSettingsError('Bad state: 模拟删除保存失败'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        failingSettings.multiAISettings.providers.any((p) => p.id == 'p_alt'),
+        isTrue,
+      );
+      expect(
+        await APIKeyManager().getProviderApiKey('p_alt'),
+        'sk-alt-key-123456',
+      );
+
+      failingSettings.saveMultiError = null;
+      await tester.tap(
+        find.descendant(
+          of: altTile,
+          matching: find.byIcon(Icons.more_vert),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l10n.delete).last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, l10n.delete));
+      await tester.pumpAndSettle();
+
+      expect(
+        failingSettings.multiAISettings.providers.any((p) => p.id == 'p_alt'),
+        isFalse,
+      );
+      expect(
+        await APIKeyManager().getProviderApiKey('p_alt'),
+        isEmpty,
+      );
+    });
+
+    testWidgets(
+        'deleting a service shows warning when API key cleanup fails after saving removal',
+        (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      final settings = SettingsService(prefs);
+      addTearDown(settings.dispose);
+
+      // Override secure storage fake so write fails during key cleanup
+      final store = <String, String>{};
+      var failWrites = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_secureStorageChannel, (call) async {
+        final args = (call.arguments as Map?)?.cast<String, dynamic>() ?? {};
+        switch (call.method) {
+          case 'read':
+            return store[args['key'] as String];
+          case 'readAll':
+            return Map<String, String>.from(store);
+          case 'write':
+            if (failWrites) {
+              throw PlatformException(
+                code: 'WRITE_FAILED',
+                message: '模拟密钥清理失败',
+              );
+            }
+            store[args['key'] as String] = args['value'] as String;
+            return null;
+          case 'delete':
+            store.remove(args['key'] as String);
+            return null;
+          case 'deleteAll':
+            store.clear();
+            return null;
+          case 'containsKey':
+            return store.containsKey(args['key'] as String);
+          default:
+            return null;
+        }
+      });
+
+      await APIKeyManager()
+          .saveProviderApiKey('p_default', 'sk-default-123456');
+      await APIKeyManager().saveProviderApiKey('p_alt', 'sk-alt-key-123456');
+      await settings.saveMultiAISettings(
+        const MultiAISettings(
+          providers: [
+            AIProviderSettings(
+              id: 'p_default',
+              name: '默认服务',
+              apiUrl: 'https://open.bigmodel.cn/api/paas/v4',
+              model: 'glm-4-flash',
+            ),
+            AIProviderSettings(
+              id: 'p_alt',
+              name: '备选服务',
+              apiUrl: 'https://api.deepseek.com/v1',
+              model: 'deepseek-chat',
+            ),
+          ],
+          currentProviderId: 'p_default',
+        ),
+      );
+
+      await tester.pumpWidget(_wrap(settings, memoryService));
+      await tester.pumpAndSettle();
+      await _openServiceConfig(tester);
+      final l10n = _l10n(tester);
+
+      failWrites = true;
+      final altTile = find.byKey(const ValueKey('ai_provider_tile_p_alt'));
+      await _scrollTo(tester, altTile);
+      await tester.tap(
+        find.descendant(
+          of: altTile,
+          matching: find.byIcon(Icons.more_vert),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text(l10n.delete).last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, l10n.delete));
+      await tester.pumpAndSettle();
+
+      expect(
+        settings.multiAISettings.providers.any((p) => p.id == 'p_alt'),
+        isFalse,
+      );
+      expect(
+        find.textContaining(l10n.presetDeletedKeyCleanupFailed('备选服务')),
+        findsOneWidget,
+      );
+      expect(
+        find.text(l10n.presetDeleted('备选服务')),
+        findsNothing,
+      );
+      expect(
+        await APIKeyManager().getProviderApiKey('p_alt'),
+        'sk-alt-key-123456',
+      );
+    });
+
+    testWidgets(
+        'renaming a service shows error and keeps original name when saving settings fails',
+        (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      final failingSettings = _FailingSaveSettingsService(prefs);
+      addTearDown(failingSettings.dispose);
+
+      await APIKeyManager()
+          .saveProviderApiKey('p_default', 'sk-default-123456');
+      await failingSettings.saveMultiAISettings(
+        const MultiAISettings(
+          providers: [
+            AIProviderSettings(
+              id: 'p_default',
+              name: '默认服务',
+              apiUrl: 'https://open.bigmodel.cn/api/paas/v4',
+              model: 'glm-4-flash',
+            ),
+          ],
+          currentProviderId: 'p_default',
+        ),
+      );
+
+      await tester.pumpWidget(_wrap(failingSettings, memoryService));
+      await tester.pumpAndSettle();
+      await _openServiceConfig(tester);
+      final l10n = _l10n(tester);
+
+      failingSettings.saveMultiError = StateError('模拟重命名保存失败');
+
+      final defaultTile =
+          find.byKey(const ValueKey('ai_provider_tile_p_default'));
+      await _scrollTo(tester, defaultTile);
+      await tester.tap(
+        find.descendant(
+          of: defaultTile,
+          matching: find.byIcon(Icons.more_vert),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text(l10n.rename).last);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), '新服务名称');
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, l10n.confirm));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining(
+          l10n.saveSettingsError('Bad state: 模拟重命名保存失败'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        failingSettings.multiAISettings.providers.single.name,
+        '默认服务',
+      );
+    });
+
+    testWidgets(
+        'concurrent routing mode switch during pending provider deletion does not resurrect deleted provider',
+        (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      final gatedSettings = _FailingSaveSettingsService(prefs);
+      addTearDown(gatedSettings.dispose);
+
+      await APIKeyManager()
+          .saveProviderApiKey('p_default', 'sk-default-123456');
+      await APIKeyManager().saveProviderApiKey('p_alt', 'sk-alt-key-123456');
+      await gatedSettings.saveMultiAISettings(
+        const MultiAISettings(
+          providers: [
+            AIProviderSettings(
+              id: 'p_default',
+              name: '默认服务',
+              apiUrl: 'https://open.bigmodel.cn/api/paas/v4',
+              model: 'glm-4-flash',
+            ),
+            AIProviderSettings(
+              id: 'p_alt',
+              name: '备选服务',
+              apiUrl: 'https://api.deepseek.com/v1',
+              model: 'deepseek-chat',
+            ),
+          ],
+          currentProviderId: 'p_default',
+          routingMode: AIRoutingMode.tiered,
+        ),
+      );
+
+      await tester.pumpWidget(_wrap(gatedSettings, memoryService));
+      await tester.pumpAndSettle();
+      await _openServiceConfig(tester);
+      final l10n = _l10n(tester);
+
+      final deleteSaveGate = Completer<void>();
+      gatedSettings.nextSaveGate = deleteSaveGate;
+
+      final altTile = find.byKey(const ValueKey('ai_provider_tile_p_alt'));
+      await _scrollTo(tester, altTile);
+      await tester.tap(
+        find.descendant(
+          of: altTile,
+          matching: find.byIcon(Icons.more_vert),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l10n.delete).last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, l10n.delete));
+      await tester.pump();
+
+      // While deletion save is still in flight, trigger a routing mode change.
+      final customModeButton = find.text(l10n.aiRoutingModeCustom);
+      await _scrollTo(tester, customModeButton);
+      await tester.tap(customModeButton);
+      await tester.pump();
+
+      // Release the deletion save and let queued mutations drain.
+      deleteSaveGate.complete();
+      await tester.pumpAndSettle();
+
+      expect(
+        gatedSettings.multiAISettings.providers.any((p) => p.id == 'p_alt'),
+        isFalse,
+      );
+      expect(
+        gatedSettings.multiAISettings.routingMode,
+        AIRoutingMode.custom,
+      );
+      expect(
+        await APIKeyManager().getProviderApiKey('p_alt'),
+        isEmpty,
+      );
     });
   });
 }

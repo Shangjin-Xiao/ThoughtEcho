@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -31,6 +33,30 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
   /// providerId -> 安全存储里是否已有可用的 Key。
   final Map<String, bool> _hasApiKey = {};
   final Set<String> _testing = {};
+  Future<void>? _pendingSettingsMutation;
+
+  Future<T> _runSerializedSettingsMutation<T>(
+    Future<T> Function(
+      SettingsService settingsService,
+      MultiAISettings latest,
+    ) action,
+  ) async {
+    final settingsService = context.read<SettingsService>();
+    final previous = _pendingSettingsMutation;
+    final current = Completer<void>();
+    _pendingSettingsMutation = current.future;
+    try {
+      if (previous != null) {
+        await previous;
+      }
+      return await action(settingsService, settingsService.multiAISettings);
+    } finally {
+      if (identical(_pendingSettingsMutation, current.future)) {
+        _pendingSettingsMutation = null;
+      }
+      current.complete();
+    }
+  }
 
   @override
   void initState() {
@@ -87,11 +113,21 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
   Future<void> _setCurrent(AIProviderSettings provider) async {
     if (provider.id == _currentProvider?.id) return;
     final l10n = AppLocalizations.of(context);
-    final settingsService = context.read<SettingsService>();
+    final bool saved;
     try {
-      await settingsService.saveMultiAISettings(
-        _multiSettings.copyWith(currentProviderId: provider.id),
-      );
+      saved = await _runSerializedSettingsMutation((
+        settingsService,
+        latest,
+      ) async {
+        if (!latest.providers.any((p) => p.id == provider.id) ||
+            provider.id == latest.currentProviderId) {
+          return false;
+        }
+        await settingsService.saveMultiAISettings(
+          latest.copyWith(currentProviderId: provider.id),
+        );
+        return true;
+      });
     } catch (e, stack) {
       logError(
         '切换主力 AI 服务失败: $e',
@@ -103,7 +139,7 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
       AppSnackBar.error(context, l10n.saveSettingsError(e.toString()));
       return;
     }
-    if (!mounted) return;
+    if (!saved || !mounted) return;
     setState(_reload);
     AppSnackBar.info(context, l10n.switchedTo(provider.name));
   }
@@ -111,10 +147,18 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
   Future<void> _setRoutingMode(AIRoutingMode mode) async {
     if (mode == _multiSettings.routingMode) return;
     final l10n = AppLocalizations.of(context);
+    final bool saved;
     try {
-      await context.read<SettingsService>().saveMultiAISettings(
-            _multiSettings.withRoutingMode(mode),
-          );
+      saved = await _runSerializedSettingsMutation((
+        settingsService,
+        latest,
+      ) async {
+        if (mode == latest.routingMode) return false;
+        await settingsService.saveMultiAISettings(
+          latest.withRoutingMode(mode),
+        );
+        return true;
+      });
     } catch (e, stack) {
       logError(
         '切换模型分配模式失败: $e',
@@ -126,6 +170,7 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
       AppSnackBar.error(context, l10n.saveSettingsError(e.toString()));
       return;
     }
+    if (!saved) return;
 
     AptabaseHelper.trackEvent('feature_used', {
       'action': 'ai_routing_mode_select',
@@ -183,10 +228,22 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
     final nextProviderId = selected.useDefault ? null : selected.providerId;
     if (nextProviderId == _multiSettings.lightProviderId) return;
 
+    final bool saved;
     try {
-      await context.read<SettingsService>().saveMultiAISettings(
-            _multiSettings.withLightProvider(nextProviderId),
-          );
+      saved = await _runSerializedSettingsMutation((
+        settingsService,
+        latest,
+      ) async {
+        if (nextProviderId != null &&
+            !latest.providers.any((p) => p.id == nextProviderId)) {
+          return false;
+        }
+        if (nextProviderId == latest.lightProviderId) return false;
+        await settingsService.saveMultiAISettings(
+          latest.withLightProvider(nextProviderId),
+        );
+        return true;
+      });
     } catch (e, stack) {
       logError(
         '保存轻量模型配置失败: $e',
@@ -198,6 +255,7 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
       AppSnackBar.error(context, l10n.saveSettingsError(e.toString()));
       return;
     }
+    if (!saved) return;
 
     AptabaseHelper.trackEvent('feature_used', {
       'action': 'ai_light_provider_select',
@@ -251,10 +309,22 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
     final persistedProviderId = _multiSettings.taskProviderIds[task];
     if (nextProviderId == persistedProviderId) return;
 
+    final bool saved;
     try {
-      await context.read<SettingsService>().saveMultiAISettings(
-            _multiSettings.withTaskProvider(task, nextProviderId),
-          );
+      saved = await _runSerializedSettingsMutation((
+        settingsService,
+        latest,
+      ) async {
+        if (nextProviderId != null &&
+            !latest.providers.any((p) => p.id == nextProviderId)) {
+          return false;
+        }
+        if (nextProviderId == latest.taskProviderIds[task]) return false;
+        await settingsService.saveMultiAISettings(
+          latest.withTaskProvider(task, nextProviderId),
+        );
+        return true;
+      });
     } catch (e, stack) {
       logError(
         '保存任务模型配置失败: $e',
@@ -266,6 +336,7 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
       AppSnackBar.error(context, l10n.saveSettingsError(e.toString()));
       return;
     }
+    if (!saved) return;
 
     AptabaseHelper.trackEvent('feature_used', {
       'action': 'ai_task_provider_select',
@@ -290,49 +361,42 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
 
   Future<void> _rename(AIProviderSettings provider) async {
     final l10n = AppLocalizations.of(context);
-    final controller = TextEditingController(text: provider.name);
     final newName = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(l10n.renamePreset),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(
-            labelText: l10n.presetName,
-            border: OutlineInputBorder(
-              borderRadius:
-                  BorderRadius.circular(AppShapeTokens.of(context).inputRadius),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(l10n.cancel),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
-            child: Text(l10n.confirm),
-          ),
-        ],
-      ),
+      builder: (_) => _RenameProviderDialog(initialName: provider.name),
     );
-    controller.dispose();
 
     if (newName == null || newName.isEmpty || newName == provider.name) return;
     if (!mounted) return;
 
-    await context.read<SettingsService>().saveMultiAISettings(
-          _multiSettings.copyWith(
-            providers: _multiSettings.providers
-                .map(
-                  (p) => p.id == provider.id ? p.copyWith(name: newName) : p,
-                )
+    final bool saved;
+    try {
+      saved = await _runSerializedSettingsMutation((
+        settingsService,
+        latest,
+      ) async {
+        if (!latest.providers.any((p) => p.id == provider.id)) return false;
+        await settingsService.saveMultiAISettings(
+          latest.copyWith(
+            providers: latest.providers
+                .map((p) => p.id == provider.id ? p.copyWith(name: newName) : p)
                 .toList(growable: false),
           ),
         );
-    if (!mounted) return;
+        return true;
+      });
+    } catch (e, stack) {
+      logError(
+        '重命名 AI 服务失败: $e',
+        error: e,
+        stackTrace: stack,
+        source: 'AIServiceConfigPage._rename',
+      );
+      if (!mounted) return;
+      AppSnackBar.error(context, l10n.saveSettingsError(e.toString()));
+      return;
+    }
+    if (!saved || !mounted) return;
     setState(_reload);
     AppSnackBar.success(context, l10n.presetRenamed(newName));
   }
@@ -361,15 +425,55 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
     );
     if (confirmed != true || !mounted) return;
 
-    await APIKeyManager().removeProviderApiKey(provider.id);
-
-    if (!mounted) return;
-    await context.read<SettingsService>().saveMultiAISettings(
-          _multiSettings.withoutProvider(provider.id),
+    final bool saved;
+    try {
+      saved = await _runSerializedSettingsMutation((
+        settingsService,
+        latest,
+      ) async {
+        if (!latest.providers.any((p) => p.id == provider.id)) return false;
+        await settingsService.saveMultiAISettings(
+          latest.withoutProvider(provider.id),
         );
+        return true;
+      });
+    } catch (e, stack) {
+      logError(
+        '删除 AI 服务配置失败: $e',
+        error: e,
+        stackTrace: stack,
+        source: 'AIServiceConfigPage._delete',
+      );
+      if (!mounted) return;
+      AppSnackBar.error(context, l10n.saveSettingsError(e.toString()));
+      return;
+    }
+    if (!saved) return;
+
+    // Reload immediately after persisting provider removal so the UI reflects
+    // the latest provider list while API key cleanup runs.
+    if (mounted) {
+      setState(_reload);
+    }
+
+    try {
+      await APIKeyManager().removeProviderApiKey(provider.id);
+    } catch (e, stack) {
+      logError(
+        '清理已删除 AI 服务的密钥失败: $e',
+        error: e,
+        stackTrace: stack,
+        source: 'AIServiceConfigPage._delete',
+      );
+      if (!mounted) return;
+      AppSnackBar.warning(
+        context,
+        l10n.presetDeletedKeyCleanupFailed(provider.name),
+      );
+      return;
+    }
 
     if (!mounted) return;
-    setState(_reload);
     AppSnackBar.info(context, l10n.presetDeleted(provider.name));
   }
 
@@ -408,9 +512,8 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
   }
 
   void _openUserGuide() {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const UserGuidePage()),
-    );
+    Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => const UserGuidePage()));
   }
 
   // --- UI ---
@@ -562,10 +665,7 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
     );
   }
 
-  Widget _buildProviderTile(
-    BuildContext context,
-    AIProviderSettings provider,
-  ) {
+  Widget _buildProviderTile(BuildContext context, AIProviderSettings provider) {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final semantic = AppSemanticColors.of(context);
@@ -592,9 +692,7 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
       ),
       title: Row(
         children: [
-          Flexible(
-            child: Text(provider.name, overflow: TextOverflow.ellipsis),
-          ),
+          Flexible(child: Text(provider.name, overflow: TextOverflow.ellipsis)),
           if (isCurrent) ...[
             const SizedBox(width: 8),
             _Badge(
@@ -905,8 +1003,9 @@ class _Badge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
         color: background,
-        borderRadius:
-            BorderRadius.circular(AppShapeTokens.of(context).buttonRadius),
+        borderRadius: BorderRadius.circular(
+          AppShapeTokens.of(context).buttonRadius,
+        ),
       ),
       child: Text(
         label,
@@ -1127,10 +1226,7 @@ Widget _buildProviderOptionTile({
       Icons.dns_outlined,
       color: isSelected ? theme.colorScheme.primary : null,
     ),
-    title: Text(
-      provider.name,
-      overflow: TextOverflow.ellipsis,
-    ),
+    title: Text(provider.name, overflow: TextOverflow.ellipsis),
     subtitle: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1162,4 +1258,59 @@ Widget _buildProviderOptionTile({
     enabled: provider.isEnabled,
     onTap: provider.isEnabled ? onTap : null,
   );
+}
+
+class _RenameProviderDialog extends StatefulWidget {
+  const _RenameProviderDialog({required this.initialName});
+
+  final String initialName;
+
+  @override
+  State<_RenameProviderDialog> createState() => _RenameProviderDialogState();
+}
+
+class _RenameProviderDialogState extends State<_RenameProviderDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    return AlertDialog(
+      title: Text(l10n.renamePreset),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        decoration: InputDecoration(
+          labelText: l10n.presetName,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(
+              AppShapeTokens.of(context).inputRadius,
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(l10n.cancel),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, _controller.text.trim()),
+          child: Text(l10n.confirm),
+        ),
+      ],
+    );
+  }
 }

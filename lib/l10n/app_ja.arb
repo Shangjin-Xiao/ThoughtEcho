@@ -4966,5 +4966,13 @@
   },
   "aiUnsupportedAnthropicMessagesProtocol": "ネイティブ Anthropic Messages (/v1/messages) はまだサポートされていません。OpenAI 互換のベース URL (/v1 または /chat/completions) または OpenRouter をご利用ください。",
   "noteListLoadFailedHint": "現在メモを読み込めません。タップして再試行してください。",
-  "noteListLoadTimeoutHint": "メモの読み込みに時間がかかっています。タップして再試行してください。"
+  "noteListLoadTimeoutHint": "メモの読み込みに時間がかかっています。タップして再試行してください。",
+  "presetDeletedKeyCleanupFailed": "「{providerName}」を削除しましたが、安全なストレージからの API キーの削除に失敗しました。利用を防ぐため、AI プロバイダーの管理画面でこのキーを失効させてください。",
+  "@presetDeletedKeyCleanupFailed": {
+    "placeholders": {
+      "providerName": {
+        "type": "String"
+      }
+    }
+  }
 }

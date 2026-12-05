@@ -19,11 +19,31 @@ class SecureStorageService {
 
   Completer<void>? _initCompleter;
   bool _initialized = false;
+  Future<void>? _pendingKeyMutation;
 
   @visibleForTesting
   static void resetForTesting() {
     _instance._initialized = false;
     _instance._initCompleter = null;
+    _instance._pendingKeyMutation = null;
+  }
+
+  /// 串行化共享 API Key 映射的读-改-写，避免并发删除或保存互相覆盖。
+  Future<T> _runSerializedKeyMutation<T>(Future<T> Function() action) async {
+    final previous = _pendingKeyMutation;
+    final current = Completer<void>();
+    _pendingKeyMutation = current.future;
+    try {
+      if (previous != null) {
+        await previous;
+      }
+      return await action();
+    } finally {
+      if (identical(_pendingKeyMutation, current.future)) {
+        _pendingKeyMutation = null;
+      }
+      current.complete();
+    }
   }
 
   factory SecureStorageService() => _instance;
@@ -124,19 +144,21 @@ class SecureStorageService {
       return;
     }
 
-    try {
-      final existingKeys = await _getAllApiKeys();
-      existingKeys[providerId] = cleanedKey;
+    await _runSerializedKeyMutation(() async {
+      try {
+        final existingKeys = await _getAllApiKeys();
+        existingKeys[providerId] = cleanedKey;
 
-      await _storage.write(
-        key: _providerApiKeysKey,
-        value: _encodeApiKeysMap(existingKeys),
-      );
-      logDebug('已保存 Provider $providerId 的API密钥');
-    } catch (e) {
-      logDebug('保存API密钥失败: $e');
-      rethrow;
-    }
+        await _storage.write(
+          key: _providerApiKeysKey,
+          value: _encodeApiKeysMap(existingKeys),
+        );
+        logDebug('已保存 Provider $providerId 的API密钥');
+      } catch (e) {
+        logDebug('保存API密钥失败: $e');
+        rethrow;
+      }
+    });
   }
 
   /// 获取指定供应商的API密钥
@@ -158,20 +180,22 @@ class SecureStorageService {
   Future<void> removeProviderApiKey(String providerId) async {
     await ensureInitialized();
 
-    try {
-      final existingKeys = await _getAllApiKeys();
-      if (existingKeys.containsKey(providerId)) {
-        existingKeys.remove(providerId);
-        await _storage.write(
-          key: _providerApiKeysKey,
-          value: _encodeApiKeysMap(existingKeys),
-        );
-        logDebug('已删除 Provider $providerId 的API密钥');
+    await _runSerializedKeyMutation(() async {
+      try {
+        final existingKeys = await _getAllApiKeys();
+        if (existingKeys.containsKey(providerId)) {
+          existingKeys.remove(providerId);
+          await _storage.write(
+            key: _providerApiKeysKey,
+            value: _encodeApiKeysMap(existingKeys),
+          );
+          logDebug('已删除 Provider $providerId 的API密钥');
+        }
+      } catch (e) {
+        logDebug('删除API密钥失败: $e');
+        rethrow;
       }
-    } catch (e) {
-      logDebug('删除API密钥失败: $e');
-      rethrow;
-    }
+    });
   }
 
   /// 获取所有供应商的API密钥映射
