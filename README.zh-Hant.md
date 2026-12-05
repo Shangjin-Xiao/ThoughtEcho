@@ -17,12 +17,6 @@
     <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases">
       <img src="https://img.shields.io/github/downloads/Shangjin-Xiao/ThoughtEcho/total?style=flat-square&color=0078D7" alt="總下載量">
     </a>
-    <a href="https://www.microsoft.com/store/apps/9NC7GDG6KFMC">
-      <img src="https://img.shields.io/badge/Microsoft_Store-0078D7?style=flat-square&logo=windows&logoColor=white" alt="Microsoft Store">
-    </a>
-    <a href="https://play.google.com/store/apps/details?id=com.shangjin.thoughtecho">
-      <img src="https://img.shields.io/badge/Google_Play-414141?style=flat-square&logo=google-play&logoColor=white" alt="Google Play">
-    </a>
     <a href="https://flutter.dev/">
       <img src="https://img.shields.io/badge/Flutter-3.29+-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.29+">
     </a>
@@ -51,11 +45,9 @@
 
   <h3>📥 下載管道 / Download</h3>
   <p align="center">
-    <a href="https://www.microsoft.com/store/apps/9NC7GDG6KFMC"><img src="https://get.microsoft.com/images/zh-tw%20dark.svg" width="160" alt="從 Microsoft Store 取得"></a>
+    <a href="https://apps.microsoft.com/detail/9NC7GDG6KFMC"><img src="https://get.microsoft.com/images/zh-tw%20dark.svg" height="44" align="middle" alt="從 Microsoft Store 取得"></a>
     &nbsp;&nbsp;&nbsp;
-    <a href="https://play.google.com/store/apps/details?id=com.shangjin.thoughtecho"><img src="https://img.shields.io/badge/Google_Play-414141?style=for-the-badge&logo=google-play&logoColor=white" alt="前往 Google Play 取得"></a>
-    &nbsp;&nbsp;&nbsp;
-    <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest"><img src="https://img.shields.io/badge/Android_APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android APK"></a>
+    <a href="https://play.google.com/store/apps/details?id=com.shangjin.thoughtecho"><img src="https://play.google.com/intl/en_us/badges/static/images/badges/zh-tw_badge_web_generic.png" height="56" align="middle" alt="前往 Google Play 取得"></a>
   </p>
 
   <p><sub>Windows：推薦由 Microsoft Store 安裝（支援自動更新）· Android：推薦由 Google Play 安裝（支援自動更新），亦可至 <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest">GitHub Releases</a> 下載 64 位元 APK</sub></p>

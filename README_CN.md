@@ -17,12 +17,6 @@
     <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases">
       <img src="https://img.shields.io/github/downloads/Shangjin-Xiao/ThoughtEcho/total?style=flat-square&color=0078D7" alt="总下载量">
     </a>
-    <a href="https://www.microsoft.com/store/apps/9NC7GDG6KFMC">
-      <img src="https://img.shields.io/badge/Microsoft-Store-0078D7?style=flat-square&logo=windows&logoColor=white" alt="Microsoft Store">
-    </a>
-    <a href="https://play.google.com/store/apps/details?id=com.shangjin.thoughtecho">
-      <img src="https://img.shields.io/badge/Google_Play-414141?style=flat-square&logo=google-play&logoColor=white" alt="Google Play">
-    </a>
     <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/stargazers">
       <img src="https://img.shields.io/github/stars/Shangjin-Xiao/ThoughtEcho?style=flat-square&color=FFD700" alt="GitHub Stars">
     </a>
@@ -43,15 +37,13 @@
   </p>
 
   <h3>📥 下载渠道 / Download</h3>
-  <p>
-    <a href="https://www.microsoft.com/store/apps/9NC7GDG6KFMC"><img src="https://get.microsoft.com/images/zh-cn%20dark.svg" width="160" alt="从 Microsoft Store 获取"></a>
+  <p align="center">
+    <a href="https://apps.microsoft.com/detail/9NC7GDG6KFMC"><img src="https://get.microsoft.com/images/zh-cn%20dark.svg" height="44" align="middle" alt="从 Microsoft Store 获取"></a>
     &nbsp;&nbsp;&nbsp;
-    <a href="https://play.google.com/store/apps/details?id=com.shangjin.thoughtecho"><img src="https://img.shields.io/badge/Google_Play-414141?style=for-the-badge&logo=google-play&logoColor=white" alt="前往 Google Play 获取"></a>
-    &nbsp;&nbsp;&nbsp;
-    <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest"><img src="https://img.shields.io/badge/Android_APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android APK"></a>
+    <a href="https://play.google.com/store/apps/details?id=com.shangjin.thoughtecho"><img src="https://play.google.com/intl/en_us/badges/static/images/badges/zh-cn_badge_web_generic.png" height="56" align="middle" alt="前往 Google Play 获取"></a>
   </p>
 
-  <p><sub>Windows：推荐从 Microsoft Store 安装（自动更新）· Android：推荐从 Google Play 安装（自动更新），也可从 <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest">GitHub Releases</a> 下载 64 位 APK</sub></p>
+  <p><sub>Windows：推荐从 Microsoft Store 安装（自动更新）· Android：推荐从 Google Play 安装（自动更新），也可从 <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest">GitHub Releases</a> 下载 <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest/download/thoughtecho-standard64-release.apk">64 位 APK</a></sub></p>
   <p><sub>🌍 语言支持：完整支持 <b>简体中文</b>、<b>English</b>、<b>日本語</b>、<b>한국어</b>（德语、西语、法语等正在完善中）</sub></p>
 
 </div>

@@ -17,12 +17,6 @@
     <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases">
       <img src="https://img.shields.io/github/downloads/Shangjin-Xiao/ThoughtEcho/total?style=flat-square&color=0078D7" alt="Total Downloads">
     </a>
-    <a href="https://www.microsoft.com/store/apps/9NC7GDG6KFMC">
-      <img src="https://img.shields.io/badge/Microsoft_Store-0078D7?style=flat-square&logo=windows&logoColor=white" alt="Microsoft Store">
-    </a>
-    <a href="https://play.google.com/store/apps/details?id=com.shangjin.thoughtecho">
-      <img src="https://img.shields.io/badge/Google_Play-414141?style=flat-square&logo=google-play&logoColor=white" alt="Google Play">
-    </a>
     <a href="https://flutter.dev/">
       <img src="https://img.shields.io/badge/Flutter-3.29+-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.29+">
     </a>
@@ -50,11 +44,9 @@
 
   <h3>📥 ダウンロード</h3>
   <p align="center">
-    <a href="https://www.microsoft.com/store/apps/9NC7GDG6KFMC"><img src="https://get.microsoft.com/images/ja-jp%20dark.svg" width="160" alt="Microsoft Store から入手"></a>
+    <a href="https://apps.microsoft.com/detail/9NC7GDG6KFMC"><img src="https://get.microsoft.com/images/ja%20dark.svg" height="44" align="middle" alt="Microsoft Store から入手"></a>
     &nbsp;&nbsp;&nbsp;
-    <a href="https://play.google.com/store/apps/details?id=com.shangjin.thoughtecho"><img src="https://img.shields.io/badge/Google_Play-414141?style=for-the-badge&logo=google-play&logoColor=white" alt="Google Play で入手"></a>
-    &nbsp;&nbsp;&nbsp;
-    <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest"><img src="https://img.shields.io/badge/Android_APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android APK"></a>
+    <a href="https://play.google.com/store/apps/details?id=com.shangjin.thoughtecho"><img src="https://play.google.com/intl/en_us/badges/static/images/badges/ja_badge_web_generic.png" height="56" align="middle" alt="Google Play で入手"></a>
   </p>
 
   <p><sub>Windows: Microsoft Store 推奨（自動更新対応） · Android: Google Play 推奨（自動更新対応）、<a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest">GitHub Releases</a> から 64-bit APK もダウンロード可能</sub></p>
