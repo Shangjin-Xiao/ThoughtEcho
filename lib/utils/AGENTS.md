@@ -27,5 +27,4 @@
 - 缓存必须定义 key、容量/过期、并发和清理策略；不要缓存含 API 密钥或完整私人内容的数据。
 - AI/网络 helper 修改时同步检查超时、取消、流关闭、UTF-8 分块和 Provider 差异。
 
-已删除的 `TimeUtils.formatTime` 不得恢复，使用 `formatRelativeDateTime` 或 `formatQuoteTime`。
 测试放在 `test/unit/utils/`，对边界输入、空值、异常和平台分支做针对性覆盖。

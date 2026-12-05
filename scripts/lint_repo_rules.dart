@@ -115,11 +115,16 @@ class _FileScanTarget {
   /// Whether all lines are considered candidate lines (explicit `--files` mode).
   final bool fullFileScan;
 
+  /// Whether this file path was newly added, copied, or renamed in the diff
+  /// (defaults to `true` for explicit `--files` scans).
+  final bool isNewOrRenamedPath;
+
   const _FileScanTarget({
     required this.repoPath,
     required this.addedLines,
     this.diskPath,
     this.fullFileScan = false,
+    this.isNewOrRenamedPath = true,
   });
 }
 
@@ -329,6 +334,7 @@ Future<_ScanPlan> _buildScanPlan(_ScanMode mode) async {
               repoPath: t.repoPath,
               diskPath: '$repoRoot/${t.repoPath}',
               addedLines: t.addedLines,
+              isNewOrRenamedPath: t.isNewOrRenamedPath,
             ),
         ],
       );
@@ -422,15 +428,35 @@ Future<List<_FileScanTarget>> _collectGitDiffTargets({
   required List<String> diffBaseArgs,
 }) async {
   // 1. Obtain the unambiguous NUL-delimited list of added/copied/modified/renamed
-  //    paths so paths containing spaces or ` b/` never produce bogus targets.
-  final nameOnlyOutput = await _runGitOrFail(
-    [...diffBaseArgs, '--name-only', '-z'],
+  //    paths with status codes so paths containing spaces or ` b/` never produce
+  //    bogus targets and newly introduced paths can be distinguished from edits.
+  final nameStatusOutput = await _runGitOrFail(
+    [...diffBaseArgs, '--name-status', '-z'],
     workingDirectory: repoRoot,
   );
-  final addedLinesByFile = <String, Set<int>>{
-    for (final rawName in nameOnlyOutput.split('\x00'))
-      if (rawName.isNotEmpty) _cleanSlashes(rawName): <int>{},
-  };
+  final addedLinesByFile = <String, Set<int>>{};
+  final isNewOrRenamedByFile = <String, bool>{};
+  final statusTokens = nameStatusOutput.split('\x00');
+  var tokenIndex = 0;
+  while (tokenIndex < statusTokens.length) {
+    final status = statusTokens[tokenIndex++];
+    if (status.isEmpty) continue;
+    if (status.startsWith('R') || status.startsWith('C')) {
+      if (tokenIndex + 1 >= statusTokens.length) break;
+      final oldPath = _cleanSlashes(statusTokens[tokenIndex++]);
+      final newPath = _cleanSlashes(statusTokens[tokenIndex++]);
+      if (newPath.isEmpty) continue;
+      addedLinesByFile.putIfAbsent(newPath, () => <int>{});
+      isNewOrRenamedByFile[newPath] =
+          status.startsWith('C') || oldPath != newPath;
+    } else {
+      if (tokenIndex >= statusTokens.length) break;
+      final filePath = _cleanSlashes(statusTokens[tokenIndex++]);
+      if (filePath.isEmpty) continue;
+      addedLinesByFile.putIfAbsent(filePath, () => <int>{});
+      isNewOrRenamedByFile[filePath] = status == 'A';
+    }
+  }
   if (addedLinesByFile.isEmpty) {
     return const <_FileScanTarget>[];
   }
@@ -513,6 +539,7 @@ Future<List<_FileScanTarget>> _collectGitDiffTargets({
       _FileScanTarget(
         repoPath: entry.key,
         addedLines: entry.value,
+        isNewOrRenamedPath: isNewOrRenamedByFile[entry.key] ?? false,
       ),
   ];
 }
@@ -753,6 +780,63 @@ const _exemptRawSentryPaths = <String>{
   'lib/utils/sentry_helper.dart',
 };
 
+const _exemptUiItalicPaths = <String>{
+  // Rich-text / Quill / Markdown rendering & toolbar config paths
+  'lib/widgets/quote_content_widget.dart',
+  'lib/widgets/note_list/collapsed_rich_text.dart',
+  'lib/widgets/enhanced_markdown_widgets.dart',
+  'lib/widgets/quill_enhanced_toolbar_unified.dart',
+  // Changelog Markdown dialog
+  'lib/widgets/update_dialog.dart',
+};
+
+const _exemptWebHelperPaths = <String>{
+  'lib/utils/platform_helper_web.dart',
+};
+
+const _exemptTestPaths = <String>{
+  'test/test_harness.dart',
+  'test/unit/test_harness_test.dart',
+};
+
+final _uiItalicRegex = RegExp(r'\bFontStyle\s*\.\s*italic\b');
+final _kIsWebRegex = RegExp(r'\bkIsWeb\b');
+final _newWebFileRegex = RegExp(
+  r'^(?:lib|test)/.*_web\.dart$',
+  caseSensitive: false,
+);
+final _sentryNetworkTracingRegex = RegExp(r'\bSentryNetworkTracing\b');
+final _testRootDartFileRegex = RegExp(r'^test/[^/]+\.dart$');
+final _testLegacyDiagFileRegex = RegExp(r'^test/(?:.+/)?test_[^/]+\.dart$');
+
+final _aiServiceSegmentRegex = RegExp(
+  r'(?:^|[/_])(ai|openai)(?:[/_.]|$)',
+  caseSensitive: false,
+);
+final _openaiOrAgentSegmentRegex = RegExp(
+  r'(?:^|[/_])openai(?:[/_.]|$)|(?<!user[_-])agent',
+  caseSensitive: false,
+);
+
+bool _isAiSentryRestrictedPath(String path) {
+  if (!path.startsWith('lib/')) return false;
+  if (path.startsWith('lib/utils/ai_')) return true;
+  if (_openaiOrAgentSegmentRegex.hasMatch(path)) return true;
+  if (path.startsWith('lib/services/') &&
+      _aiServiceSegmentRegex.hasMatch(path.substring('lib/services/'.length))) {
+    return true;
+  }
+  return false;
+}
+
+bool _isDisallowedTestPath(String path) {
+  if (_exemptTestPaths.contains(path)) {
+    return false;
+  }
+  return _testRootDartFileRegex.hasMatch(path) ||
+      _testLegacyDiagFileRegex.hasMatch(path);
+}
+
 /// Synthetic location placeholders explicitly approved in `AGENTS.md`.
 final _syntheticPlaceholdersRegex = RegExp(
   r'(示例省|示例市|示例区|示例县|示例街道|示例路|其他省|其他市|其他区|某省|某市|某区|测试省|测试市|测试区|虚拟省|虚拟市|MockPOI|MockCity|SampleCity)',
@@ -792,10 +876,21 @@ Future<void> _scanFileTarget(
   Set<String> seenViolationKeys,
 ) async {
   final path = target.repoPath;
+  if (path.endsWith('.mocks.dart')) {
+    return;
+  }
+
   final isDart = path.endsWith('.dart');
   final hasBannedSuffix = _bannedFileSuffixRegex.hasMatch(path);
+  final isManualGenL10n = path.startsWith('lib/gen_l10n/');
+  final isNewWebFile = target.isNewOrRenamedPath &&
+      _newWebFileRegex.hasMatch(path) &&
+      !_exemptWebHelperPaths.contains(path);
+  final isBadTestPath = _isDisallowedTestPath(path);
+  final hasPathViolation =
+      hasBannedSuffix || isManualGenL10n || isNewWebFile || isBadTestPath;
 
-  if (!hasBannedSuffix && (!isDart || target.addedLines.isEmpty)) {
+  if (!hasPathViolation && (!isDart || target.addedLines.isEmpty)) {
     return;
   }
 
@@ -824,6 +919,42 @@ Future<void> _scanFileTarget(
     );
   }
 
+  if (isManualGenL10n) {
+    _recordViolation(
+      violations: violations,
+      seenKeys: seenViolationKeys,
+      filePath: path,
+      lineNumber: 1,
+      ruleId: 'no-manual-gen-l10n',
+      message:
+          'Do not manually edit or commit files under lib/gen_l10n/; edit lib/l10n/app_zh.arb and app_en.arb and let flutter gen-l10n generate outputs.',
+    );
+  }
+
+  if (isNewWebFile) {
+    _recordViolation(
+      violations: violations,
+      seenKeys: seenViolationKeys,
+      filePath: path,
+      lineNumber: 1,
+      ruleId: 'no-new-web-code',
+      message:
+          'Web is unsupported; do not add new *_web.dart files under lib/ or test/.',
+    );
+  }
+
+  if (isBadTestPath) {
+    _recordViolation(
+      violations: violations,
+      seenKeys: seenViolationKeys,
+      filePath: path,
+      lineNumber: 1,
+      ruleId: 'no-test-root-or-legacy-diag',
+      message:
+          'Place tests under test/{unit,widget,integration,performance}/ and do not add test/**/test_*.dart diagnostic scripts.',
+    );
+  }
+
   if (!isDart || target.addedLines.isEmpty || content.isEmpty || lex == null) {
     return;
   }
@@ -841,6 +972,18 @@ Future<void> _scanFileTarget(
       violations: violations,
       seenViolationKeys: seenViolationKeys,
     );
+    _scanRegexWithClauseWindows(
+      regex: _kIsWebRegex,
+      ruleId: 'no-new-web-code',
+      message:
+          'Web is unsupported; do not add new kIsWeb usage in lib/ or test/.',
+      filePath: path,
+      lex: lex,
+      lineStarts: lineStarts,
+      addedLines: target.addedLines,
+      violations: violations,
+      seenViolationKeys: seenViolationKeys,
+    );
     return;
   }
 
@@ -848,11 +991,58 @@ Future<void> _scanFileTarget(
     return;
   }
 
+  if (path == 'lib/constants/thoughtecho_constants.dart') {
+    final sortedLines = target.addedLines.toList()..sort();
+    for (final lineNum in sortedLines) {
+      if (lineNum < 1 || lineNum > rawLines.length) continue;
+      if (_isWindowIgnored(lex, lineNum, lineNum)) continue;
+      if (lex.standaloneIgnoreCommentLines.contains(lineNum)) continue;
+      if (rawLines[lineNum - 1].trim().isEmpty) continue;
+      _recordViolation(
+        violations: violations,
+        seenKeys: seenViolationKeys,
+        filePath: path,
+        lineNumber: lineNum,
+        ruleId: 'no-legacy-constants',
+        message:
+            'Do not add lines to legacy placeholder lib/constants/thoughtecho_constants.dart; put shared constants in lib/constants/app_constants.dart or keep local constants near their caller.',
+      );
+    }
+  }
+
   final isUiLayer =
       path.startsWith('lib/pages/') || path.startsWith('lib/widgets/');
   final isFrozenAnnualReport = _frozenAnnualReportPaths.contains(path);
 
   // 1. Token / operator rules evaluated on enclosing balanced clause windows.
+  _scanRegexWithClauseWindows(
+    regex: _kIsWebRegex,
+    ruleId: 'no-new-web-code',
+    message:
+        'Web is unsupported; do not add new kIsWeb usage in lib/ or test/.',
+    filePath: path,
+    lex: lex,
+    lineStarts: lineStarts,
+    addedLines: target.addedLines,
+    violations: violations,
+    seenViolationKeys: seenViolationKeys,
+  );
+
+  if (_isAiSentryRestrictedPath(path)) {
+    _scanRegexWithClauseWindows(
+      regex: _sentryNetworkTracingRegex,
+      ruleId: 'no-ai-sentry-network-tracing',
+      message:
+          'Do not attach SentryNetworkTracing in AI/OpenAI/Agent services or lib/utils/ai_* helpers.',
+      filePath: path,
+      lex: lex,
+      lineStarts: lineStarts,
+      addedLines: target.addedLines,
+      violations: violations,
+      seenViolationKeys: seenViolationKeys,
+    );
+  }
+
   _scanRegexWithClauseWindows(
     regex: _tailwindHexRegex,
     ruleId: 'no-tailwind-hex',
@@ -917,6 +1107,21 @@ Future<void> _scanFileTarget(
         ruleId: 'no-static-app-theme-radius',
         message:
             'Use AppShapeTokens.of(context).cardRadius/buttonRadius/inputRadius/dialogRadius/fabRadius instead of static AppTheme.*Radius.',
+        filePath: path,
+        lex: lex,
+        lineStarts: lineStarts,
+        addedLines: target.addedLines,
+        violations: violations,
+        seenViolationKeys: seenViolationKeys,
+      );
+    }
+
+    if (!_exemptUiItalicPaths.contains(path)) {
+      _scanRegexWithClauseWindows(
+        regex: _uiItalicRegex,
+        ruleId: 'no-ui-italic',
+        message:
+            'Do not use FontStyle.italic in UI widgets/pages; italic is reserved for rich-text editor content, PDF export, and Markdown em.',
         filePath: path,
         lex: lex,
         lineStarts: lineStarts,
