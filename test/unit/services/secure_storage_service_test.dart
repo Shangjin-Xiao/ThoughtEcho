@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -151,6 +152,60 @@ void main() {
     );
     expect(adapter.removeAttempted, isTrue);
   });
+
+  test(
+    'serializes concurrent removeProviderApiKey and saveProviderApiKey calls',
+    () async {
+      final service = SecureStorageService();
+      await service.saveProviderApiKey('provider_a', 'sk-a-123456');
+      await service.saveProviderApiKey('provider_b', 'sk-b-123456');
+      await service.saveProviderApiKey('provider_keep', 'sk-keep-123456');
+
+      final firstWriteStarted = Completer<void>();
+      final releaseFirstWrite = Completer<void>();
+      var writeCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall methodCall) async {
+        if (methodCall.method == 'read') {
+          return storage[methodCall.arguments['key']];
+        }
+        if (methodCall.method == 'write') {
+          writeCalls++;
+          if (writeCalls == 1) {
+            firstWriteStarted.complete();
+            await releaseFirstWrite.future;
+          }
+          storage[methodCall.arguments['key']] = methodCall.arguments['value'];
+          return null;
+        }
+        if (methodCall.method == 'delete') {
+          storage.remove(methodCall.arguments['key']);
+          return null;
+        }
+        if (methodCall.method == 'readAll') {
+          return storage;
+        }
+        return null;
+      });
+
+      final removeA = service.removeProviderApiKey('provider_a');
+      await firstWriteStarted.future;
+      final removeB = service.removeProviderApiKey('provider_b');
+      final saveC = service.saveProviderApiKey('provider_c', 'sk-c-123456');
+      final saveD = service.saveProviderApiKey('provider_d', 'sk-d-123456');
+
+      releaseFirstWrite.complete();
+      await Future.wait([removeA, removeB, saveC, saveD]);
+
+      expect(await service.getProviderApiKey('provider_a'), isNull);
+      expect(await service.getProviderApiKey('provider_b'), isNull);
+      expect(
+          await service.getProviderApiKey('provider_keep'), 'sk-keep-123456');
+      expect(await service.getProviderApiKey('provider_c'), 'sk-c-123456');
+      expect(await service.getProviderApiKey('provider_d'), 'sk-d-123456');
+    },
+  );
 }
 
 class _FailingRemoveStorageAdapter implements StorageAdapter {

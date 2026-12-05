@@ -4959,7 +4959,7 @@
   "aiUnsupportedAnthropicMessagesProtocol": "Le protocole natif Anthropic Messages (/v1/messages) n'est pas encore pris en charge. Utilisez une URL de base compatible OpenAI (/v1 ou /chat/completions) ou OpenRouter.",
   "noteListLoadFailedHint": "Impossible de charger les notes pour le moment. Appuyez pour réessayer.",
   "noteListLoadTimeoutHint": "Le chargement des notes prend plus de temps que prévu. Appuyez pour réessayer.",
-  "presetDeletedKeyCleanupFailed": "Le préréglage \"{providerName}\" a été supprimé, mais la suppression de sa clé API du stockage sécurisé a échoué",
+  "presetDeletedKeyCleanupFailed": "Le préréglage \"{providerName}\" a été supprimé, mais la suppression de sa clé API du stockage sécurisé a échoué. Révoquez cette clé depuis la console de votre fournisseur d'IA.",
   "@presetDeletedKeyCleanupFailed": {
     "placeholders": {
       "providerName": {

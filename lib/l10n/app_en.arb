@@ -5138,7 +5138,7 @@
   "aiUnsupportedAnthropicMessagesProtocol": "Native Anthropic Messages (/v1/messages) is not supported yet. Please use an OpenAI-compatible base URL (/v1 or /chat/completions) or OpenRouter instead.",
   "noteListLoadFailedHint": "Unable to load notes right now. Tap to retry.",
   "noteListLoadTimeoutHint": "Loading notes is taking longer than expected. Tap to retry.",
-  "presetDeletedKeyCleanupFailed": "Preset \"{providerName}\" was deleted, but removing its API key from secure storage failed",
+  "presetDeletedKeyCleanupFailed": "Preset \"{providerName}\" was deleted, but removing its API key from secure storage failed. Revoke this key in your AI provider console to prevent further use.",
   "@presetDeletedKeyCleanupFailed": {
     "placeholders": {
       "providerName": {
