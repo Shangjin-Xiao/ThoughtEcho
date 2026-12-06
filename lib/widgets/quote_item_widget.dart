@@ -1717,19 +1717,30 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     );
     final shapeTokens = AppShapeTokens.of(context);
     final cardRadius = BorderRadius.circular(shapeTokens.cardRadius);
+    final isSelectedInSelectionMode = widget.selectionMode && widget.isSelected;
+    // 选中态的底色在卡片原色上叠一层极淡的主色，而不是把卡片换成半透明主色：
+    // 后者会让页面背景透出来，纸墨 / 素笺的纸面质感随之丢失。
+    final selectedTint = theme.colorScheme.primary.withValues(alpha: 0.07);
     final cardDecoration = BoxDecoration(
       borderRadius: cardRadius,
-      border: widget.selectionMode && widget.isSelected
+      border: isSelectedInSelectionMode
           ? Border.all(color: theme.colorScheme.primary, width: 2)
-          : Border.all(color: Colors.transparent, width: 2),
+          : widget.selectionMode
+              ? Border.all(
+                  color:
+                      theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
+                  width: 2,
+                )
+              : Border.all(color: Colors.transparent, width: 2),
       boxShadow: cardShadowsDisabled
           ? const <BoxShadow>[]
-          : widget.isSelected && widget.selectionMode
+          : isSelectedInSelectionMode
               ? [
                   BoxShadow(
-                    color: theme.colorScheme.primary.withValues(alpha: 0.15),
-                    blurRadius: 12,
-                    spreadRadius: 2,
+                    color: theme.colorScheme.primary.withValues(alpha: 0.18),
+                    blurRadius: 14,
+                    offset: const Offset(0, 4),
+                    spreadRadius: -2,
                   )
                 ]
               : (isExpanded
@@ -1739,17 +1750,20 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
           ? LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: widget.isSelected && widget.selectionMode
+              colors: isSelectedInSelectionMode
                   ? [
-                      cardColor.withValues(alpha: 0.8),
-                      theme.colorScheme.primary.withValues(alpha: 0.1)
+                      Color.alphaBlend(selectedTint, cardColor),
+                      Color.alphaBlend(
+                        selectedTint,
+                        cardColor.withValues(alpha: 0.95),
+                      ),
                     ]
                   : [cardColor, cardColor.withValues(alpha: 0.95)],
             )
           : null,
       color: quote.colorHex == null || quote.colorHex!.isEmpty
-          ? (widget.isSelected && widget.selectionMode
-              ? theme.colorScheme.primary.withValues(alpha: 0.05)
+          ? (isSelectedInSelectionMode
+              ? Color.alphaBlend(selectedTint, cardColor)
               : cardColor)
           : null,
     );
@@ -2041,13 +2055,31 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
         widget.selectionMode || isExpanded || _isSizeTransitionActive;
     final Widget card;
     if (shouldAnimateCardShell) {
-      card = AnimatedContainer(
+      final animatedShell = AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         margin: cardMargin,
         decoration: cardDecoration,
         child: RepaintBoundary(
           child: cardChild,
         ),
+      );
+      if (!widget.selectionMode) return animatedShell;
+      // 勾选徽章只在选择态挂载，跨在卡片右上圆角上：圆角区域本就留白，
+      // 不会压住头部的日期 / 位置 / 天气，也不改变卡片自身的尺寸与布局。
+      card = Stack(
+        clipBehavior: Clip.none,
+        children: [
+          animatedShell,
+          Positioned(
+            top: (cardMargin.top - _selectionBadgeOverhang)
+                .clamp(0.0, double.infinity),
+            right: cardMargin.right - _selectionBadgeOverhang,
+            child: _SelectionCheckBadge(
+              selected: widget.isSelected,
+              cardColor: cardColor,
+            ),
+          ),
+        ],
       );
     } else {
       // 性能优化（第一步）：折叠态静态卡片用 RepaintBoundary 隔离绘制。
@@ -2066,6 +2098,73 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     }
 
     return card;
+  }
+}
+
+/// 勾选徽章探出卡片外缘的距离：徽章 22 中 6 落在外边距里，16 压在圆角留白上，
+/// 恰好不触及内容区（边框 2 + 内边距 12 + 头部 4）。
+const double _selectionBadgeOverhang = 6;
+
+/// 多选态卡片右上角的勾选徽章：已选为实心主色对勾，未选为轻描边空心圆。
+///
+/// 只在 `selectionMode == true` 时挂载，日常浏览态不贡献任何 element。
+class _SelectionCheckBadge extends StatelessWidget {
+  const _SelectionCheckBadge({
+    required this.selected,
+    required this.cardColor,
+  });
+
+  static const double _size = 22;
+
+  final bool selected;
+  final Color cardColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 180),
+          switchInCurve: Curves.easeOutBack,
+          switchOutCurve: Curves.easeIn,
+          transitionBuilder: (child, animation) => ScaleTransition(
+            scale: Tween<double>(begin: 0.6, end: 1).animate(animation),
+            child: FadeTransition(opacity: animation, child: child),
+          ),
+          child: selected
+              ? DecoratedBox(
+                  key: const ValueKey<bool>(true),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: colorScheme.primary,
+                    // 一圈卡片底色描边，把徽章从主色选中边框上「抠」出来。
+                    border: Border.all(color: cardColor, width: 2),
+                  ),
+                  child: SizedBox.square(
+                    dimension: _size,
+                    child: Icon(
+                      Icons.check_rounded,
+                      size: 14,
+                      color: colorScheme.onPrimary,
+                    ),
+                  ),
+                )
+              : DecoratedBox(
+                  key: const ValueKey<bool>(false),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: cardColor,
+                    border: Border.all(
+                      color: colorScheme.outline.withValues(alpha: 0.55),
+                      width: 1.5,
+                    ),
+                  ),
+                  child: const SizedBox.square(dimension: _size),
+                ),
+        ),
+      ),
+    );
   }
 }
 

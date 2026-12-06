@@ -313,7 +313,8 @@ extension _NoteListSelectionExtension on NoteListViewState {
           left: 0,
           right: 0,
           child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 220),
+            duration: const Duration(milliseconds: 240),
+            reverseDuration: const Duration(milliseconds: 180),
             switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
             transitionBuilder: (child, animation) => FadeTransition(
@@ -419,21 +420,26 @@ extension _NoteListSelectionExtension on NoteListViewState {
         ];
 
         return Positioned(
-          bottom: 16.0,
+          // 底部导航栏已消费安全区时这里为 0；全面屏手势条外露时自动让位。
+          bottom: MediaQuery.paddingOf(context).bottom + 16.0,
           left: 0,
           right: 0,
           child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 220),
+            duration: const Duration(milliseconds: 240),
+            reverseDuration: const Duration(milliseconds: 180),
             switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
             transitionBuilder: (child, animation) => FadeTransition(
               opacity: animation,
               child: SlideTransition(
                 position: Tween<Offset>(
-                  begin: const Offset(0, 0.3),
+                  begin: const Offset(0, 0.35),
                   end: Offset.zero,
                 ).animate(animation),
-                child: child,
+                child: ScaleTransition(
+                  scale: Tween<double>(begin: 0.96, end: 1).animate(animation),
+                  child: child,
+                ),
               ),
             ),
             child: isSelectionMode

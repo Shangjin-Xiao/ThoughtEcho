@@ -867,16 +867,54 @@ class _TrashPageState extends State<TrashPage> {
           final loadedIds = _loadedTrashIds();
           final isAllLoaded =
               _selectionController.isAllLoadedSelected(loadedIds);
+          final selectedCount = _selectionController.selectedCount;
+          final theme = Theme.of(context);
+          final colorScheme = theme.colorScheme;
           return AppBar(
+            // 选择态换一层更深的容器色，和底部浮岛同一色阶，一眼可辨「正在批量操作」。
+            backgroundColor: colorScheme.surfaceContainerHigh,
+            surfaceTintColor: Colors.transparent,
             leading: IconButton(
               key: const ValueKey('trash_selection_cancel_button'),
               icon: const Icon(Icons.close),
               tooltip: l10n.cancel,
               onPressed: _isRunningAction ? null : _exitSelectionMode,
             ),
-            title: Text(
-              l10n.selectionModeCount(_selectionController.selectedCount),
-              key: const ValueKey('trash_selection_count_text'),
+            title: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 200),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              layoutBuilder: (currentChild, previousChildren) => Stack(
+                alignment: AlignmentDirectional.centerStart,
+                children: [
+                  ...previousChildren,
+                  if (currentChild != null) currentChild,
+                ],
+              ),
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, 0.3),
+                    end: Offset.zero,
+                  ).animate(animation),
+                  child: child,
+                ),
+              ),
+              child: KeyedSubtree(
+                key: ValueKey<int>(selectedCount),
+                child: Text(
+                  l10n.selectionModeCount(selectedCount),
+                  key: const ValueKey('trash_selection_count_text'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: selectedCount > 0
+                        ? colorScheme.onSurface
+                        : colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
             ),
             actions: [
               TextButton(
@@ -884,10 +922,15 @@ class _TrashPageState extends State<TrashPage> {
                 onPressed: (_isRunningAction || loadedIds.isEmpty)
                     ? null
                     : _toggleSelectAllLoaded,
-                child: Text(
-                  isAllLoaded ? l10n.deselectAllLoaded : l10n.selectAllLoaded,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  child: Text(
+                    isAllLoaded ? l10n.deselectAllLoaded : l10n.selectAllLoaded,
+                    key: ValueKey<bool>(isAllLoaded),
+                  ),
                 ),
               ),
+              const SizedBox(width: 4),
             ],
           );
         },
@@ -929,24 +972,35 @@ class _TrashPageState extends State<TrashPage> {
           left: 12,
           right: 12,
           child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 220),
+            duration: const Duration(milliseconds: 240),
+            reverseDuration: const Duration(milliseconds: 180),
             switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
             transitionBuilder: (child, animation) => FadeTransition(
               opacity: animation,
               child: SlideTransition(
                 position: Tween<Offset>(
-                  begin: const Offset(0, 0.3),
+                  begin: const Offset(0, 0.35),
                   end: Offset.zero,
                 ).animate(animation),
-                child: child,
+                child: ScaleTransition(
+                  scale: Tween<double>(begin: 0.96, end: 1).animate(animation),
+                  child: child,
+                ),
               ),
             ),
             child: isSelectionMode
-                ? NoteSelectionBottomBar(
-                    key: const ValueKey('trash_selection_bottom_overlay'),
-                    actions: actions,
-                    isBusy: isBusy,
+                ? Center(
+                    key: const ValueKey('trash_selection_bottom_overlay_frame'),
+                    // 宽屏 / 桌面端收成居中浮岛，和笔记主页的批量栏同宽同形。
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 480),
+                      child: NoteSelectionBottomBar(
+                        key: const ValueKey('trash_selection_bottom_overlay'),
+                        actions: actions,
+                        isBusy: isBusy,
+                      ),
+                    ),
                   )
                 : const SizedBox.shrink(),
           ),
