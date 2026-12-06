@@ -2,12 +2,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'agent_memory_service.dart';
+import 'biometric_service.dart';
 import 'chat_session_service.dart';
 import 'database_service.dart';
 import 'large_file_manager.dart';
 import 'settings_service.dart';
 import '../models/merge_report.dart';
 import '../utils/app_logger.dart';
+import '../utils/localization_resolver.dart';
 
 /// AI 对话记录（`chat.db`）与 Thoughter 长期记忆（`agent_memory.db`）的跨端同步编排器。
 ///
@@ -34,7 +36,6 @@ class AssistantDataSyncService {
 
   ChatSessionService _chatSessionService;
   AgentMemoryService _agentMemoryService;
-  // ignore: unused_field
   SettingsService _settingsService;
   DatabaseService _databaseService;
 
@@ -205,10 +206,19 @@ class AssistantDataSyncService {
     );
   }
 
-  /// 非破坏性前置结构预检：在执行任何覆盖恢复或解压媒体写入前校验 `chat` 与 `agent_memory` 段容器结构。
+  /// 非破坏性前置结构预检：在执行任何覆盖恢复或解压媒体写入前校验笔记、`chat` 与 `agent_memory` 段容器结构。
   ///
-  /// 兼容旧备份包（缺省或为 `null` 时放行）；任一段容器结构非法时立即抛出 [FormatException]。
-  static void validateRestorePayload(Map<String, dynamic> payload) {
+  /// - 当 [requireNotesSection] 为 `true`（完整备份覆盖还原）时，强制要求载荷包含合法的 `notes` `Map`
+  ///   （至少包含 `quotes` `List` 或 `categories` `List` 之一）或旧版扁平顶层 `quotes` / `categories` `List`；
+  ///   若载荷显式携带了 `notes` 键，无论 [requireNotesSection] 取值如何均强校验其内部结构；
+  /// - 兼容旧备份包（`chat` / `agent_memory` 缺省或为 `null` 时放行）；任一段容器结构非法时立即抛出 [FormatException]。
+  static void validateRestorePayload(
+    Map<String, dynamic> payload, {
+    bool requireNotesSection = false,
+  }) {
+    if (requireNotesSection || payload.containsKey('notes')) {
+      validateNotesRestorePayload(payload);
+    }
     if (payload.containsKey('chat') && payload['chat'] != null) {
       ChatSessionService.validateChatSectionPayload(payload['chat']);
     }
@@ -218,11 +228,66 @@ class AssistantDataSyncService {
     }
   }
 
+  /// 对齐 [DatabaseBackupService.validateBackupFile] 的笔记容器结构预检。
+  ///
+  /// 要求包含合法的顶层 `notes` `Map`（至少包含 `quotes` `List` 或 `categories` `List` 之一，允许空列表）
+  /// 或旧版扁平顶层 `quotes` / `categories` `List`；对 `"notes": {}`、缺少笔记段或字段非列表立即抛出 [FormatException]。
+  static void validateNotesRestorePayload(Map<String, dynamic> payload) {
+    final Map<dynamic, dynamic> notesData;
+    if (payload.containsKey('notes')) {
+      final rawNotes = payload['notes'];
+      if (rawNotes is! Map) {
+        throw const FormatException('备份文件格式无效："notes" 必须是一个对象');
+      }
+      notesData = rawNotes;
+    } else if (payload.containsKey('categories') ||
+        payload.containsKey('quotes')) {
+      notesData = payload;
+    } else {
+      throw const FormatException(
+        '备份文件格式无效，缺少必要的笔记数据结构 (需要包含 "notes" 对象或 "categories"/"quotes" 列表)',
+      );
+    }
+
+    if (notesData.containsKey('categories') &&
+        notesData['categories'] is! List) {
+      throw const FormatException('备份文件格式无效："categories" 必须是一个列表');
+    }
+    if (notesData.containsKey('quotes') && notesData['quotes'] is! List) {
+      throw const FormatException('备份文件格式无效："quotes" 必须是一个列表');
+    }
+    if (notesData.containsKey('tombstones') &&
+        notesData['tombstones'] != null &&
+        notesData['tombstones'] is! List) {
+      throw const FormatException('备份文件格式无效："tombstones" 必须是一个列表');
+    }
+    if (!notesData.containsKey('categories') &&
+        !notesData.containsKey('quotes')) {
+      throw const FormatException('备份文件格式无效：缺少 "categories" 或 "quotes" 数据');
+    }
+  }
+
   /// 覆盖恢复载荷中的 `chat` 与 `agent_memory` 段。
   ///
   /// 旧备份包不包含对应顶层键时，保持本地原有对话或记忆不动。
-  /// 恢复前先一次性校验两段结构，防止 `chat` 已覆盖而 `agent_memory` 抛错导致半恢复损毁。
-  Future<void> restoreSections(Map<String, dynamic> payload) async {
+  /// 当本地启用隐藏笔记生物识别锁且未持有当次已认证签发的单次 [authToken] 时，
+  /// 在预检与覆盖任何数据库前强制执行生物识别验证。
+  /// 恢复前先一次性校验结构，防止 `chat` 已覆盖而 `agent_memory` 抛错导致半恢复损毁。
+  Future<void> restoreSections(
+    Map<String, dynamic> payload, {
+    BiometricAuthToken? authToken,
+  }) async {
+    if (_settingsService.requireBiometricForHidden &&
+        (authToken == null || !authToken.consume())) {
+      final l10n = resolveAppLocalizations(_settingsService.localeCode);
+      final authenticated = await BiometricService().authenticate(
+        localizedReason: l10n.biometricAuthReason,
+      );
+      if (!authenticated) {
+        throw BiometricAuthFailedError(l10n.biometricAuthFailed);
+      }
+    }
+
     validateRestorePayload(payload);
 
     if (payload.containsKey('chat') && payload['chat'] != null) {
