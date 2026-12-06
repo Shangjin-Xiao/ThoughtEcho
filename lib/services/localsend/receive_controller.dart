@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
-import 'package:flutter/foundation.dart';
 import '../device_identity_manager.dart';
 import 'package:uuid/uuid.dart';
 
@@ -14,6 +13,30 @@ import 'models/session_status.dart';
 import 'package:mime/mime.dart';
 import 'package:path/path.dart' as p;
 import 'package:thoughtecho/utils/app_logger.dart';
+
+/// Thrown when a new incoming preparation arrives while another receive
+/// session is awaiting approval, actively uploading, or merging.
+class ReceiveSessionBusyException implements Exception {
+  final String message;
+  const ReceiveSessionBusyException([
+    this.message = 'Receiver is busy with another session',
+  ]);
+
+  @override
+  String toString() => 'ReceiveSessionBusyException: $message';
+}
+
+/// Thrown when a client attempts to upload to or cancel a session bound to a
+/// different source IP address.
+class ReceiveSessionForbiddenException implements Exception {
+  final String message;
+  const ReceiveSessionForbiddenException([
+    this.message = 'Source IP does not match session owner',
+  ]);
+
+  @override
+  String toString() => 'ReceiveSessionForbiddenException: $message';
+}
 
 /// Simplified receive controller for ThoughtEcho
 /// Based on LocalSend's receive_controller but with minimal dependencies
@@ -47,7 +70,45 @@ class ReceiveController {
     '.avi',
   };
 
+  /// Normalize remote IP strings for deterministic source-IP binding.
+  static String? normalizeRemoteIp(String? rawIp) {
+    if (rawIp == null) return null;
+    var trimmed = rawIp.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.startsWith('[') &&
+        trimmed.endsWith(']') &&
+        trimmed.length > 2) {
+      trimmed = trimmed.substring(1, trimmed.length - 1).trim();
+      if (trimmed.isEmpty) return null;
+    }
+    String zoneSuffix = '';
+    final zoneIdx = trimmed.indexOf('%');
+    if (zoneIdx != -1) {
+      zoneSuffix = trimmed.substring(zoneIdx);
+      trimmed = trimmed.substring(0, zoneIdx);
+    }
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('::ffff:')) {
+      final mappedIpv4 = trimmed.substring(7);
+      final parsedV4 = InternetAddress.tryParse(mappedIpv4);
+      if (parsedV4 != null && parsedV4.type == InternetAddressType.IPv4) {
+        return parsedV4.address;
+      }
+    }
+    final parsed = InternetAddress.tryParse(trimmed);
+    if (parsed != null) {
+      return zoneSuffix.isEmpty
+          ? parsed.address
+          : '${parsed.address}$zoneSuffix';
+    }
+    return zoneSuffix.isEmpty ? lower : '$lower$zoneSuffix';
+  }
+
   final Function(String filePath)? onFileReceived;
+  final FutureOr<void> Function(String sessionId, String filePath)?
+      onSessionFileReceived;
+  final void Function(String sessionId)? onSessionFailed;
+  final bool Function()? isReceiverBusy;
   final void Function(int received, int total)? onReceiveProgress;
   final void Function(String sessionId, int totalBytes, String senderAlias)?
       onSessionCreated; // 通知有新的会话（等待审批）
@@ -65,33 +126,136 @@ class ReceiveController {
   final DateTime Function() _now;
   final Map<String, ReceiveSession> _sessions = {};
   final Map<String, int> _activeUploads = {};
+  int _preparingUploadCount = 0;
   final Duration sessionTimeout = const Duration(minutes: 2);
   Timer? _gcTimer;
   String? _cachedFingerprint; // initialized explicitly before serving info
 
   ReceiveController({
     this.onFileReceived,
+    this.onSessionFileReceived,
+    this.onSessionFailed,
+    this.isReceiverBusy,
     this.onReceiveProgress,
     this.onSessionCreated,
     this.onApprovalNeeded,
     this.onSenderInfoReceived,
-    @visibleForTesting DateTime Function()? nowProvider,
+    DateTime Function()? nowProvider,
   }) : _now = nowProvider ?? DateTime.now;
 
   void _startGcTimer() {
     _gcTimer ??= Timer.periodic(const Duration(seconds: 30), (_) {
-      final now = _now();
-      final toRemove = <String>[];
-      _sessions.forEach((id, s) {
-        if (now.difference(s.lastActivity).compareTo(sessionTimeout) > 0) {
-          toRemove.add(id);
-        }
-      });
-      for (final id in toRemove) {
-        _sessions.remove(id);
-        _activeUploads.remove(id);
+      _pruneExpiredSessions();
+    });
+  }
+
+  void _pruneExpiredSessions() {
+    final now = _now();
+    final toRemove = <String>[];
+    _sessions.forEach((id, s) {
+      final activeCount = _activeUploads[id] ?? 0;
+      if (activeCount == 0 &&
+          now.difference(s.lastActivity).compareTo(sessionTimeout) > 0) {
+        toRemove.add(id);
       }
     });
+    for (final id in toRemove) {
+      _sessions.remove(id);
+      _activeUploads.remove(id);
+    }
+  }
+
+  /// Whether [session] has exceeded [sessionTimeout] with no active uploads.
+  bool isSessionExpired(ReceiveSession session) {
+    final activeCount = _activeUploads[session.sessionId] ?? 0;
+    if (activeCount > 0) return false;
+    return _now().difference(session.lastActivity) > sessionTimeout;
+  }
+
+  /// Number of currently streaming uploads for [sessionId].
+  int activeUploadCount(String sessionId) => _activeUploads[sessionId] ?? 0;
+
+  bool _canSupersedeSendingSession(
+    ReceiveSession session,
+    String? normalizedIncomingIp,
+  ) {
+    if (session.status != SessionStatus.sending) return false;
+    if ((_activeUploads[session.sessionId] ?? 0) > 0) return false;
+    final sameOrigin = session.remoteIp == null
+        ? normalizedIncomingIp == null
+        : (normalizedIncomingIp != null &&
+            session.remoteIp == normalizedIncomingIp);
+    if (!sameOrigin) return false;
+    if (session.failedFileIds.isNotEmpty) {
+      return true;
+    }
+    // When NoteSyncService owns the pipeline (isReceiverBusy != null), an
+    // approved session awaiting upload remains locked until upload/merge
+    // completes, fails, or is cancelled.
+    return isReceiverBusy == null;
+  }
+
+  /// Check whether the receiver is currently busy with an approval, upload,
+  /// or merge and should reject new incoming sessions with 409 Conflict.
+  bool isBusy({
+    String? incomingRemoteIp,
+    bool ignoreCurrentPreparation = false,
+  }) {
+    _pruneExpiredSessions();
+    if (!ignoreCurrentPreparation && _preparingUploadCount > 0) {
+      return true;
+    }
+    if (_activeUploads.values.any((count) => count > 0)) {
+      return true;
+    }
+    final normalizedIncomingIp = normalizeRemoteIp(incomingRemoteIp);
+    for (final session in _sessions.values) {
+      if (isSessionExpired(session)) continue;
+      if (session.status == SessionStatus.waiting) {
+        return true;
+      }
+      if (session.status == SessionStatus.sending) {
+        if (_canSupersedeSendingSession(
+          session,
+          normalizedIncomingIp,
+        )) {
+          continue;
+        }
+        return true;
+      }
+    }
+    if (isReceiverBusy?.call() == true) {
+      return true;
+    }
+    return false;
+  }
+
+  void _finalizeSupersededPartialSessions(String? normalizedIncomingIp) {
+    final idsToFinalize = <String>[];
+    for (final entry in _sessions.entries) {
+      if (_canSupersedeSendingSession(
+        entry.value,
+        normalizedIncomingIp,
+      )) {
+        idsToFinalize.add(entry.key);
+      }
+    }
+    for (final id in idsToFinalize) {
+      final existing = _sessions[id];
+      if (existing != null) {
+        final hadFailure = existing.failedFileIds.isNotEmpty;
+        _sessions[id] = existing.copyWith(
+          status: hadFailure
+              ? SessionStatus.finishedWithErrors
+              : SessionStatus.canceledBySender,
+          fileTokens: const {},
+          lastActivity: _now(),
+        );
+        if (hadFailure) {
+          onSessionFailed?.call(id);
+        }
+      }
+    }
   }
 
   /// Handle info request - returns device information
@@ -130,15 +294,37 @@ class ReceiveController {
     String? remoteIp,
     int? remotePort,
   }) async {
+    final normalizedIp = normalizeRemoteIp(remoteIp);
+    if (isBusy(incomingRemoteIp: normalizedIp)) {
+      logSecurity(
+        'recv_prepare_busy_rejected remote=${normalizedIp ?? 'unknown'}',
+        source: 'LocalSend',
+      );
+      throw const ReceiveSessionBusyException();
+    }
+
+    _preparingUploadCount++;
+    var preparationGuardHeld = true;
+
     try {
       // 确保指纹已就绪
       // fingerprint already initialized by server; if null attempt once lazily
       if (_cachedFingerprint == null) {
         initializeFingerprint();
       }
-      final prepareRequest = await Isolate.run(
-        () => PrepareUploadRequestDto.fromJson(requestData),
-      );
+      final prepareRequest = await _decodePrepareUpload(requestData);
+
+      if (isBusy(
+        incomingRemoteIp: normalizedIp,
+        ignoreCurrentPreparation: true,
+      )) {
+        logSecurity(
+          'recv_prepare_busy_post_decode remote=${normalizedIp ?? 'unknown'}',
+          source: 'LocalSend',
+        );
+        throw const ReceiveSessionBusyException();
+      }
+      _finalizeSupersededPartialSessions(normalizedIp);
 
       // Create session
       final sessionId = const Uuid().v4();
@@ -147,10 +333,18 @@ class ReceiveController {
         senderInfo: prepareRequest.info,
         files: prepareRequest.files,
         status: SessionStatus.waiting,
+        remoteIp: normalizedIp,
         lastActivity: _now(),
       );
 
       _sessions[sessionId] = session;
+      if (preparationGuardHeld) {
+        preparationGuardHeld = false;
+        if (_preparingUploadCount > 0) {
+          _preparingUploadCount--;
+        }
+      }
+      _startGcTimer();
 
       // 计算总大小
       int totalBytes = 0;
@@ -173,7 +367,7 @@ class ReceiveController {
       try {
         onSenderInfoReceived?.call(
           sessionId,
-          remoteIp,
+          normalizedIp,
           effectivePort,
           effectiveFp,
         );
@@ -253,7 +447,9 @@ class ReceiveController {
         sessionId: sessionId,
         files: fileTokens,
       );
-      return await Isolate.run(() => response.toJson());
+      return await _encodePrepareResponse(response);
+    } on ReceiveSessionBusyException {
+      rethrow;
     } catch (e, stack) {
       if (e.toString().contains('接收端已拒绝')) {
         rethrow;
@@ -265,16 +461,34 @@ class ReceiveController {
         source: 'LocalSend',
       );
       throw Exception('Invalid prepare upload request: $e');
+    } finally {
+      if (preparationGuardHeld) {
+        preparationGuardHeld = false;
+        if (_preparingUploadCount > 0) {
+          _preparingUploadCount--;
+        }
+      }
     }
   }
+
+  static Future<PrepareUploadRequestDto> _decodePrepareUpload(
+    Map<String, dynamic> requestData,
+  ) =>
+      Isolate.run(() => PrepareUploadRequestDto.fromJson(requestData));
+
+  static Future<Map<String, dynamic>> _encodePrepareResponse(
+    PrepareUploadResponseDto response,
+  ) =>
+      Isolate.run(() => response.toJson());
 
   /// Handle file upload with enhanced error handling and streaming support
   Future<Map<String, dynamic>> handleFileUpload(
     String sessionId,
     String fileId,
     String token,
-    HttpRequest request,
-  ) async {
+    HttpRequest request, {
+    String? remoteIp,
+  }) async {
     Directory? uploadTempDir;
     File? tempFile;
     RandomAccessFile? raf;
@@ -298,6 +512,40 @@ class ReceiveController {
         source: 'LocalSend',
       );
       final session = _requireSendingSession(sessionId);
+      if (session.remoteIp != null) {
+        if (remoteIp != null) {
+          final normalizedReqIp = normalizeRemoteIp(remoteIp);
+          if (normalizedReqIp != session.remoteIp) {
+            logSecurity(
+              'recv_upload_ip_mismatch session=$sessionId expected=${session.remoteIp} actual=${normalizedReqIp ?? 'empty'}',
+              source: 'LocalSend',
+            );
+            throw const ReceiveSessionForbiddenException(
+              'Upload source IP does not match session owner',
+            );
+          }
+        } else {
+          String? requestConnIp;
+          try {
+            requestConnIp = normalizeRemoteIp(
+              request.connectionInfo?.remoteAddress.address,
+            );
+          } on UnimplementedError {
+            requestConnIp = null;
+          } catch (_) {
+            requestConnIp = null;
+          }
+          if (requestConnIp != null && requestConnIp != session.remoteIp) {
+            logSecurity(
+              'recv_upload_ip_mismatch session=$sessionId expected=${session.remoteIp} actual=$requestConnIp',
+              source: 'LocalSend',
+            );
+            throw const ReceiveSessionForbiddenException(
+              'Upload source IP does not match session owner',
+            );
+          }
+        }
+      }
       final currentTokens = session.fileTokens;
       if (token.isEmpty ||
           currentTokens == null ||
@@ -438,8 +686,12 @@ class ReceiveController {
         lastActivity: _now(),
       );
 
-      if (onFileReceived != null) {
-        onFileReceived!(tempFile.path);
+      if (onSessionFileReceived != null || onFileReceived != null) {
+        if (onSessionFileReceived != null) {
+          onSessionFileReceived!(sessionId, tempFile.path);
+        } else {
+          onFileReceived!(tempFile.path);
+        }
         final cleanupDir = uploadTempDir;
         Future.delayed(const Duration(seconds: 30), () async {
           try {
@@ -473,6 +725,8 @@ class ReceiveController {
         'fileId': fileId,
         'size': finalSize,
       };
+    } on ReceiveSessionForbiddenException {
+      rethrow;
     } catch (e, stack) {
       releaseActiveUpload();
       if (tokenConsumed) {
@@ -493,6 +747,9 @@ class ReceiveController {
                 : currentSession.status,
             lastActivity: _now(),
           );
+          if (shouldFinalizeError) {
+            onSessionFailed?.call(sessionId);
+          }
         }
       }
       logError(
@@ -552,11 +809,24 @@ class ReceiveController {
   }
 
   /// Cancel session
-  void cancelSession(String sessionId) {
+  void cancelSession(String sessionId, {String? remoteIp}) {
     final s = _sessions[sessionId];
     if (s != null) {
+      if (remoteIp != null && s.remoteIp != null) {
+        final normalizedReqIp = normalizeRemoteIp(remoteIp);
+        if (normalizedReqIp != s.remoteIp) {
+          logSecurity(
+            'recv_cancel_ip_mismatch session=$sessionId expected=${s.remoteIp} actual=${normalizedReqIp ?? 'empty'}',
+            source: 'LocalSend',
+          );
+          throw const ReceiveSessionForbiddenException(
+            'Cancel source IP does not match session owner',
+          );
+        }
+      }
       _sessions[sessionId] = s.copyWith(
         status: SessionStatus.canceledByReceiver,
+        lastActivity: _now(),
       );
     }
   }
@@ -587,6 +857,7 @@ class ReceiveController {
   void dispose() {
     _sessions.clear();
     _activeUploads.clear();
+    _preparingUploadCount = 0;
     _gcTimer?.cancel();
   }
 }
@@ -597,6 +868,7 @@ class ReceiveSession {
   final InfoRegisterDto senderInfo;
   final Map<String, FileDto> files;
   final SessionStatus status;
+  final String? remoteIp;
   final Map<String, String>? fileTokens;
   final Set<String> completedFileIds;
   final Set<String> failedFileIds;
@@ -607,6 +879,7 @@ class ReceiveSession {
     required this.senderInfo,
     required this.files,
     required this.status,
+    this.remoteIp,
     this.fileTokens,
     this.completedFileIds = const {},
     this.failedFileIds = const {},
@@ -618,6 +891,7 @@ class ReceiveSession {
     InfoRegisterDto? senderInfo,
     Map<String, FileDto>? files,
     SessionStatus? status,
+    String? remoteIp,
     Map<String, String>? fileTokens,
     Set<String>? completedFileIds,
     Set<String>? failedFileIds,
@@ -628,6 +902,7 @@ class ReceiveSession {
       senderInfo: senderInfo ?? this.senderInfo,
       files: files ?? this.files,
       status: status ?? this.status,
+      remoteIp: remoteIp ?? this.remoteIp,
       fileTokens: fileTokens ?? this.fileTokens,
       completedFileIds: completedFileIds ?? this.completedFileIds,
       failedFileIds: failedFileIds ?? this.failedFileIds,
