@@ -452,6 +452,31 @@ class BackupService {
     return token;
   }
 
+  static bool _backupEnablesBiometricForHidden(
+    Map<String, dynamic> backupData,
+  ) {
+    final rawSettings = backupData['settings'];
+    if (rawSettings is! Map) return false;
+    final rawAppSettings = rawSettings['app_settings'];
+    if (rawAppSettings is! Map) return false;
+    return rawAppSettings['requireBiometricForHidden'] == true;
+  }
+
+  /// 计算本次恢复前的有效生物识别要求：
+  /// - 本机已开启生物识别锁时无条件要求验证（硬件异常时保持失败关闭）；
+  /// - 本机未开启但备份包开启生物识别锁，且本机硬件可用时，提前在任何写入前要求验证。
+  Future<bool> _shouldRequireBiometricForImport(
+    Map<String, dynamic> backupData,
+  ) async {
+    if (_settingsService.requireBiometricForHidden) {
+      return true;
+    }
+    if (_backupEnablesBiometricForHidden(backupData)) {
+      return await BiometricService().isBiometricAvailable();
+    }
+    return false;
+  }
+
   /// 从备份文件导入数据（增强版，支持大文件安全处理）
   ///
   /// [filePath] - 备份文件的路径 (.zip 或旧版 .json)
@@ -546,6 +571,7 @@ class BackupService {
     Map<String, dynamic> backupData;
 
     // 根据文件类型使用相应的后台处理器
+    var mediaExtracted = false;
     if (backupInfo['type'] == 'json') {
       logDebug('使用后台JSON处理器...');
       backupData = await StreamingBackupProcessor.parseJsonBackupStreaming(
@@ -555,18 +581,48 @@ class BackupService {
       );
     } else if (backupInfo['type'] == 'zip') {
       logDebug('使用后台ZIP处理器...');
+      // 当入口尚未持有 authToken（例如 local=false）时，先仅解析 JSON 载荷而不落盘媒体，
+      // 确保备份包开启生物识别锁的场景在任何媒体解压或数据库写入前完成唯一一次鉴权。
+      final extractDuringDecode = authToken != null;
       backupData = await StreamingBackupProcessor.processZipBackupStreaming(
         filePath,
         onStatusUpdate: (status) => logDebug('ZIP处理状态: $status'),
+        onProgress: extractDuringDecode
+            ? (current, total) {
+                final safeTotal = total <= 0 ? 1 : total;
+                onProgress?.call(5 + (current / safeTotal * 50).round(), 100);
+              }
+            : null,
+        shouldCancel: () => cancelToken?.isCancelled == true,
+        extractMediaFiles: extractDuringDecode,
+        validateRestoreSections: extractDuringDecode && clearExisting,
+      );
+      mediaExtracted = extractDuringDecode;
+    } else {
+      throw Exception('不支持的备份文件格式: ${backupInfo['type']}');
+    }
+
+    if (authToken == null &&
+        await _shouldRequireBiometricForImport(backupData)) {
+      authToken = await _requireBiometricAuthToken();
+    }
+
+    if (clearExisting) {
+      AssistantDataSyncService.validateRestorePayload(
+        backupData,
+        requireNotesSection: true,
+      );
+    }
+
+    if (backupInfo['type'] == 'zip' && !mediaExtracted) {
+      await StreamingBackupProcessor.extractZipMediaStreaming(
+        filePath,
         onProgress: (current, total) {
           final safeTotal = total <= 0 ? 1 : total;
           onProgress?.call(5 + (current / safeTotal * 50).round(), 100);
         },
         shouldCancel: () => cancelToken?.isCancelled == true,
-        validateRestoreSections: clearExisting,
       );
-    } else {
-      throw Exception('不支持的备份文件格式: ${backupInfo['type']}');
     }
 
     // 处理导入数据
@@ -593,7 +649,8 @@ class BackupService {
     try {
       cancelToken?.throwIfCancelled();
 
-      if (_settingsService.requireBiometricForHidden && authToken == null) {
+      if (authToken == null &&
+          await _shouldRequireBiometricForImport(backupData)) {
         authToken = await _requireBiometricAuthToken();
       }
 
@@ -652,8 +709,21 @@ class BackupService {
         final rawSettings = backupData['settings'];
         if (rawSettings is Map) {
           final settingsMap = rawSettings is Map<String, dynamic>
-              ? rawSettings
+              ? Map<String, dynamic>.from(rawSettings)
               : rawSettings.map((k, v) => MapEntry(k.toString(), v));
+          // 防御性夹紧：若恢复前本机未开启生物识别锁且未签发 authToken
+          // （例如前置预检时硬件不可用），禁止在恢复中途将锁状态翻转为 true，杜绝半程弹窗。
+          if (!_settingsService.requireBiometricForHidden &&
+              authToken == null &&
+              settingsMap['app_settings'] is Map) {
+            final appSettingsMap = Map<String, dynamic>.from(
+              settingsMap['app_settings'] as Map,
+            );
+            if (appSettingsMap['requireBiometricForHidden'] == true) {
+              appSettingsMap['requireBiometricForHidden'] = false;
+              settingsMap['app_settings'] = appSettingsMap;
+            }
+          }
           await _settingsService.restoreAllSettingsFromBackup(settingsMap);
         } else if (rawSettings != null) {
           logWarning(
@@ -699,6 +769,8 @@ class BackupService {
     } catch (e) {
       logDebug('导入数据处理失败: $e');
       rethrow;
+    } finally {
+      authToken?.consume();
     }
   }
 

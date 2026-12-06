@@ -71,6 +71,7 @@ void main() {
   bool biometricAuthenticated = false;
   bool biometricPlatformError = false;
   int authenticationCalls = 0;
+  Future<void> Function()? onAuthenticateHook;
 
   Future<File> writeZipBackup(
     String fileName,
@@ -153,6 +154,7 @@ void main() {
     biometricAuthenticated = false;
     biometricPlatformError = false;
     authenticationCalls = 0;
+    onAuthenticateHook = null;
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(authChannel, (call) async {
@@ -167,6 +169,7 @@ void main() {
               : <String>[];
         case 'authenticate':
           authenticationCalls++;
+          await onAuthenticateHook?.call();
           if (biometricPlatformError) {
             throw PlatformException(
               code: 'auth_error',
@@ -693,6 +696,273 @@ void main() {
       });
 
       expect(settingsService.requireBiometricForHidden, isTrue);
+    });
+
+    test(
+        'local=false -> backup=true（硬件可用）时在任何破坏性写入前仅弹窗一次：拒绝时零半还原残留，通过时单次弹窗完整恢复',
+        () async {
+      // 布置本地恢复前初始状态：生物识别锁关闭，存在本地笔记、媒体、设置、对话与记忆
+      await settingsService.setDefaultAuthor('LocalOriginalAuthor');
+      await settingsService.setEnableHiddenNotes(false);
+      await settingsService.setRequireBiometricForHidden(false);
+
+      await databaseService.addQuote(
+        Quote(
+          id: 'local-pre-note-1',
+          content: 'LOCAL_PRE_RESTORE_NOTE',
+          date: '2026-05-06T00:00:00.000Z',
+        ),
+      );
+      final localSession = await chatService.createSession(
+        sessionType: 'agent',
+        title: 'Local Pre-Restore Chat',
+      );
+      await chatService.addMessage(
+        localSession.id,
+        ChatMessage(
+          id: 'local-pre-msg-1',
+          content: 'LOCAL_PRE_RESTORE_CHAT',
+          isUser: true,
+          role: 'user',
+          timestamp: DateTime.utc(2026, 5, 6, 1),
+        ),
+      );
+      await memoryService.rememberProfile(
+        kind: AgentMemoryKind.preference,
+        directive: 'LOCAL_PRE_RESTORE_MEMORY',
+      );
+
+      final appDocDir = await getApplicationDocumentsDirectory();
+      final mediaImagesDir = await Directory(
+        p.join(appDocDir.path, 'media', 'images'),
+      ).create(recursive: true);
+      addTearDown(() async {
+        final mediaRoot = Directory(p.join(appDocDir.path, 'media'));
+        if (await mediaRoot.exists()) {
+          await mediaRoot.delete(recursive: true);
+        }
+      });
+      final localMedia = File(p.join(mediaImagesDir.path, 'local_keep.png'));
+      await localMedia.writeAsBytes(const <int>[1, 2, 3, 4]);
+
+      final incomingPayload = <String, dynamic>{
+        'version': '1.2.0',
+        'notes': <String, dynamic>{
+          'categories': <Object?>[],
+          'quotes': <Map<String, Object?>>[
+            <String, Object?>{
+              'id': 'incoming-protected-1',
+              'content': 'INCOMING_RESTORED_NOTE',
+              'date': '2026-05-07T00:00:00.000Z',
+              'last_modified': '2026-05-07T00:00:00.000Z',
+              'is_deleted': 0,
+            },
+          ],
+        },
+        'ai_analysis': <Map<String, Object?>>[
+          <String, Object?>{'id': 'analysis-1'},
+        ],
+        'settings': <String, dynamic>{
+          'app_settings': <String, dynamic>{
+            'defaultAuthor': 'IncomingBackupAuthor',
+            'enableHiddenNotes': true,
+            'requireBiometricForHidden': true,
+          },
+        },
+        'chat': <String, dynamic>{
+          'format': 1,
+          'sessions': <Map<String, Object?>>[
+            <String, Object?>{
+              'id': 'incoming-sess-1',
+              'session_type': 'agent',
+              'title': 'Incoming Session',
+              'created_at': '2026-05-07T00:00:00.000Z',
+              'last_active_at': '2026-05-07T00:00:00.000Z',
+              'updated_at': '2026-05-07T00:00:00.000Z',
+            },
+          ],
+          'messages': <Map<String, Object?>>[
+            <String, Object?>{
+              'id': 'incoming-msg-1',
+              'session_id': 'incoming-sess-1',
+              'role': 'user',
+              'content': 'INCOMING_RESTORED_CHAT',
+              'created_at': '2026-05-07T00:00:00.000Z',
+              'updated_at': '2026-05-07T00:00:00.000Z',
+            },
+          ],
+          'tombstones': <Object?>[],
+        },
+        'agent_memory': <String, dynamic>{
+          'format': 1,
+          'profile': <Map<String, Object?>>[
+            <String, Object?>{
+              'id': 'incoming-prof-1',
+              'kind': 'preference',
+              'directive': 'INCOMING_RESTORED_MEMORY',
+              'observed_at': '2026-05-07T00:00:00.000Z',
+              'updated_at': '2026-05-07T00:00:00.000Z',
+              'status': 'active',
+            },
+          ],
+          'facts': <Object?>[],
+          'recent_slices': <Object?>[],
+          'tombstones': <Object?>[],
+        },
+      };
+
+      final incomingZip = await writeZipBackup(
+        'local_false_backup_true.zip',
+        incomingPayload,
+        mediaEntries: const <String, List<int>>{
+          'media/images/local_keep.png': <int>[9, 9, 9, 9],
+          'media/images/incoming_new.png': <int>[8, 8, 8, 8],
+        },
+      );
+      final incomingJson = await writeJsonBackup(
+        'local_false_backup_true.json',
+        incomingPayload,
+      );
+
+      Future<void> expectZeroPreWriteMutations() async {
+        final currentQuotes = await databaseService.getUserQuotes(
+          excludeHiddenNotes: false,
+        );
+        expect(currentQuotes.map((q) => q.id), <String>['local-pre-note-1']);
+        expect(currentQuotes.single.content, 'LOCAL_PRE_RESTORE_NOTE');
+        expect(aiAnalysisDb.deleteAllCalls, 0);
+        expect(aiAnalysisDb.importCalls, 0);
+        expect(settingsService.defaultAuthor, 'LocalOriginalAuthor');
+        expect(settingsService.enableHiddenNotes, isFalse);
+        expect(settingsService.requireBiometricForHidden, isFalse);
+        expect(await localMedia.readAsBytes(), const <int>[1, 2, 3, 4]);
+        expect(
+          await File(p.join(mediaImagesDir.path, 'incoming_new.png')).exists(),
+          isFalse,
+        );
+        expect(await chatService.getMessages('incoming-sess-1'), isEmpty);
+        expect(
+          (await chatService.getMessages(localSession.id)).single.content,
+          'LOCAL_PRE_RESTORE_CHAT',
+        );
+        expect(
+          (await memoryService.activeProfile()).single.directive,
+          'LOCAL_PRE_RESTORE_MEMORY',
+        );
+      }
+
+      // 在 authenticate 回调触发的瞬间断言：尚未发生任何破坏性写入或媒体解压
+      var promptVerifiedBeforeWrites = 0;
+      onAuthenticateHook = () async {
+        promptVerifiedBeforeWrites++;
+        await expectZeroPreWriteMutations();
+      };
+
+      // 1. 认证取消/拒绝（ZIP 与 JSON）：均严格在写入前弹窗 1 次，且拒绝后完全零半还原状态
+      biometricSupported = true;
+      biometricEnrolled = true;
+      biometricAuthenticated = false;
+
+      await expectLater(
+        backupService.importData(incomingZip.path, clearExisting: true),
+        throwsA(isA<BiometricAuthFailedError>()),
+      );
+      expect(authenticationCalls, 1);
+      expect(promptVerifiedBeforeWrites, 1);
+      await expectZeroPreWriteMutations();
+
+      await expectLater(
+        backupService.importData(incomingJson.path, clearExisting: true),
+        throwsA(isA<BiometricAuthFailedError>()),
+      );
+      expect(authenticationCalls, 2);
+      expect(promptVerifiedBeforeWrites, 2);
+      await expectZeroPreWriteMutations();
+
+      // 2. 认证通过：同样在写入前弹窗且全程仅弹窗 1 次（restoreSections 消费单次凭据不二次弹窗），全部状态完整落盘
+      biometricAuthenticated = true;
+      authenticationCalls = 0;
+      promptVerifiedBeforeWrites = 0;
+
+      await backupService.importData(incomingZip.path, clearExisting: true);
+      expect(authenticationCalls, 1);
+      expect(promptVerifiedBeforeWrites, 1);
+
+      final restoredQuotes = await databaseService.getUserQuotes(
+        excludeHiddenNotes: false,
+      );
+      expect(restoredQuotes.map((q) => q.id), <String>['incoming-protected-1']);
+      expect(aiAnalysisDb.deleteAllCalls, 1);
+      expect(aiAnalysisDb.importCalls, 1);
+      expect(settingsService.defaultAuthor, 'IncomingBackupAuthor');
+      expect(settingsService.enableHiddenNotes, isTrue);
+      expect(settingsService.requireBiometricForHidden, isTrue);
+      expect(await localMedia.readAsBytes(), const <int>[9, 9, 9, 9]);
+      expect(
+        await File(p.join(mediaImagesDir.path, 'incoming_new.png'))
+            .readAsBytes(),
+        const <int>[8, 8, 8, 8],
+      );
+      expect(
+        (await chatService.getMessages('incoming-sess-1')).single.content,
+        'INCOMING_RESTORED_CHAT',
+      );
+      expect(
+        (await memoryService.activeProfile()).single.directive,
+        'INCOMING_RESTORED_MEMORY',
+      );
+    });
+
+    test(
+        'local=false -> backup=true（无生物识别硬件设备）经 importData 全量恢复时不弹窗、自动归零防锁死且完整恢复',
+        () async {
+      await settingsService.setRequireBiometricForHidden(false);
+      biometricSupported = false;
+      biometricEnrolled = false;
+      biometricAuthenticated = false;
+
+      final mobileBackup = await writeZipBackup(
+        'mobile_backup_to_desktop.zip',
+        <String, dynamic>{
+          'version': '1.2.0',
+          'notes': <String, dynamic>{
+            'categories': <Object?>[],
+            'quotes': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'mobile-note-1',
+                'content': 'MOBILE_NOTE',
+                'date': '2026-05-08T00:00:00.000Z',
+                'last_modified': '2026-05-08T00:00:00.000Z',
+                'is_deleted': 0,
+              },
+            ],
+          },
+          'settings': <String, dynamic>{
+            'app_settings': <String, dynamic>{
+              'defaultAuthor': 'MobileAuthor',
+              'enableHiddenNotes': true,
+              'requireBiometricForHidden': true,
+            },
+          },
+          'chat': <String, dynamic>{
+            'format': 1,
+            'sessions': <Object?>[],
+            'messages': <Object?>[],
+            'tombstones': <Object?>[],
+          },
+        },
+      );
+
+      await backupService.importData(mobileBackup.path, clearExisting: true);
+
+      expect(authenticationCalls, 0);
+      expect(settingsService.defaultAuthor, 'MobileAuthor');
+      expect(settingsService.enableHiddenNotes, isTrue);
+      expect(settingsService.requireBiometricForHidden, isFalse);
+      final restoredQuotes = await databaseService.getUserQuotes(
+        excludeHiddenNotes: false,
+      );
+      expect(restoredQuotes.map((q) => q.id), <String>['mobile-note-1']);
     });
   });
 
