@@ -139,7 +139,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   late final HomePageController _pageController;
 
   // 新增：NoteListView的全局Key
-  bool _isNoteSelectionMode = false;
+  final ValueNotifier<bool> _noteSelectionModeNotifier =
+      ValueNotifier<bool>(false);
   final GlobalKey<NoteListViewState> _noteListViewKey =
       GlobalKey<NoteListViewState>();
   final GlobalKey<DailyQuoteViewState> _dailyQuoteViewKey =
@@ -347,6 +348,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _smartPushService?.removeListener(_onSmartPushServiceChanged);
     _guideCoordinator.dispose();
     _targetNavigation.dispose();
+    _noteSelectionModeNotifier.dispose();
     _noteMutationActions.dispose();
     _pageController
       ..removeListener(_onPageStateChanged)
@@ -612,7 +614,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // 切换到笔记列表时刷新标签
   void _onTabChanged(int index) {
-    if (index != 1 && _isNoteSelectionMode) {
+    if (index != 1 && _noteSelectionModeNotifier.value) {
       _noteListViewKey.currentState?.exitSelectionMode();
     }
     _pageController.selectPage(index);
@@ -1027,12 +1029,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           : null, // 长按清除收藏
                       onSelectionModeChanged: (isSelectionMode) {
                         if (!mounted ||
-                            _isNoteSelectionMode == isSelectionMode) {
+                            _noteSelectionModeNotifier.value ==
+                                isSelectionMode) {
                           return;
                         }
-                        setState(() {
-                          _isNoteSelectionMode = isSelectionMode;
-                        });
+                        _noteSelectionModeNotifier.value = isSelectionMode;
                       },
                       isLoadingTags: _pageController.isLoadingTags, // 传递标签加载状态
                       selectedWeathers: _pageController.selectedWeathers,
@@ -1062,35 +1063,42 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             SettingsPage(key: _settingsPageKey),
           ],
         ),
-        floatingActionButton: _isNoteSelectionMode
-            ? null
-            : Semantics(
-                button: true,
-                label: '${l10n.add} / ${l10n.voiceInputTitle}',
-                child: GestureDetector(
-                  onLongPressStart: (_) => _onFABLongPress(),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(shape.fabRadius),
-                      boxShadow: shape.accentShadow,
-                    ),
-                    child: FloatingActionButton(
-                      heroTag: 'homePageFAB',
-                      tooltip: '${l10n.add} / ${l10n.voiceInputTitle}',
-                      onPressed: _onFABTap,
-                      elevation: 0,
-                      backgroundColor: theme.floatingActionButtonTheme
-                          .backgroundColor, // 使用主题定义的颜色
-                      foregroundColor: theme.floatingActionButtonTheme
-                          .foregroundColor, // 使用主题定义的颜色
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(shape.fabRadius),
-                      ),
-                      child: const Icon(Icons.add, size: 28),
-                    ),
+        floatingActionButton: ValueListenableBuilder<bool>(
+          valueListenable: _noteSelectionModeNotifier,
+          builder: (context, isSelectionMode, child) {
+            if (isSelectionMode && _pageController.currentIndex == 1) {
+              return const SizedBox.shrink();
+            }
+            return child!;
+          },
+          child: Semantics(
+            button: true,
+            label: '${l10n.add} / ${l10n.voiceInputTitle}',
+            child: GestureDetector(
+              onLongPressStart: (_) => _onFABLongPress(),
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(shape.fabRadius),
+                  boxShadow: shape.accentShadow,
+                ),
+                child: FloatingActionButton(
+                  heroTag: 'homePageFAB',
+                  tooltip: '${l10n.add} / ${l10n.voiceInputTitle}',
+                  onPressed: _onFABTap,
+                  elevation: 0,
+                  backgroundColor: theme
+                      .floatingActionButtonTheme.backgroundColor, // 使用主题定义的颜色
+                  foregroundColor: theme
+                      .floatingActionButtonTheme.foregroundColor, // 使用主题定义的颜色
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(shape.fabRadius),
                   ),
+                  child: const Icon(Icons.add, size: 28),
                 ),
               ),
+            ),
+          ),
+        ),
         // 保持 `centerDocked`：FAB 骑在导航栏上缘，读起来是「安放在那里」的。
         // 试过 `endFloat` 和 `centerFloat`（2026-08-16 出图比对）——浮空的那颗
         // 悬在一条空纸带里，反而像没着落。

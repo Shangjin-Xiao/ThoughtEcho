@@ -265,6 +265,10 @@ mixin _DatabaseTrashMixin on _DatabaseServiceBase {
     });
   }
 
+  /// 批量恢复回收站中的笔记（跳过已写入墓碑或未删除的条目）。
+  ///
+  /// 仅面向 SQLite 支持平台（Android / iOS / Windows / macOS / Linux）；
+  /// Web 平台不受支持，不新增 Web 分支实现。
   @override
   Future<int> batchRestoreQuotes(List<String> ids) async {
     final uniqueIds = ids.where((id) => id.isNotEmpty).toSet().toList();

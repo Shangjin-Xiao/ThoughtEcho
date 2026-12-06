@@ -96,7 +96,9 @@ class _BatchTagEditSheetState extends State<_BatchTagEditSheet> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final shape = AppShapeTokens.of(context);
-    final maxHeight = MediaQuery.sizeOf(context).height * 0.72;
+    final viewportHeight = MediaQuery.sizeOf(context).height;
+    final maxHeight =
+        viewportHeight < 520 ? viewportHeight * 0.88 : viewportHeight * 0.72;
     final isRemove = _mode == _BatchTagEditMode.remove;
     final hairline = shape.borderWidth > 0 ? shape.borderWidth : 1.0;
     final buttonShape = RoundedRectangleBorder(
@@ -156,120 +158,130 @@ class _BatchTagEditSheetState extends State<_BatchTagEditSheet> {
                 ],
               ),
               const SizedBox(height: 16),
-              SegmentedButton<_BatchTagEditMode>(
-                key: const ValueKey('batch_tag_mode_segment'),
-                showSelectedIcon: false,
-                style: SegmentedButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  selectedBackgroundColor: accentContainer,
-                  selectedForegroundColor: onAccentContainer,
-                  side: BorderSide(
-                    color: colorScheme.outlineVariant,
-                    width: hairline,
-                  ),
-                  shape: buttonShape,
-                ),
-                segments: [
-                  ButtonSegment<_BatchTagEditMode>(
-                    value: _BatchTagEditMode.add,
-                    icon: const Icon(Icons.add_circle_outline, size: 18),
-                    label: Text(l10n.batchTagModeAdd),
-                  ),
-                  ButtonSegment<_BatchTagEditMode>(
-                    value: _BatchTagEditMode.remove,
-                    icon: const Icon(Icons.remove_circle_outline, size: 18),
-                    label: Text(l10n.batchTagModeRemove),
-                  ),
-                ],
-                selected: {_mode},
-                onSelectionChanged: (selection) {
-                  if (selection.isEmpty) return;
-                  setState(() {
-                    _mode = selection.first;
-                  });
-                },
-              ),
-              const SizedBox(height: 12),
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 180),
-                child: Row(
-                  key: ValueKey<_BatchTagEditMode>(_mode),
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 1),
-                      child: Icon(
-                        isRemove
-                            ? Icons.remove_circle_outline
-                            : Icons.info_outline,
-                        size: 16,
-                        color: isRemove
-                            ? colorScheme.error
-                            : colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        isRemove
-                            ? l10n.batchTagRemoveHint
-                            : l10n.batchTagAddHint,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              if (widget.tags.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 28),
+              Flexible(
+                child: SingleChildScrollView(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Icon(
-                        Icons.label_off_outlined,
-                        size: 32,
-                        color:
-                            colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
+                      SegmentedButton<_BatchTagEditMode>(
+                        key: const ValueKey('batch_tag_mode_segment'),
+                        showSelectedIcon: false,
+                        style: SegmentedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          selectedBackgroundColor: accentContainer,
+                          selectedForegroundColor: onAccentContainer,
+                          side: BorderSide(
+                            color: colorScheme.outlineVariant,
+                            width: hairline,
+                          ),
+                          shape: buttonShape,
+                        ),
+                        segments: [
+                          ButtonSegment<_BatchTagEditMode>(
+                            value: _BatchTagEditMode.add,
+                            icon:
+                                const Icon(Icons.add_circle_outline, size: 18),
+                            label: Text(l10n.batchTagModeAdd),
+                          ),
+                          ButtonSegment<_BatchTagEditMode>(
+                            value: _BatchTagEditMode.remove,
+                            icon: const Icon(
+                              Icons.remove_circle_outline,
+                              size: 18,
+                            ),
+                            label: Text(l10n.batchTagModeRemove),
+                          ),
+                        ],
+                        selected: {_mode},
+                        onSelectionChanged: (selection) {
+                          if (selection.isEmpty) return;
+                          setState(() {
+                            _mode = selection.first;
+                          });
+                        },
                       ),
-                      const SizedBox(height: 10),
-                      Text(
-                        l10n.batchTagEmptyHint,
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
+                      const SizedBox(height: 12),
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 180),
+                        child: Row(
+                          key: ValueKey<_BatchTagEditMode>(_mode),
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 1),
+                              child: Icon(
+                                isRemove
+                                    ? Icons.remove_circle_outline
+                                    : Icons.info_outline,
+                                size: 16,
+                                color: isRemove
+                                    ? colorScheme.error
+                                    : colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                isRemove
+                                    ? l10n.batchTagRemoveHint
+                                    : l10n.batchTagAddHint,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
+                      const SizedBox(height: 16),
+                      if (widget.tags.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 28),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.label_off_outlined,
+                                size: 32,
+                                color: colorScheme.onSurfaceVariant
+                                    .withValues(alpha: 0.6),
+                              ),
+                              const SizedBox(height: 10),
+                              Text(
+                                l10n.batchTagEmptyHint,
+                                textAlign: TextAlign.center,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final tag in widget.tags)
+                              _buildTagChip(
+                                tag: tag,
+                                l10n: l10n,
+                                colorScheme: colorScheme,
+                                textTheme: theme.textTheme,
+                                selected: _selectedTagIds.contains(tag.id),
+                                accent: accent,
+                                accentContainer: accentContainer,
+                                onAccentContainer: onAccentContainer,
+                                hairline: hairline,
+                                buttonShape: buttonShape,
+                              ),
+                          ],
+                        ),
                     ],
                   ),
-                )
-              else
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final tag in widget.tags)
-                          _buildTagChip(
-                            tag: tag,
-                            l10n: l10n,
-                            colorScheme: colorScheme,
-                            textTheme: theme.textTheme,
-                            selected: _selectedTagIds.contains(tag.id),
-                            accent: accent,
-                            accentContainer: accentContainer,
-                            onAccentContainer: onAccentContainer,
-                            hairline: hairline,
-                            buttonShape: buttonShape,
-                          ),
-                      ],
-                    ),
-                  ),
                 ),
+              ),
               const SizedBox(height: 20),
               Row(
                 children: [

@@ -21,8 +21,21 @@ extension _NoteListSelectionExtension on NoteListViewState {
   }
 
   void _exitSelectionMode() {
-    if (_isBatchOperationRunningNotifier.value) return;
+    if (_isBatchOperationRunningNotifier.value) {
+      _pendingExitAfterBatch = true;
+      return;
+    }
+    _pendingExitAfterBatch = false;
     _selectionController.exit();
+  }
+
+  void _finishBatchOperation() {
+    if (!mounted) return;
+    _isBatchOperationRunningNotifier.value = false;
+    if (_pendingExitAfterBatch) {
+      _pendingExitAfterBatch = false;
+      _selectionController.exit();
+    }
   }
 
   List<String> _loadedQuoteIds() {
@@ -51,10 +64,11 @@ extension _NoteListSelectionExtension on NoteListViewState {
       return;
     }
 
-    final selectedMonths = <String>{};
+    final selectedMonths = <(int, int)>{};
     for (final quote in _selectedQuotesInDisplayOrder()) {
-      if (quote.date.length >= 7) {
-        selectedMonths.add(quote.date.substring(0, 7));
+      final parsed = DateTime.tryParse(quote.date);
+      if (parsed != null) {
+        selectedMonths.add((parsed.year, parsed.month));
       }
     }
     if (selectedMonths.isEmpty) return;
@@ -62,10 +76,12 @@ extension _NoteListSelectionExtension on NoteListViewState {
     HapticFeedback.selectionClick();
     final matchedIds = <String>[];
     for (final quote in _quotes) {
-      if (quote.id != null &&
-          quote.date.length >= 7 &&
-          selectedMonths.contains(quote.date.substring(0, 7))) {
-        matchedIds.add(quote.id!);
+      final id = quote.id;
+      if (id == null) continue;
+      final parsed = DateTime.tryParse(quote.date);
+      if (parsed != null &&
+          selectedMonths.contains((parsed.year, parsed.month))) {
+        matchedIds.add(id);
       }
     }
     _selectionController.selectIds(matchedIds);
@@ -109,7 +125,7 @@ extension _NoteListSelectionExtension on NoteListViewState {
 
     final result = await showBatchTagEditSheet(
       context: context,
-      tags: widget.tags,
+      tags: _effectiveTags,
       selectedNoteCount: selectedIds.length,
     );
     if (!mounted || result == null || result.isEmpty) return;
@@ -133,9 +149,7 @@ extension _NoteListSelectionExtension on NoteListViewState {
         AppSnackBar.error(context, l10n.batchOperationFailed(e.toString()));
       }
     } finally {
-      if (mounted) {
-        _isBatchOperationRunningNotifier.value = false;
-      }
+      _finishBatchOperation();
     }
   }
 
@@ -146,19 +160,14 @@ extension _NoteListSelectionExtension on NoteListViewState {
     }
     final l10n = AppLocalizations.of(context);
     final selectedQuotes = _selectedQuotesInDisplayOrder();
-    final formatted = QuoteTextExtractor.formatBatchForCopy(selectedQuotes);
-    if (formatted.isEmpty) {
+    final batchResult =
+        QuoteTextExtractor.formatBatchForCopyWithCount(selectedQuotes);
+    if (batchResult.text.isEmpty || batchResult.count == 0) {
       AppSnackBar.info(context, l10n.batchCopyNoText);
       return;
     }
 
-    var copiedCount = 0;
-    for (final quote in selectedQuotes) {
-      if (QuoteTextExtractor.formatForCopy(quote).isNotEmpty) {
-        copiedCount++;
-      }
-    }
-
+    _isBatchOperationRunningNotifier.value = true;
     try {
       ClipboardService? clipboardService;
       try {
@@ -166,16 +175,18 @@ extension _NoteListSelectionExtension on NoteListViewState {
       } catch (_) {
         clipboardService = null;
       }
-      await Clipboard.setData(ClipboardData(text: formatted));
-      clipboardService?.recordInternalCopy(formatted);
+      await Clipboard.setData(ClipboardData(text: batchResult.text));
+      clipboardService?.recordInternalCopy(batchResult.text);
       if (!mounted) return;
       _selectionController.exit();
-      AppSnackBar.success(context, l10n.batchCopiedCount(copiedCount));
+      AppSnackBar.success(context, l10n.batchCopiedCount(batchResult.count));
     } catch (e, stack) {
       logError('BatchCopyNotesText', error: e, stackTrace: stack);
       if (mounted) {
         AppSnackBar.error(context, l10n.batchOperationFailed(e.toString()));
       }
+    } finally {
+      _finishBatchOperation();
     }
   }
 
@@ -209,12 +220,10 @@ extension _NoteListSelectionExtension on NoteListViewState {
     } catch (e, stack) {
       logError('BatchDeleteNotes', error: e, stackTrace: stack);
       if (mounted) {
-        AppSnackBar.error(context, l10n.deleteFailed(e.toString()));
+        AppSnackBar.error(context, l10n.deleteFailedSimple);
       }
     } finally {
-      if (mounted) {
-        _isBatchOperationRunningNotifier.value = false;
-      }
+      _finishBatchOperation();
     }
   }
 
@@ -287,9 +296,7 @@ extension _NoteListSelectionExtension on NoteListViewState {
         AppSnackBar.error(context, l10n.batchPdfExportFailed(e.toString()));
       }
     } finally {
-      if (mounted) {
-        _isBatchOperationRunningNotifier.value = false;
-      }
+      _finishBatchOperation();
     }
   }
 
@@ -375,9 +382,6 @@ extension _NoteListSelectionExtension on NoteListViewState {
     required double maxWidth,
   }) {
     final l10n = AppLocalizations.of(context);
-    final isPdfExportEnabled = context.select<SettingsService, bool>(
-      (s) => s.exportFormat == 'pdf',
-    );
 
     return ListenableBuilder(
       listenable: Listenable.merge([
@@ -388,36 +392,6 @@ extension _NoteListSelectionExtension on NoteListViewState {
         final isSelectionMode = _selectionController.isSelectionMode;
         final hasSelection = _selectionController.isNotEmpty;
         final isBusy = _isBatchOperationRunningNotifier.value;
-
-        final actions = <NoteSelectionActionItem>[
-          NoteSelectionActionItem(
-            key: const ValueKey('note_batch_action_tags'),
-            icon: Icons.label_outline,
-            label: l10n.batchActionTags,
-            onPressed: hasSelection ? _batchEditTagsForSelectedNotes : null,
-          ),
-          NoteSelectionActionItem(
-            key: const ValueKey('note_batch_action_copy'),
-            icon: Icons.copy_outlined,
-            label: l10n.batchActionCopy,
-            onPressed: hasSelection ? _batchCopySelectedNotesText : null,
-          ),
-          if (isPdfExportEnabled)
-            NoteSelectionActionItem(
-              key: const ValueKey('note_batch_action_pdf'),
-              icon: Icons.picture_as_pdf_outlined,
-              label: l10n.batchActionExportPdf,
-              isPrimary: true,
-              onPressed: hasSelection ? _exportSelectedNotesToPdf : null,
-            ),
-          NoteSelectionActionItem(
-            key: const ValueKey('note_batch_action_delete'),
-            icon: Icons.delete_outline,
-            label: l10n.batchActionDelete,
-            isDestructive: true,
-            onPressed: hasSelection ? _batchDeleteSelectedNotes : null,
-          ),
-        ];
 
         return Positioned(
           // 底部导航栏已消费安全区时这里为 0；全面屏手势条外露时自动让位。
@@ -443,19 +417,64 @@ extension _NoteListSelectionExtension on NoteListViewState {
               ),
             ),
             child: isSelectionMode
-                ? Center(
+                ? Builder(
                     key: const ValueKey('note_selection_bottom_overlay'),
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(maxWidth: maxWidth),
-                      child: Padding(
-                        padding:
-                            EdgeInsets.symmetric(horizontal: horizontalPadding),
-                        child: NoteSelectionBottomBar(
-                          actions: actions,
-                          isBusy: isBusy,
+                    builder: (overlayContext) {
+                      // 仅在多选模式激活时局部订阅 exportFormat，避免普通列表态无谓依赖 SettingsService
+                      final isPdfExportEnabled =
+                          overlayContext.select<SettingsService, bool>(
+                        (s) => s.exportFormat == 'pdf',
+                      );
+                      final actions = <NoteSelectionActionItem>[
+                        NoteSelectionActionItem(
+                          key: const ValueKey('note_batch_action_tags'),
+                          icon: Icons.label_outline,
+                          label: l10n.batchActionTags,
+                          onPressed: hasSelection
+                              ? _batchEditTagsForSelectedNotes
+                              : null,
                         ),
-                      ),
-                    ),
+                        NoteSelectionActionItem(
+                          key: const ValueKey('note_batch_action_copy'),
+                          icon: Icons.copy_outlined,
+                          label: l10n.batchActionCopy,
+                          onPressed:
+                              hasSelection ? _batchCopySelectedNotesText : null,
+                        ),
+                        if (isPdfExportEnabled)
+                          NoteSelectionActionItem(
+                            key: const ValueKey('note_batch_action_pdf'),
+                            icon: Icons.picture_as_pdf_outlined,
+                            label: l10n.batchActionExportPdf,
+                            isPrimary: true,
+                            onPressed:
+                                hasSelection ? _exportSelectedNotesToPdf : null,
+                          ),
+                        NoteSelectionActionItem(
+                          key: const ValueKey('note_batch_action_delete'),
+                          icon: Icons.delete_outline,
+                          label: l10n.batchActionDelete,
+                          isDestructive: true,
+                          onPressed:
+                              hasSelection ? _batchDeleteSelectedNotes : null,
+                        ),
+                      ];
+
+                      return Center(
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: maxWidth),
+                          child: Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: horizontalPadding,
+                            ),
+                            child: NoteSelectionBottomBar(
+                              actions: actions,
+                              isBusy: isBusy,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
                   )
                 : const SizedBox.shrink(),
           ),

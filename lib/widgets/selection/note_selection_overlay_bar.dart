@@ -369,6 +369,7 @@ class _SelectionActionButton extends StatelessWidget {
       enabled: enabled,
       label: action.label,
       excludeSemantics: true,
+      onTap: enabled ? action.onPressed : null,
       child: InkWell(
         key: action.key,
         onTap: enabled ? action.onPressed : null,

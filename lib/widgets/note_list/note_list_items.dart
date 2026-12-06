@@ -5,6 +5,17 @@ part of '../note_list_view.dart';
 /// 取值对齐 [AppLoadingView] 内部加载动画的最小尺寸（80），动画正好填满不溢出。
 const double _loadMoreFooterHeight = 80.0;
 
+/// 选择态底部浮栏为列表预留的滚动净空，避免末尾笔记在底部安全区为 0 时被遮挡。
+const double _selectionBottomBarClearance = 96.0;
+
+/// 卡片长按进入多选仅响应触控/手写笔，避免在桌面端与 [AppScrollBehavior] 的鼠标拖拽滚动抢占手势竞技场。
+const Set<PointerDeviceKind> _touchLongPressDevices = {
+  PointerDeviceKind.touch,
+  PointerDeviceKind.stylus,
+  PointerDeviceKind.invertedStylus,
+  PointerDeviceKind.unknown,
+};
+
 /// List building, search, and item rendering for NoteListViewState.
 extension _NoteListItemsExtension on NoteListViewState {
   Widget _buildNoteListView(BuildContext context) {
@@ -438,46 +449,51 @@ extension _NoteListItemsExtension on NoteListViewState {
                     ),
                   );
 
-                  if (selectionMode) {
-                    return Semantics(
-                      selected: isSelected,
-                      hint: isSelected
-                          ? l10n.selectionCardSelectedSemantic
-                          : l10n.selectionCardUnselectedSemantic,
+                  // 保持外层 wrapper 与 Stack/card 槽位在普通态与多选态完全同构，
+                  // 避免切换多选模式时卸载重建每张可见 QuoteItemWidget（保留展开等内部状态）。
+                  return Semantics(
+                    selected: selectionMode ? isSelected : null,
+                    value: selectionMode
+                        ? (isSelected
+                            ? l10n.selectionCardSelectedSemantic
+                            : l10n.selectionCardUnselectedSemantic)
+                        : null,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      supportedDevices: _touchLongPressDevices,
+                      onLongPress: selectionMode
+                          ? null
+                          : () => _enterSelectionMode(quoteId),
                       child: Stack(
                         children: [
                           card,
-                          Positioned.fill(
-                            child: Padding(
-                              padding: EdgeInsets.only(
-                                left: 12,
-                                right: 12,
-                                top: index == 0
-                                    ? QuoteItemWidget.firstItemTopMargin
-                                    : QuoteItemWidget.defaultCardMarginVertical,
-                                bottom:
-                                    QuoteItemWidget.defaultCardMarginVertical,
-                              ),
-                              child: Material(
-                                type: MaterialType.transparency,
-                                child: InkWell(
-                                  onTap: () => _toggleSelection(quoteId),
-                                  borderRadius: BorderRadius.circular(
-                                    AppShapeTokens.of(context).cardRadius,
+                          if (selectionMode)
+                            Positioned.fill(
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                  left: 12,
+                                  right: 12,
+                                  top: index == 0
+                                      ? QuoteItemWidget.firstItemTopMargin
+                                      : QuoteItemWidget
+                                          .defaultCardMarginVertical,
+                                  bottom:
+                                      QuoteItemWidget.defaultCardMarginVertical,
+                                ),
+                                child: Material(
+                                  type: MaterialType.transparency,
+                                  child: InkWell(
+                                    onTap: () => _toggleSelection(quoteId),
+                                    borderRadius: BorderRadius.circular(
+                                      AppShapeTokens.of(context).cardRadius,
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
-                          ),
                         ],
                       ),
-                    );
-                  }
-
-                  return GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onLongPress: () => _enterSelectionMode(quoteId),
-                    child: card,
+                    ),
                   );
                 },
               );
@@ -628,9 +644,14 @@ extension _NoteListItemsExtension on NoteListViewState {
       },
       child: _wrapWithDesktopScrollbar(
         context,
-        child: ValueListenableBuilder<double>(
-          valueListenable: _idleCacheExtentBoostNotifier,
-          builder: (context, idleCacheExtentBoostPx, _) {
+        child: ListenableBuilder(
+          listenable: Listenable.merge([
+            _idleCacheExtentBoostNotifier,
+            _selectionController.isSelectionModeListenable,
+          ]),
+          builder: (context, _) {
+            final idleCacheExtentBoostPx = _idleCacheExtentBoostNotifier.value;
+            final isSelectionMode = _selectionController.isSelectionMode;
             return ListView.custom(
               controller: _scrollController, // 添加滚动控制器
               // 必须显式给 padding。padding 为 null 时 BoxScrollView 会把
@@ -644,7 +665,8 @@ extension _NoteListItemsExtension on NoteListViewState {
               // 负值仍然不可行——会命中 RenderSliverPadding 的
               // assert(padding.isNonNegative)，首条间距只能靠卡片自身的上边距收。
               padding: EdgeInsets.only(
-                bottom: MediaQuery.paddingOf(context).bottom,
+                bottom: MediaQuery.paddingOf(context).bottom +
+                    (isSelectionMode ? _selectionBottomBarClearance : 0.0),
               ),
               physics: const AlwaysScrollableScrollPhysics(),
               // 性能优化：惯性首帧移动距离远大于拖拽帧，需要更大缓存区预构建 item

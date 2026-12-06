@@ -87,10 +87,11 @@ void main() {
         active1,
       ]);
 
-      expect(deletedIds.toSet(), {active1, active2});
+      expect(deletedIds, unorderedEquals([active1, active2]));
       expect(await service.getDeletedQuotesCount(), 3);
-      expect(invalidatedSets.any((s) => s.containsAll([active1, active2])),
-          isTrue);
+      expect(invalidatedSets, [
+        {active1, active2},
+      ]);
 
       final q1 = await service.getQuoteById(active1, includeDeleted: true);
       expect(q1?.isDeleted, isTrue);
@@ -103,7 +104,10 @@ void main() {
       final del1 = await insertQuote(content: 'Del 1', isDeleted: true);
       final del2 = await insertQuote(content: 'Del 2', isDeleted: true);
       final active = await insertQuote(content: 'Active', isDeleted: false);
-      const tombstonedId = 'tombstoned-id';
+      final tombstonedId = await insertQuote(
+        content: 'Tombstoned Trash',
+        isDeleted: true,
+      );
       await db.insert('quote_tombstones', {
         'quote_id': tombstonedId,
         'deleted_at': DateTime.now().toUtc().toIso8601String(),
@@ -117,11 +121,16 @@ void main() {
       ]);
 
       expect(restoredCount, 2);
-      expect(await service.getDeletedQuotesCount(), 0);
+      expect(await service.getDeletedQuotesCount(), 1);
       final q1 = await service.getQuoteById(del1);
       final q2 = await service.getQuoteById(del2);
+      final tombstoned = await service.getQuoteById(
+        tombstonedId,
+        includeDeleted: true,
+      );
       expect(q1?.isDeleted, isFalse);
       expect(q2?.isDeleted, isFalse);
+      expect(tombstoned?.isDeleted, isTrue);
     });
 
     test(
@@ -207,6 +216,36 @@ void main() {
       final afterRemove2 = await service.getQuoteById(q2);
       expect(afterRemove1?.tagIds.toSet(), {'t3'});
       expect(afterRemove2?.tagIds.toSet(), {'t2', 't3'});
+
+      // No-op tag updates (re-adding existing tag or removing absent tag)
+      // must return 0 and preserve last_modified for WebDAV sync accuracy.
+      final tsBeforeNoop1 = afterRemove1!.lastModified;
+      final tsBeforeNoop2 = afterRemove2!.lastModified;
+      invalidatedSets.clear();
+      final noopAdd = await service.batchUpdateQuoteTags(
+        quoteIds: [q1, q2],
+        addTagIds: const ['t3'],
+      );
+      final noopRemove = await service.batchUpdateQuoteTags(
+        quoteIds: [q1, q2],
+        removeTagIds: const ['t1'],
+      );
+      expect(noopAdd, 0);
+      expect(noopRemove, 0);
+      expect(invalidatedSets, isEmpty);
+      expect((await service.getQuoteById(q1))?.lastModified, tsBeforeNoop1);
+      expect((await service.getQuoteById(q2))?.lastModified, tsBeforeNoop2);
+
+      // Partial mutation: adding t2 only changes q1 (q2 already has t2)
+      final partialAdd = await service.batchUpdateQuoteTags(
+        quoteIds: [q1, q2],
+        addTagIds: const ['t2'],
+      );
+      expect(partialAdd, 1);
+      expect(invalidatedSets, [
+        {q1},
+      ]);
+      expect((await service.getQuoteById(q2))?.lastModified, tsBeforeNoop2);
     });
   });
 }

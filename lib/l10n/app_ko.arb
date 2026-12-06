@@ -4977,7 +4977,6 @@
   },
   "multiSelectMenu": "다중 선택",
   "selectionModeCount": "{count}개 선택됨",
-  "selectAllLoaded": "불러온 항목 전체 선택",
   "deselectAllLoaded": "선택 해제",
   "batchActionTags": "태그",
   "batchActionCopy": "복사",
@@ -4989,7 +4988,6 @@
   "batchRestoredCount": "노트 {count}개를 복원했습니다",
   "batchPermanentlyDeletedCount": "노트 {count}개를 영구 삭제했습니다",
   "batchPermanentlyDeleteTitle": "노트 {count}개 영구 삭제",
-  "batchPermanentlyDeleteConfirmation": "선택한 노트 {count}개를 영구 삭제하시겠습니까? 이 작업은 되돌릴 수 없으며 연결된 첨부 파일도 함께 삭제됩니다.",
   "batchCopiedCount": "노트 {count}개의 텍스트를 복사했습니다",
   "batchCopyNoText": "선택한 노트에 복사할 텍스트가 없습니다",
   "batchEditTagsTitle": "태그 일괄 편집 ({count}개 노트)",
@@ -5003,5 +5001,7 @@
   "batchTagSelectAtLeastOne": "태그를 하나 이상 선택해 주세요",
   "batchOperationFailed": "일괄 작업 실패: {error}",
   "selectionCardSelectedSemantic": "선택됨",
-  "selectionCardUnselectedSemantic": "선택되지 않음"
+  "selectionCardUnselectedSemantic": "선택되지 않음",
+  "selectAllLoaded": "불러온 항목 전체 선택",
+  "batchPermanentlyDeleteConfirmation": "선택한 노트 {count}개를 영구 삭제하시겠습니까? 이 작업은 되돌릴 수 없으며 다른 노트에서 참조하지 않는 첨부 파일도 함께 삭제될 수 있습니다."
 }

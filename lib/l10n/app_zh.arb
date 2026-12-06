@@ -5138,7 +5138,6 @@
       }
     }
   },
-  "selectAllLoaded": "全选当前",
   "deselectAllLoaded": "取消全选",
   "batchActionTags": "改标签",
   "batchActionCopy": "复制",
@@ -5172,14 +5171,6 @@
   },
   "batchPermanentlyDeleteTitle": "永久删除 {count} 条笔记",
   "@batchPermanentlyDeleteTitle": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "batchPermanentlyDeleteConfirmation": "确定要永久删除选中的 {count} 条笔记吗？此操作无法撤销，关联附件也会一并清理。",
-  "@batchPermanentlyDeleteConfirmation": {
     "placeholders": {
       "count": {
         "type": "int"
@@ -5227,5 +5218,14 @@
     }
   },
   "selectionCardSelectedSemantic": "已选中",
-  "selectionCardUnselectedSemantic": "未选中"
+  "selectionCardUnselectedSemantic": "未选中",
+  "selectAllLoaded": "全选已加载",
+  "batchPermanentlyDeleteConfirmation": "确定要永久删除选中的 {count} 条笔记吗？此操作无法撤销，未被引用的关联附件也会尝试一并清理。",
+  "@batchPermanentlyDeleteConfirmation": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  }
 }

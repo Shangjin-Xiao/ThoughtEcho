@@ -1,3 +1,4 @@
+import 'package:flutter/semantics.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -138,5 +139,87 @@ void main() {
     expect(capturedResult, isNotNull);
     expect(capturedResult!.addTagIds, isEmpty);
     expect(capturedResult!.removeTagIds, ['t2']);
+  });
+
+  testWidgets(
+      'NoteSelectionBottomBar exposes Semantics.onTap for screen readers',
+      (tester) async {
+    var tapped = false;
+    final handle = tester.ensureSemantics();
+    try {
+      await tester.pumpWidget(
+        _wrapWithLocale(
+          Scaffold(
+            body: NoteSelectionBottomBar(
+              actions: [
+                NoteSelectionActionItem(
+                  key: const ValueKey('a11y_copy'),
+                  icon: Icons.copy_outlined,
+                  label: '复制',
+                  onPressed: () => tapped = true,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      final semanticsFinder = find.bySemanticsLabel('复制');
+      expect(semanticsFinder, findsOneWidget);
+      final node = tester.getSemantics(semanticsFinder);
+      expect(node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+
+      tester.semantics.tap(find.semantics.byLabel('复制'));
+      await tester.pump();
+      expect(tapped, isTrue);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  testWidgets(
+      'BatchTagEditSheet keeps Apply button reachable in short landscape with large text',
+      (tester) async {
+    tester.view.physicalSize = const Size(640, 360);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final tags = List.generate(
+      12,
+      (i) => NoteTag(id: 't$i', name: '标签名称 $i'),
+    );
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(
+          size: Size(640, 360),
+          textScaler: TextScaler.linear(1.8),
+        ),
+        child: _wrapWithLocale(
+          Builder(
+            builder: (context) => ElevatedButton(
+              onPressed: () {
+                showBatchTagEditSheet(
+                  context: context,
+                  tags: tags,
+                  selectedNoteCount: 3,
+                );
+              },
+              child: const Text('打开'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final applyFinder = find.byKey(const ValueKey('batch_tag_apply_button'));
+    expect(applyFinder, findsOneWidget);
+    final rect = tester.getRect(applyFinder);
+    expect(rect.bottom, lessThanOrEqualTo(360.0));
   });
 }

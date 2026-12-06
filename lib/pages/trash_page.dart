@@ -255,14 +255,19 @@ class _TrashPageState extends State<TrashPage> {
       if (!mounted) return;
       _selectionController.exit();
       if (restoredCount > 0) {
-        late final bool shouldLoadNextPage;
-        setState(() {
-          shouldLoadNextPage = _removeQuotesFromTrash(
-            selectedIds.toSet(),
-            affectedCount: restoredCount,
-          );
-        });
-        await _loadNextPageIfVisibleListWasDrained(shouldLoadNextPage);
+        if (restoredCount == selectedIds.length) {
+          late final bool shouldLoadNextPage;
+          setState(() {
+            shouldLoadNextPage = _removeQuotesFromTrash(
+              selectedIds.toSet(),
+              affectedCount: restoredCount,
+            );
+          });
+          await _loadNextPageIfVisibleListWasDrained(shouldLoadNextPage);
+        } else {
+          // 部分条目标记了墓碑或状态变化被数据库跳过，重新加载以保证列表精确一致
+          await _loadTrashQuotes(reset: true);
+        }
         if (!mounted) return;
         AppSnackBar.success(context, l10n.batchRestoredCount(restoredCount));
       }
@@ -328,14 +333,18 @@ class _TrashPageState extends State<TrashPage> {
       if (!mounted) return;
       _selectionController.exit();
       if (deletedCount > 0) {
-        late final bool shouldLoadNextPage;
-        setState(() {
-          shouldLoadNextPage = _removeQuotesFromTrash(
-            selectedIds.toSet(),
-            affectedCount: deletedCount,
-          );
-        });
-        await _loadNextPageIfVisibleListWasDrained(shouldLoadNextPage);
+        if (deletedCount == selectedIds.length) {
+          late final bool shouldLoadNextPage;
+          setState(() {
+            shouldLoadNextPage = _removeQuotesFromTrash(
+              selectedIds.toSet(),
+              affectedCount: deletedCount,
+            );
+          });
+          await _loadNextPageIfVisibleListWasDrained(shouldLoadNextPage);
+        } else {
+          await _loadTrashQuotes(reset: true);
+        }
         if (!mounted) return;
         AppSnackBar.success(
           context,
@@ -350,7 +359,7 @@ class _TrashPageState extends State<TrashPage> {
         source: 'TrashPage',
       );
       if (!mounted) return;
-      AppSnackBar.error(context, l10n.deleteFailed(e.toString()));
+      AppSnackBar.error(context, l10n.deleteFailedSimple);
     } finally {
       if (mounted) {
         setState(() {

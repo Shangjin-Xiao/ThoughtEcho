@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' show FrameTiming, PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -211,9 +212,14 @@ class NoteListViewState extends State<NoteListView>
       NoteSelectionController();
   final ValueNotifier<bool> _isBatchOperationRunningNotifier =
       ValueNotifier<bool>(false);
+  bool _pendingExitAfterBatch = false;
 
   /// 当前是否处于笔记多选模式。
   bool get isSelectionMode => _selectionController.isSelectionMode;
+
+  /// 多选模式状态的局部可监听源，供父页（如 HomePage FAB）局部订阅，避免整页 setState。
+  ValueListenable<bool> get isSelectionModeListenable =>
+      _selectionController.isSelectionModeListenable;
 
   /// 外部可调用的退出多选方法（如切底栏 Tab 时）。
   void exitSelectionMode() => _exitSelectionMode();
@@ -242,10 +248,16 @@ class NoteListViewState extends State<NoteListView>
       for (var i = 0; i < _quotes.length; i++)
         if (_quotes[i].id case final id?) 'note-list-row-$id': i,
     };
-    if (_selectionController.isSelectionMode) {
-      final validIds = _quotes.map((q) => q.id).whereType<String>().toSet();
-      _selectionController.pruneNotIn(validIds, exitIfEmpty: true);
+  }
+
+  /// 将多选选区裁剪到当前已加载列表，避免在批量操作或重置中误清选区。
+  void _pruneSelectionToLoadedQuotes() {
+    if (!_selectionController.isSelectionMode ||
+        _isBatchOperationRunningNotifier.value) {
+      return;
     }
+    final validIds = _quotes.map((q) => q.id).whereType<String>().toSet();
+    _selectionController.pruneNotIn(validIds, exitIfEmpty: true);
   }
 
   /// 针对分页加载场景增量追加行键索引映射缓存。
@@ -1250,6 +1262,7 @@ class NoteListViewState extends State<NoteListView>
       _updateState(() {
         _quotes.removeWhere((q) => q.id == quoteId);
         _rebuildRowIndexByKey();
+        _pruneSelectionToLoadedQuotes();
       });
     }
     widget.onDelete(quote);

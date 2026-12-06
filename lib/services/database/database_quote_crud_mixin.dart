@@ -672,7 +672,7 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
         final db = await safeDatabase;
         final now = DateTime.now().toUtc().toIso8601String();
         final activeQuoteIds = <String>[];
-        var didMutate = false;
+        final mutatedQuoteIds = <String>{};
 
         await db.transaction((txn) async {
           for (final idBatch in _chunkStringIds(
@@ -725,11 +725,78 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
             return;
           }
 
+          // 查询目标笔记在涉及标签上的现有映射，仅对实际发生变化的笔记写库并更新时间戳
+          final targetTagIds = <String>{
+            ...validAddTagIds,
+            ...uniqueRemoveIds,
+          }.toList(growable: false);
+          final existingTagsByQuote = <String, Set<String>>{};
+          for (final quoteBatch in _chunkStringIds(
+            activeQuoteIds,
+            _batchDualInChunkSize,
+          )) {
+            final qPlaceholders = List.filled(
+              quoteBatch.length,
+              '?',
+            ).join(',');
+            for (final tagBatch in _chunkStringIds(
+              targetTagIds,
+              _batchDualInChunkSize,
+            )) {
+              final tPlaceholders = List.filled(
+                tagBatch.length,
+                '?',
+              ).join(',');
+              final existingRows = await txn.query(
+                'quote_tags',
+                columns: ['quote_id', 'tag_id'],
+                where:
+                    'quote_id IN ($qPlaceholders) AND tag_id IN ($tPlaceholders)',
+                whereArgs: [...quoteBatch, ...tagBatch],
+              );
+              for (final row in existingRows) {
+                final qid = row['quote_id'];
+                final tid = row['tag_id'];
+                if (qid is String && tid is String) {
+                  (existingTagsByQuote[qid] ??= <String>{}).add(tid);
+                }
+              }
+            }
+          }
+
+          final quoteIdsWithRemovals = <String>[];
+          if (uniqueRemoveIds.isNotEmpty) {
+            for (final quoteId in activeQuoteIds) {
+              final existing = existingTagsByQuote[quoteId];
+              if (existing != null && uniqueRemoveIds.any(existing.contains)) {
+                quoteIdsWithRemovals.add(quoteId);
+                mutatedQuoteIds.add(quoteId);
+              }
+            }
+          }
+
+          final pairsToInsert = <(String, String)>[];
+          if (validAddTagIds.isNotEmpty) {
+            for (final quoteId in activeQuoteIds) {
+              final existing = existingTagsByQuote[quoteId];
+              for (final tagId in validAddTagIds) {
+                if (existing == null || !existing.contains(tagId)) {
+                  pairsToInsert.add((quoteId, tagId));
+                  mutatedQuoteIds.add(quoteId);
+                }
+              }
+            }
+          }
+
+          if (mutatedQuoteIds.isEmpty) {
+            return;
+          }
+
           final writeBatch = txn.batch();
 
-          if (uniqueRemoveIds.isNotEmpty) {
+          if (quoteIdsWithRemovals.isNotEmpty) {
             for (final quoteBatch in _chunkStringIds(
-              activeQuoteIds,
+              quoteIdsWithRemovals,
               _batchDualInChunkSize,
             )) {
               final qPlaceholders = List.filled(
@@ -754,22 +821,28 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
             }
           }
 
-          if (validAddTagIds.isNotEmpty) {
-            for (final quoteId in activeQuoteIds) {
-              for (final tagId in validAddTagIds) {
-                writeBatch.insert(
-                    'quote_tags',
-                    {
-                      'quote_id': quoteId,
-                      'tag_id': tagId,
-                    },
-                    conflictAlgorithm: ConflictAlgorithm.ignore);
-              }
-            }
+          // 使用分片多行 INSERT，避免 Q×T 单行语句膨胀（每批 400 对 = 800 个绑定参数 < 999）
+          for (var i = 0;
+              i < pairsToInsert.length;
+              i += _batchDualInChunkSize) {
+            final end = (i + _batchDualInChunkSize > pairsToInsert.length)
+                ? pairsToInsert.length
+                : i + _batchDualInChunkSize;
+            final pairBatch = pairsToInsert.sublist(i, end);
+            final valuesPlaceholders =
+                List.filled(pairBatch.length, '(?, ?)').join(',');
+            final args = <Object?>[
+              for (final (qid, tid) in pairBatch) ...[qid, tid],
+            ];
+            writeBatch.rawInsert(
+              'INSERT OR IGNORE INTO quote_tags (quote_id, tag_id) VALUES $valuesPlaceholders',
+              args,
+            );
           }
 
+          final mutatedList = mutatedQuoteIds.toList(growable: false);
           for (final quoteBatch in _chunkStringIds(
-            activeQuoteIds,
+            mutatedList,
             _batchSqlChunkSize,
           )) {
             final placeholders = List.filled(quoteBatch.length, '?').join(',');
@@ -780,24 +853,23 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
           }
 
           await writeBatch.commit(noResult: true);
-          didMutate = true;
         });
 
-        if (!didMutate || activeQuoteIds.isEmpty) {
+        if (mutatedQuoteIds.isEmpty) {
           return 0;
         }
 
         clearAllCacheForParts();
-        DatabaseService.onQuoteCachesInvalidate?.call(activeQuoteIds.toSet());
+        DatabaseService.onQuoteCachesInvalidate?.call(mutatedQuoteIds);
         refreshQuotesStreamForParts();
         notifyListeners();
         notifyLocalDataChangedForParts();
         AptabaseHelper.trackEvent('feature_used', {
           'action': 'batch_update_tags',
-          'count': activeQuoteIds.length,
+          'count': mutatedQuoteIds.length,
         });
-        logDebug('已批量更新 ${activeQuoteIds.length} 条笔记的标签');
-        return activeQuoteIds.length;
+        logDebug('已批量更新 ${mutatedQuoteIds.length} 条笔记的标签');
+        return mutatedQuoteIds.length;
       } catch (e, stack) {
         UnifiedLogService.instance.error(
           '批量更新笔记标签时出错',

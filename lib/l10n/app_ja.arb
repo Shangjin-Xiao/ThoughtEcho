@@ -4977,7 +4977,6 @@
   },
   "multiSelectMenu": "複数選択",
   "selectionModeCount": "{count}件選択中",
-  "selectAllLoaded": "読込済みを全選択",
   "deselectAllLoaded": "選択解除",
   "batchActionTags": "タグ",
   "batchActionCopy": "コピー",
@@ -4989,7 +4988,6 @@
   "batchRestoredCount": "{count}件のノートを復元しました",
   "batchPermanentlyDeletedCount": "{count}件のノートを完全に削除しました",
   "batchPermanentlyDeleteTitle": "{count}件のノートを完全に削除",
-  "batchPermanentlyDeleteConfirmation": "選択した{count}件のノートを完全に削除しますか？この操作は取り消せず、関連する添付ファイルも削除されます。",
   "batchCopiedCount": "{count}件のノートのテキストをコピーしました",
   "batchCopyNoText": "選択したノートにコピーできるテキストがありません",
   "batchEditTagsTitle": "タグを一括編集（{count}件）",
@@ -5003,5 +5001,7 @@
   "batchTagSelectAtLeastOne": "タグを1つ以上選択してください",
   "batchOperationFailed": "一括操作に失敗しました: {error}",
   "selectionCardSelectedSemantic": "選択済み",
-  "selectionCardUnselectedSemantic": "未選択"
+  "selectionCardUnselectedSemantic": "未選択",
+  "selectAllLoaded": "読み込み済みをすべて選択",
+  "batchPermanentlyDeleteConfirmation": "選択した{count}件のノートを完全に削除しますか？この操作は取り消せず、他から参照されていない関連添付ファイルも削除される場合があります。"
 }
