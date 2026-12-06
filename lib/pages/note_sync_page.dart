@@ -1006,6 +1006,30 @@ class _NoteSyncPageState extends State<NoteSyncPage> {
                   final progress = s.syncProgress.clamp(0.0, 1.0);
                   final waitingPeer = s.awaitingPeerApproval;
                   final waitingUser = s.awaitingUserApproval;
+                  final approvalSnapshot =
+                      waitingUser ? s.pendingApprovalSnapshot : null;
+                  final rawSessionId = (approvalSnapshot != null
+                          ? approvalSnapshot.sessionId
+                          : s.currentReceiveSessionId)
+                      ?.trim();
+                  final displayedSessionId =
+                      (rawSessionId != null && rawSessionId.isNotEmpty)
+                          ? rawSessionId
+                          : null;
+                  final displayedSenderAlias = approvalSnapshot != null
+                      ? approvalSnapshot.senderAlias
+                      : s.receiveSenderAlias;
+                  final displayedSenderIp = (approvalSnapshot != null
+                          ? approvalSnapshot.senderIp
+                          : s.receiveSenderIp)
+                      ?.trim();
+                  final displayedSenderPort = approvalSnapshot != null
+                      ? approvalSnapshot.senderPort
+                      : s.receiveSenderPort;
+                  final displayedSenderFingerprint = (approvalSnapshot != null
+                          ? approvalSnapshot.senderFingerprint
+                          : s.receiveSenderFingerprint)
+                      ?.trim();
                   final inProgress = s.syncStatus == SyncStatus.packaging ||
                       s.syncStatus == SyncStatus.sending ||
                       s.syncStatus == SyncStatus.receiving ||
@@ -1060,7 +1084,7 @@ class _NoteSyncPageState extends State<NoteSyncPage> {
                     if (cancellationHandled) return;
                     cancellationHandled = true;
                     if (waitingUser) {
-                      s.rejectIncoming();
+                      s.rejectIncoming(displayedSessionId);
                     } else if (s.syncStatus == SyncStatus.receiving) {
                       s.cancelReceiving();
                     } else if (waitingPeer ||
@@ -1150,13 +1174,11 @@ class _NoteSyncPageState extends State<NoteSyncPage> {
                                       Expanded(
                                         child: Builder(
                                           builder: (context) {
-                                            final senderIp =
-                                                s.receiveSenderIp?.trim();
+                                            final senderIp = displayedSenderIp;
                                             final senderPort =
-                                                s.receiveSenderPort;
-                                            final senderFingerprint = s
-                                                .receiveSenderFingerprint
-                                                ?.trim();
+                                                displayedSenderPort;
+                                            final senderFingerprint =
+                                                displayedSenderFingerprint;
                                             final hasSenderIp =
                                                 senderIp != null &&
                                                     senderIp.isNotEmpty;
@@ -1182,7 +1204,7 @@ class _NoteSyncPageState extends State<NoteSyncPage> {
                                               children: [
                                                 Text(
                                                   l10n.deviceWantsToSync(
-                                                    s.receiveSenderAlias ??
+                                                    displayedSenderAlias ??
                                                         l10n.unknown,
                                                   ),
                                                   style: Theme.of(context)
@@ -1314,15 +1336,17 @@ class _NoteSyncPageState extends State<NoteSyncPage> {
                       if (waitingUser) ...[
                         TextButton(
                           onPressed: () {
-                            s.rejectIncoming();
+                            s.rejectIncoming(displayedSessionId);
                             _dismissSyncDialog();
                           },
                           child: Text(l10n.reject),
                         ),
                         FilledButton(
-                          onPressed: () {
-                            s.approveIncoming();
-                          },
+                          onPressed: displayedSessionId == null
+                              ? null
+                              : () {
+                                  s.approveIncoming(displayedSessionId);
+                                },
                           child: Text(l10n.accept),
                         ),
                       ] else if (waitingPeer ||

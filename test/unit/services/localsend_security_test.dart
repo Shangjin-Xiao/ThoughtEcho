@@ -1469,4 +1469,687 @@ void main() {
       expect(approvalCalls, 2);
     });
   });
+
+  group('LocalSend session mutex, IP reservation, and source IP binding', () {
+    HttpClient createBoundClient(String sourceIp) {
+      final client = HttpClient();
+      client.connectionFactory = (
+        Uri uri,
+        String? proxyHost,
+        int? proxyPort,
+      ) {
+        return Socket.startConnect(
+          uri.host,
+          uri.port,
+          sourceAddress: InternetAddress(sourceIp),
+        );
+      };
+      return client;
+    }
+
+    Future<(String trustedHost, String untrustedSourceIp)> resolveDistinctIps(
+      int port,
+    ) async {
+      try {
+        final probe = await Socket.connect(
+          '127.0.0.1',
+          port,
+          sourceAddress: InternetAddress('127.0.0.2'),
+          timeout: const Duration(seconds: 1),
+        );
+        await probe.close();
+        return ('127.0.0.1', '127.0.0.2');
+      } catch (_) {
+        final interfaces = await NetworkInterface.list(
+          type: InternetAddressType.IPv4,
+          includeLoopback: false,
+        );
+        for (final iface in interfaces) {
+          for (final addr in iface.addresses) {
+            if (!addr.isLoopback) {
+              return (addr.address, addr.address);
+            }
+          }
+        }
+        return ('127.0.0.1', '127.0.0.2');
+      }
+    }
+
+    Future<(int, Map<String, dynamic>)> postJson(
+      HttpClient client,
+      Uri uri,
+      Map<String, dynamic> payload,
+    ) async {
+      final req = await client.postUrl(uri);
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode(payload));
+      final resp = await req.close();
+      final text = await utf8.decoder.bind(resp).join();
+      final body = text.isEmpty
+          ? <String, dynamic>{}
+          : (jsonDecode(text) as Map<String, dynamic>);
+      return (resp.statusCode, body);
+    }
+
+    test(
+      'concurrent prepare-upload, send-request, and sync-intent during waiting approval return 409 without issuing tokens or mutating callbacks',
+      () async {
+        final originalOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        addTearDown(() => HttpOverrides.global = originalOverrides);
+
+        final approvalGate = Completer<bool>();
+        final approvalEntered = Completer<String>();
+        final senderFingerprints = <String?>[];
+        final createdAliases = <String?>[];
+        final approvalSessions = <String>[];
+
+        final server = LocalSendServer();
+        await server.start(
+          port: 0,
+          bindAddress: InternetAddress.anyIPv4,
+          onSenderInfoReceived: (sid, ip, port, fp) {
+            senderFingerprints.add(fp);
+          },
+          onReceiveSessionCreated: (sid, totalBytes, alias) {
+            createdAliases.add(alias);
+          },
+          onApprovalNeeded: (sid, totalBytes, alias) {
+            approvalSessions.add(sid);
+            if (!approvalEntered.isCompleted) {
+              approvalEntered.complete(sid);
+            }
+            return approvalGate.future;
+          },
+        );
+        addTearDown(() async {
+          if (!approvalGate.isCompleted) {
+            approvalGate.complete(false);
+          }
+          await server.stop();
+        });
+
+        final port = server.port;
+        final (_, untrustedIp) = await resolveDistinctIps(port);
+        final trustedClient = createBoundClient('127.0.0.1');
+        final untrustedClient = createBoundClient(untrustedIp);
+        addTearDown(() {
+          trustedClient.close(force: true);
+          untrustedClient.close(force: true);
+        });
+
+        final legitFuture = postJson(
+          trustedClient,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v2/prepare-upload'),
+          {
+            'info': {
+              'alias': 'TrustedA',
+              'fingerprint': 'fp-trusted-a',
+              'port': 53317,
+            },
+            'files': {
+              'f1': {
+                'id': 'f1',
+                'fileName': 'legit.zip',
+                'size': 32,
+                'fileType': 'application/zip',
+              },
+            },
+          },
+        );
+
+        final activeSid = await approvalEntered.future;
+
+        // Concurrent v2 prepare-upload from untrusted IP -> 409 Conflict
+        final (prepStatus, prepBody) = await postJson(
+          untrustedClient,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v2/prepare-upload'),
+          {
+            'info': {
+              'alias': 'TrustedA',
+              'fingerprint': 'fp-attacker-b',
+              'port': 53317,
+            },
+            'files': {
+              'evil': {
+                'id': 'evil',
+                'fileName': 'evil.zip',
+                'size': 32,
+                'fileType': 'application/zip',
+              },
+            },
+          },
+        );
+        expect(prepStatus, HttpStatus.conflict);
+        expect(prepBody['sessionId'], isNull);
+        expect(prepBody['files'], isNull);
+
+        // Concurrent v1 send-request -> 409 Conflict
+        final (v1Status, v1Body) = await postJson(
+          untrustedClient,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v1/send-request'),
+          {
+            'info': {'alias': 'AttackerV1', 'fingerprint': 'fp-v1'},
+            'files': {
+              'evil_v1': {
+                'id': 'evil_v1',
+                'fileName': 'evil_v1.zip',
+                'size': 16,
+              },
+            },
+          },
+        );
+        expect(v1Status, HttpStatus.conflict);
+        expect(v1Body['sessionId'], isNull);
+        expect(v1Body['files'], isNull);
+
+        // Concurrent sync-intent -> 409 Conflict
+        final (intentStatus, intentBody) = await postJson(
+          untrustedClient,
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+          {
+            'intentId': 'evil-intent',
+            'alias': 'AttackerIntent',
+            'fingerprint': 'fp-intent',
+          },
+        );
+        expect(intentStatus, HttpStatus.conflict);
+        expect(intentBody['approved'], isNot(isTrue));
+
+        // Verify intruder never triggered sender info, session creation, or approval
+        expect(senderFingerprints, ['fp-trusted-a']);
+        expect(createdAliases, ['TrustedA']);
+        expect(approvalSessions, [activeSid]);
+
+        approvalGate.complete(true);
+        final (legitStatus, legitBody) = await legitFuture;
+        expect(legitStatus, HttpStatus.ok);
+        expect(legitBody['sessionId'], activeSid);
+        expect(legitBody['files'], isA<Map<String, dynamic>>());
+      },
+    );
+
+    test(
+      'post-sync-intent peer IP reservation blocks other IPs with 409, blocks cross-IP cancel with 403, releases on same-IP cancel or timeout, and preserves file-level approval',
+      () async {
+        final originalOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        addTearDown(() => HttpOverrides.global = originalOverrides);
+
+        var fakeNow = DateTime.utc(2026, 12, 5, 12, 0, 0);
+        var approvalCalls = 0;
+
+        final server = LocalSendServer(
+          nowProvider: () => fakeNow,
+          intentReservationTimeout: const Duration(seconds: 30),
+        );
+        await server.start(
+          port: 0,
+          bindAddress: InternetAddress.anyIPv4,
+          onReceiveSessionCreated: (sid, totalBytes, alias) {},
+          onApprovalNeeded: (sid, totalBytes, alias) async {
+            approvalCalls++;
+            return true;
+          },
+        );
+        addTearDown(server.stop);
+
+        final port = server.port;
+        final (_, untrustedIp) = await resolveDistinctIps(port);
+        if (untrustedIp == '127.0.0.1') {
+          return;
+        }
+        final trustedClient = createBoundClient('127.0.0.1');
+        final untrustedClient = createBoundClient(untrustedIp);
+        addTearDown(() {
+          trustedClient.close(force: true);
+          untrustedClient.close(force: true);
+        });
+
+        // 1. Trusted IP gets sync-intent approved -> reserves 127.0.0.1
+        final (intentOk, intentResp) = await postJson(
+          trustedClient,
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+          {'intentId': 'intent-1', 'alias': 'TrustedPeer'},
+        );
+        expect(intentOk, HttpStatus.ok);
+        expect(intentResp['approved'], isTrue);
+        expect(approvalCalls, 1);
+
+        // 2. Other IP gets 409 on prepare-upload and sync-intent, and 403 on sync-intent/cancel
+        final (otherPrepStatus, otherPrepBody) = await postJson(
+          untrustedClient,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v2/prepare-upload'),
+          {
+            'info': {'alias': 'Intruder'},
+            'files': {
+              'f': {
+                'id': 'f',
+                'fileName': 'x.zip',
+                'size': 8,
+                'fileType': 'application/zip',
+              },
+            },
+          },
+        );
+        expect(otherPrepStatus, HttpStatus.conflict);
+        expect(otherPrepBody['files'], isNull);
+
+        final (otherIntentStatus, _) = await postJson(
+          untrustedClient,
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+          {'intentId': 'intent-intruder', 'alias': 'Intruder'},
+        );
+        expect(otherIntentStatus, HttpStatus.conflict);
+
+        final (crossCancelStatus, _) = await postJson(
+          untrustedClient,
+          Uri.parse(
+            'http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent/cancel',
+          ),
+          {'intentId': 'intent-1'},
+        );
+        expect(crossCancelStatus, HttpStatus.forbidden);
+
+        // 3. Same-IP prepare-upload succeeds AND still runs onApprovalNeeded
+        final (samePrepStatus, samePrepBody) = await postJson(
+          trustedClient,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v2/prepare-upload'),
+          {
+            'info': {'alias': 'TrustedPeer'},
+            'files': {
+              'f1': {
+                'id': 'f1',
+                'fileName': 'ok.zip',
+                'size': 4,
+                'fileType': 'application/zip',
+              },
+            },
+          },
+        );
+        expect(samePrepStatus, HttpStatus.ok);
+        expect(approvalCalls, 2);
+
+        // Cancel that session cleanly from trustedClient
+        final sid1 = samePrepBody['sessionId'] as String;
+        final cancelReq = await trustedClient.postUrl(
+          Uri.parse(
+            'http://127.0.0.1:$port/api/localsend/v2/cancel?sessionId=$sid1',
+          ),
+        );
+        final cancelResp = await cancelReq.close();
+        await cancelResp.drain<void>();
+        expect(cancelResp.statusCode, HttpStatus.ok);
+
+        // 4. Re-reserve via sync-intent, verify same-IP cancel clears reservation, then verify timeout clears reservation
+        final (intent2Status, _) = await postJson(
+          trustedClient,
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+          {'intentId': 'intent-2', 'alias': 'TrustedPeer'},
+        );
+        expect(intent2Status, HttpStatus.ok);
+
+        final (sameCancelStatus, _) = await postJson(
+          trustedClient,
+          Uri.parse(
+            'http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent/cancel',
+          ),
+          {'intentId': 'intent-2'},
+        );
+        expect(sameCancelStatus, HttpStatus.ok);
+
+        // Re-reserve via intent-3, then advance clock past 30s timeout
+        final (intent3Status, _) = await postJson(
+          trustedClient,
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+          {'intentId': 'intent-3', 'alias': 'TrustedPeer'},
+        );
+        expect(intent3Status, HttpStatus.ok);
+
+        fakeNow = fakeNow.add(const Duration(seconds: 31));
+        final (afterTimeoutStatus, afterTimeoutBody) = await postJson(
+          untrustedClient,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v2/prepare-upload'),
+          {
+            'info': {'alias': 'LegitSecondPeer'},
+            'files': {
+              'f2': {
+                'id': 'f2',
+                'fileName': 'peer2.zip',
+                'size': 4,
+                'fileType': 'application/zip',
+              },
+            },
+          },
+        );
+        expect(afterTimeoutStatus, HttpStatus.ok);
+        expect(afterTimeoutBody['sessionId'], isNotNull);
+      },
+    );
+
+    test(
+      'upload (/v2/upload, /v1/send) and /v2/cancel reject mismatched source IP with 403 without consuming single-use fileTokens',
+      () async {
+        final originalOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        addTearDown(() => HttpOverrides.global = originalOverrides);
+
+        final receivedSessionFiles = <(String, String)>[];
+        final server = LocalSendServer();
+        await server.start(
+          port: 0,
+          bindAddress: InternetAddress.anyIPv4,
+          onApprovalNeeded: (_, __, ___) async => true,
+          onSessionFileReceived: (sid, path) {
+            receivedSessionFiles.add((sid, path));
+            addTearDown(() async {
+              final f = File(path);
+              if (await f.parent.exists()) {
+                await f.parent.delete(recursive: true);
+              }
+            });
+          },
+        );
+        addTearDown(server.stop);
+
+        final port = server.port;
+        final (_, untrustedIp) = await resolveDistinctIps(port);
+        if (untrustedIp == '127.0.0.1') {
+          return;
+        }
+        final trustedClient = createBoundClient('127.0.0.1');
+        final untrustedClient = createBoundClient(untrustedIp);
+        addTearDown(() {
+          trustedClient.close(force: true);
+          untrustedClient.close(force: true);
+        });
+
+        final (prepStatus, prepBody) = await postJson(
+          trustedClient,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v2/prepare-upload'),
+          {
+            'info': {'alias': 'OwnerDevice', 'fingerprint': 'fp-owner'},
+            'files': {
+              'f1': {
+                'id': 'f1',
+                'fileName': 'sync.zip',
+                'size': 4,
+                'fileType': 'application/zip',
+              },
+            },
+          },
+        );
+        expect(prepStatus, HttpStatus.ok);
+        final sid = prepBody['sessionId'] as String;
+        final tok = (prepBody['files'] as Map<String, dynamic>)['f1'] as String;
+
+        // Cross-IP v2 upload attempt -> 403 Forbidden, token NOT consumed
+        final v2AttackReq = await untrustedClient.postUrl(
+          Uri.parse(
+            'http://127.0.0.1:$port/api/localsend/v2/upload'
+            '?sessionId=$sid&fileId=f1&token=$tok',
+          ),
+        );
+        v2AttackReq.add(const [6, 6, 6, 6]);
+        final v2AttackResp = await v2AttackReq.close();
+        await v2AttackResp.drain<void>();
+        expect(v2AttackResp.statusCode, HttpStatus.forbidden);
+
+        // Cross-IP v1 send attempt -> 403 Forbidden, token STILL NOT consumed
+        final v1AttackReq = await untrustedClient.postUrl(
+          Uri.parse(
+            'http://127.0.0.1:$port/api/localsend/v1/send'
+            '?sessionId=$sid&fileId=f1&token=$tok',
+          ),
+        );
+        v1AttackReq.add(const [7, 7, 7, 7]);
+        final v1AttackResp = await v1AttackReq.close();
+        await v1AttackResp.drain<void>();
+        expect(v1AttackResp.statusCode, HttpStatus.forbidden);
+
+        // Cross-IP v2 cancel attempt -> 403 Forbidden, session stays alive
+        final cancelAttackReq = await untrustedClient.postUrl(
+          Uri.parse(
+            'http://127.0.0.1:$port/api/localsend/v2/cancel?sessionId=$sid',
+          ),
+        );
+        final cancelAttackResp = await cancelAttackReq.close();
+        await cancelAttackResp.drain<void>();
+        expect(cancelAttackResp.statusCode, HttpStatus.forbidden);
+        expect(server.receiveController.getSession(sid)!.status,
+            SessionStatus.sending);
+
+        // Legitimate owner IP now uploads with original single-use token -> 200 OK
+        final legitUploadReq = await trustedClient.postUrl(
+          Uri.parse(
+            'http://127.0.0.1:$port/api/localsend/v2/upload'
+            '?sessionId=$sid&fileId=f1&token=$tok',
+          ),
+        );
+        legitUploadReq.add(const [1, 2, 3, 4]);
+        final legitUploadResp = await legitUploadReq.close();
+        await legitUploadResp.drain<void>();
+        expect(legitUploadResp.statusCode, HttpStatus.ok);
+        expect(receivedSessionFiles, hasLength(1));
+        expect(receivedSessionFiles.single.$1, sid);
+      },
+    );
+
+    test(
+      '/v2/cancel and /v1/cancel invoke onApprovalCancelled only while waiting and onSessionFailed otherwise',
+      () async {
+        final originalOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        addTearDown(() => HttpOverrides.global = originalOverrides);
+
+        final approvalCancelledIds = <String>[];
+        final sessionFailedIds = <String>[];
+        Completer<bool>? pendingApprovalGate;
+        final waitingEntered = Completer<String>();
+
+        final server = LocalSendServer();
+        await server.start(
+          port: 0,
+          bindAddress: InternetAddress.loopbackIPv4,
+          onApprovalCancelled: approvalCancelledIds.add,
+          onSessionFailed: sessionFailedIds.add,
+          onApprovalNeeded: (sid, _, __) {
+            final gate = pendingApprovalGate;
+            if (gate != null) {
+              if (!waitingEntered.isCompleted) {
+                waitingEntered.complete(sid);
+              }
+              return gate.future;
+            }
+            return Future.value(true);
+          },
+        );
+        addTearDown(() async {
+          final gate = pendingApprovalGate;
+          if (gate != null && !gate.isCompleted) {
+            gate.complete(false);
+          }
+          await server.stop();
+        });
+
+        final client = createBoundClient('127.0.0.1');
+        addTearDown(() => client.close(force: true));
+        final port = server.port;
+
+        // 1) Session in waiting status -> /v2/cancel triggers onApprovalCancelled
+        pendingApprovalGate = Completer<bool>();
+        final waitingPrepFuture = postJson(
+          client,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v2/prepare-upload'),
+          {
+            'info': {'alias': 'WaitingSender', 'fingerprint': 'fp-wait'},
+            'files': {
+              'f1': {
+                'id': 'f1',
+                'fileName': 'wait.zip',
+                'size': 4,
+                'fileType': 'application/zip',
+              },
+            },
+          },
+        );
+        final waitingSid = await waitingEntered.future;
+        final (cancelWaitStatus, _) = await postJson(
+          client,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v2/cancel'),
+          {'sessionId': waitingSid},
+        );
+        expect(cancelWaitStatus, HttpStatus.ok);
+        expect(approvalCancelledIds, [waitingSid]);
+        expect(sessionFailedIds, isEmpty);
+        pendingApprovalGate.complete(false);
+        await waitingPrepFuture;
+
+        // 2) Already-approved session (sending) -> /v1/cancel triggers onSessionFailed, NOT onApprovalCancelled
+        pendingApprovalGate = null;
+        final (approvedStatus, approvedBody) = await postJson(
+          client,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v2/prepare-upload'),
+          {
+            'info': {'alias': 'ApprovedSender', 'fingerprint': 'fp-ok'},
+            'files': {
+              'f1': {
+                'id': 'f1',
+                'fileName': 'ok.zip',
+                'size': 4,
+                'fileType': 'application/zip',
+              },
+            },
+          },
+        );
+        expect(approvedStatus, HttpStatus.ok);
+        final sendingSid = approvedBody['sessionId'] as String;
+
+        final (cancelSendingStatus, _) = await postJson(
+          client,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v1/cancel'),
+          {'sessionId': sendingSid},
+        );
+        expect(cancelSendingStatus, HttpStatus.ok);
+        expect(approvalCancelledIds, [waitingSid]);
+        expect(sessionFailedIds, [sendingSid]);
+      },
+    );
+
+    test(
+      'sync-intent in-flight guard allows same-peer retry supersede and expires stale intents while rejecting other peers with 409',
+      () async {
+        final originalOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        addTearDown(() => HttpOverrides.global = originalOverrides);
+
+        var fakeNow = DateTime.utc(2026, 12, 5, 14, 0, 0);
+        final approvalWaiters = <String, Completer<bool>>{};
+        final supersededIntents = <String>[];
+
+        final server = LocalSendServer(
+          nowProvider: () => fakeNow,
+          intentApprovalTimeout: const Duration(seconds: 45),
+        );
+        await server.start(
+          port: 0,
+          bindAddress: InternetAddress.anyIPv4,
+          onReceiveSessionCreated: (_, __, ___) {},
+          onIntentSuperseded: (intentId) {
+            supersededIntents.add(intentId);
+            final waiter = approvalWaiters.remove(intentId);
+            if (waiter != null && !waiter.isCompleted) {
+              waiter.complete(false);
+            }
+          },
+          onApprovalNeeded: (sid, _, __) {
+            final completer = Completer<bool>();
+            approvalWaiters[sid] = completer;
+            return completer.future;
+          },
+        );
+        addTearDown(() async {
+          for (final w in approvalWaiters.values) {
+            if (!w.isCompleted) w.complete(false);
+          }
+          await server.stop();
+        });
+
+        final port = server.port;
+        final (_, otherIp) = await resolveDistinctIps(port);
+        final peerAClient = createBoundClient('127.0.0.1');
+        final peerBClient = createBoundClient(otherIp);
+        addTearDown(() {
+          peerAClient.close(force: true);
+          peerBClient.close(force: true);
+        });
+
+        // 1) Peer A starts intent-1 (stays pending in onApprovalNeeded)
+        final intent1Future = postJson(
+          peerAClient,
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+          {
+            'intentId': 'intent-peer-a-1',
+            'alias': 'PeerA',
+            'fingerprint': 'fp-peer-a',
+          },
+        );
+        while (!approvalWaiters.containsKey('intent-peer-a-1')) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+
+        // 2) Different peer B (different fingerprint/IP) is rejected with 409 Conflict
+        final (peerBStatus, _) = await postJson(
+          peerBClient,
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+          {
+            'intentId': 'intent-peer-b',
+            'alias': 'PeerB',
+            'fingerprint': 'fp-peer-b',
+          },
+        );
+        expect(peerBStatus, HttpStatus.conflict);
+
+        // 3) Same peer A retries with intent-2 -> supersedes intent-1 without 409
+        final intent2Future = postJson(
+          peerAClient,
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+          {
+            'intentId': 'intent-peer-a-2',
+            'alias': 'PeerA',
+            'fingerprint': 'fp-peer-a',
+          },
+        );
+        while (!approvalWaiters.containsKey('intent-peer-a-2')) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(supersededIntents, ['intent-peer-a-1']);
+        final (intent1Status, intent1Body) = await intent1Future;
+        expect(intent1Status, HttpStatus.ok);
+        expect(intent1Body['approved'], isFalse);
+
+        // 4) Advance clock past intentApprovalTimeout -> stale intent-2 expires so Peer B can proceed
+        fakeNow = fakeNow.add(const Duration(seconds: 46));
+        final peerBAfterExpiryFuture = postJson(
+          peerBClient,
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+          {
+            'intentId': 'intent-peer-b-after-expiry',
+            'alias': 'PeerB',
+            'fingerprint': 'fp-peer-b',
+          },
+        );
+        while (!approvalWaiters.containsKey('intent-peer-b-after-expiry')) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(supersededIntents, ['intent-peer-a-1', 'intent-peer-a-2']);
+        await intent2Future;
+
+        approvalWaiters.remove('intent-peer-b-after-expiry')!.complete(true);
+        final (peerBOkStatus, peerBOkBody) = await peerBAfterExpiryFuture;
+        expect(peerBOkStatus, HttpStatus.ok);
+        expect(peerBOkBody['approved'], isTrue);
+      },
+    );
+  });
 }
