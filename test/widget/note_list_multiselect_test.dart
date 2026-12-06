@@ -250,8 +250,8 @@ void main() {
         findsNothing,
       );
 
-      // Tap second card to select it
-      await tester.tap(find.text('第二条多选测试笔记'));
+      // Tap second card to select it (intentionally intercepted by selection overlay InkWell)
+      await tester.tap(find.text('第二条多选测试笔记'), warnIfMissed: false);
       await tester.pumpAndSettle();
       expect(find.text('已选 2 项'), findsOneWidget);
 
