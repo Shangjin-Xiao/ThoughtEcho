@@ -16,8 +16,8 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
     await _triggerPostRestoreMigrations();
     await updateTagsStreamForParts();
     clearAllCacheForParts();
-    notifyListeners();
     refreshQuotesStreamForParts();
+    notifyListeners();
     return stats;
   }
 
@@ -79,8 +79,8 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
     }
     await updateTagsStreamForParts();
     clearAllCacheForParts();
-    notifyListeners();
     refreshQuotesStreamForParts();
+    notifyListeners();
     return report;
   }
 
@@ -105,6 +105,10 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
       // 以及绕过导入直接落库的路径（例如老备份恢复出来的库文件）。
       await repairOutOfDomainSentiment();
       await MediaReferenceService.migrateExistingQuotes();
+      await _healthService.runBoundedQueryPlannerOptimize(
+        database,
+        isReadOnlyConnection: _isReadOnlyConnection,
+      );
       logDebug('恢复/合并后数据迁移触发完成', source: 'DatabaseService');
     } catch (e, stackTrace) {
       logError(

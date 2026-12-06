@@ -28,6 +28,12 @@ class PlatformHelper {
     return null;
   }
 
+  static Future<({int size, int modifiedMicroseconds})?> statFileIfExists(
+    String filePath,
+  ) async {
+    return null;
+  }
+
   static Future<Uint8List?> readFileBytesIfExists(String filePath) async {
     return null;
   }

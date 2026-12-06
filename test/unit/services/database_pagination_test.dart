@@ -68,6 +68,40 @@ void main() {
         expect(service.requestedOffsets, containsAllInOrder([0, 2, 4]));
       },
     );
+
+    test(
+      'read-only loadMoreQuotes delivers stream pages without firing global ChangeNotifier listeners or bumping dataMutationEpoch',
+      () async {
+        var listenerCalls = 0;
+        service.addListener(() => listenerCalls++);
+        final initialEpoch = DatabaseService.tryGetDataMutationEpoch(service);
+
+        final events = <List<Quote>>[];
+        final sub = service.watchQuotes(limit: 2).listen(events.add);
+        addTearDown(sub.cancel);
+
+        await _waitForEvent(
+          events,
+          (quotes) => quotes.map((quote) => quote.id).toList(),
+          equals(['quote-a', 'quote-b']),
+        );
+        listenerCalls = 0;
+
+        await service.loadMoreQuotes();
+        await service.loadMoreQuotes();
+        await _waitForEvent(
+          events,
+          (quotes) => quotes.map((quote) => quote.id).toList(),
+          equals(['quote-a', 'quote-b', 'quote-c', 'quote-d']),
+        );
+
+        expect(listenerCalls, equals(0));
+        expect(
+          DatabaseService.tryGetDataMutationEpoch(service),
+          equals(initialEpoch),
+        );
+      },
+    );
   });
 
   group('Database pagination refresh', () {

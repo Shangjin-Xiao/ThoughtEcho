@@ -46,7 +46,10 @@ class ChatSessionService extends ChangeNotifier {
   static const int schemaVersion = _schemaVersion;
   static const String _legacyMainDbMigrationKey =
       'legacy_main_db_chat_migration_complete';
+  static const String _chatSchemaV3StateKey = 'chat_schema_v3_state';
   static const Duration _emptySessionCleanupInterval = Duration(minutes: 1);
+  static final Expando<bool> _schemaVerifiedConnections =
+      Expando<bool>('ChatSchemaVerified');
 
   /// 校验覆盖恢复场景下 `chat` 段顶层及内部容器结构；非法或缺失外部消息分片时立即抛 [FormatException]。
   static void validateChatSectionPayload(Object? rawSection) {
@@ -183,7 +186,9 @@ class ChatSessionService extends ChangeNotifier {
   Future<void> migrateFromMainDatabase(Database sourceDb) async {
     final targetDb = await _ensureDatabase();
     try {
-      await _ensureChatSchema(targetDb);
+      if (_schemaVerifiedConnections[targetDb] != true) {
+        await _ensureChatSchema(targetDb);
+      }
 
       if (await _getMetadataValue(targetDb, _legacyMainDbMigrationKey) ==
           'true') {
@@ -283,6 +288,7 @@ class ChatSessionService extends ChangeNotifier {
         );
         await metaBatch.commit(noResult: true);
         await _refreshOffsetlessTimestampFlag(txn);
+        await _persistChatSchemaV3State(txn);
       });
       logInfo(
         '已迁移 ${legacySessions.length} 个旧聊天会话到独立聊天数据库',
@@ -375,13 +381,15 @@ class ChatSessionService extends ChangeNotifier {
           await _ensureChatSchema(db);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
-          await _ensureChatSchema(db);
+          await _ensureChatSchema(db, forceFullCheck: true);
         },
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
         },
         onOpen: (db) async {
-          await _ensureChatSchema(db);
+          if (_schemaVerifiedConnections[db] != true) {
+            await _ensureChatSchema(db);
+          }
         },
       );
       _database = db;
@@ -410,7 +418,224 @@ class ChatSessionService extends ChangeNotifier {
     return path.join(basePath, 'chat.db');
   }
 
-  Future<void> _ensureChatSchema(DatabaseExecutor db) async {
+  Future<void> _ensureChatSchema(
+    DatabaseExecutor db, {
+    bool forceFullCheck = false,
+  }) async {
+    if (!forceFullCheck && await _tryFastVerifyOrIncrementalChatSchema(db)) {
+      if (db is Database) {
+        _schemaVerifiedConnections[db] = true;
+      }
+      return;
+    }
+
+    await _ensureChatSchemaFull(db);
+    if (db is Database) {
+      _schemaVerifiedConnections[db] = true;
+    }
+  }
+
+  static const Set<String> _expectedChatObjects = <String>{
+    'table:chat_sessions',
+    'table:chat_messages',
+    'table:chat_metadata',
+    'table:chat_tombstones',
+    'index:idx_chat_sessions_note_id',
+    'index:idx_chat_sessions_last_active',
+    'index:idx_chat_sessions_type',
+    'index:idx_chat_messages_session_id',
+    'index:idx_chat_messages_content',
+  };
+
+  Future<bool> _tryFastVerifyOrIncrementalChatSchema(
+    DatabaseExecutor db,
+  ) async {
+    try {
+      final objects = await db.rawQuery('''
+        SELECT type, name
+        FROM sqlite_master
+        WHERE (type = 'table' AND name IN ('chat_sessions', 'chat_messages', 'chat_metadata', 'chat_tombstones'))
+           OR (type = 'index' AND name IN (
+             'idx_chat_sessions_note_id',
+             'idx_chat_sessions_last_active',
+             'idx_chat_sessions_type',
+             'idx_chat_messages_session_id',
+             'idx_chat_messages_content'
+           ))
+      ''');
+      if (objects.length < _expectedChatObjects.length) {
+        return false;
+      }
+      final found = <String>{
+        for (final row in objects) '${row['type']}:${row['name']}',
+      };
+      if (!found.containsAll(_expectedChatObjects)) {
+        return false;
+      }
+
+      final stateRows = await db.rawQuery(
+        '''
+        SELECT
+          (SELECT value FROM chat_metadata WHERE key = ? LIMIT 1) AS raw_state,
+          (SELECT COALESCE(MAX(rowid), 0) FROM chat_sessions) AS s_max,
+          (SELECT COALESCE(MAX(rowid), 0) FROM chat_messages) AS m_max,
+          (SELECT COALESCE(MAX(rowid), 0) FROM chat_tombstones) AS t_max
+        ''',
+        <Object?>[_chatSchemaV3StateKey],
+      );
+      if (stateRows.isEmpty) return false;
+      final row = stateRows.first;
+      final rawState = row['raw_state'] as String?;
+      if (rawState == null || rawState.isEmpty) return false;
+
+      final decoded = json.decode(rawState);
+      if (decoded is! Map) return false;
+
+      final savedSMax = safeParseInt(decoded['sMax'], -1);
+      final savedMMax = safeParseInt(decoded['mMax'], -1);
+      final savedTMax = safeParseInt(decoded['tMax'], -1);
+      if (savedSMax < 0 || savedMMax < 0 || savedTMax < 0) return false;
+
+      final curSMax = safeParseInt(row['s_max'], 0);
+      final curMMax = safeParseInt(row['m_max'], 0);
+      final curTMax = safeParseInt(row['t_max'], 0);
+
+      if (curSMax < savedSMax || curMMax < savedMMax || curTMax < savedTMax) {
+        return false;
+      }
+
+      final savedSOff = safeParseInt(decoded['sOff'], 0) != 0;
+      final savedMOff = safeParseInt(decoded['mOff'], 0) != 0;
+
+      if (curSMax == savedSMax &&
+          curMMax == savedMMax &&
+          curTMax == savedTMax) {
+        _hasOffsetlessTimestamps = savedSOff;
+        _hasOffsetlessMessageTimestamps = savedMOff;
+        _offsetlessFlagInitialized = true;
+        return true;
+      }
+
+      // Incremental path: normalize & inspect ONLY newly inserted rows (rowid > savedMax)
+      await _normalizeLegacyChatTimestamps(
+        db,
+        minSessionRowidExclusive: savedSMax,
+        minMessageRowidExclusive: savedMMax,
+        minTombstoneRowidExclusive: savedTMax,
+      );
+      if (curSMax > savedSMax) {
+        await db.rawUpdate(
+          '''
+          UPDATE chat_sessions
+          SET last_active_at = COALESCE(NULLIF(last_active_at, ''), created_at)
+          WHERE rowid > ? AND (last_active_at IS NULL OR last_active_at = '')
+          ''',
+          <Object?>[savedSMax],
+        );
+        await db.rawUpdate(
+          '''
+          UPDATE chat_sessions
+          SET updated_at = COALESCE(NULLIF(last_active_at, ''), created_at)
+          WHERE rowid > ? AND (updated_at IS NULL OR updated_at = '')
+          ''',
+          <Object?>[savedSMax],
+        );
+      }
+      if (curMMax > savedMMax) {
+        await db.rawUpdate(
+          '''
+          UPDATE chat_messages
+          SET updated_at = created_at
+          WHERE rowid > ? AND (updated_at IS NULL OR updated_at = '')
+          ''',
+          <Object?>[savedMMax],
+        );
+      }
+
+      var deltaSOff = false;
+      if (!savedSOff && curSMax > savedSMax) {
+        final sRows = await db.query(
+          'chat_sessions',
+          columns: const <String>['created_at', 'last_active_at'],
+          where: "rowid > ? AND ("
+              "created_at NOT GLOB '${LWWUtils.canonicalFixedUtcGlob}' "
+              "OR last_active_at NOT GLOB '${LWWUtils.canonicalFixedUtcGlob}')",
+          whereArgs: <Object?>[savedSMax],
+          limit: 1,
+        );
+        deltaSOff = sRows.any(
+          (r) =>
+              !LWWUtils.isCanonicalFixedUtcIso(r['created_at']) ||
+              !LWWUtils.isCanonicalFixedUtcIso(r['last_active_at']),
+        );
+      }
+
+      var deltaMOff = false;
+      if (!savedMOff && curMMax > savedMMax) {
+        final mRows = await db.query(
+          'chat_messages',
+          columns: const <String>['created_at'],
+          where:
+              "rowid > ? AND created_at NOT GLOB '${LWWUtils.canonicalFixedUtcGlob}'",
+          whereArgs: <Object?>[savedMMax],
+          limit: 1,
+        );
+        deltaMOff = mRows.any(
+          (r) => !LWWUtils.isCanonicalFixedUtcIso(r['created_at']),
+        );
+      }
+
+      _hasOffsetlessTimestamps = savedSOff || deltaSOff;
+      _hasOffsetlessMessageTimestamps = savedMOff || deltaMOff;
+      _offsetlessFlagInitialized = true;
+      await _persistChatSchemaV3State(
+        db,
+        sMax: curSMax,
+        mMax: curMMax,
+        tMax: curTMax,
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _persistChatSchemaV3State(
+    DatabaseExecutor db, {
+    int? sMax,
+    int? mMax,
+    int? tMax,
+  }) async {
+    var resolvedSMax = sMax;
+    var resolvedMMax = mMax;
+    var resolvedTMax = tMax;
+    if (resolvedSMax == null || resolvedMMax == null || resolvedTMax == null) {
+      final rows = await db.rawQuery('''
+        SELECT
+          (SELECT COALESCE(MAX(rowid), 0) FROM chat_sessions) AS s_max,
+          (SELECT COALESCE(MAX(rowid), 0) FROM chat_messages) AS m_max,
+          (SELECT COALESCE(MAX(rowid), 0) FROM chat_tombstones) AS t_max
+      ''');
+      final first = rows.firstOrNull;
+      resolvedSMax = safeParseInt(first?['s_max'], 0);
+      resolvedMMax = safeParseInt(first?['m_max'], 0);
+      resolvedTMax = safeParseInt(first?['t_max'], 0);
+    }
+    await _setMetadataValue(
+      db,
+      _chatSchemaV3StateKey,
+      json.encode(<String, int>{
+        'v': _schemaVersion,
+        'sMax': resolvedSMax,
+        'mMax': resolvedMMax,
+        'tMax': resolvedTMax,
+        'sOff': _hasOffsetlessTimestamps ? 1 : 0,
+        'mOff': _hasOffsetlessMessageTimestamps ? 1 : 0,
+      }),
+    );
+  }
+
+  Future<void> _ensureChatSchemaFull(DatabaseExecutor db) async {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS chat_sessions(
         id TEXT PRIMARY KEY,
@@ -566,6 +791,7 @@ class ChatSessionService extends ChangeNotifier {
     );
 
     await _refreshOffsetlessTimestampFlag(db);
+    await _persistChatSchemaV3State(db);
   }
 
   Future<void> _refreshOffsetlessTimestampFlag(DatabaseExecutor db) async {
@@ -606,23 +832,42 @@ class ChatSessionService extends ChangeNotifier {
         "$col NOT GLOB '${LWWUtils.canonicalFixedOffsetlessGlob}')";
   }
 
-  Future<void> _normalizeLegacyChatTimestamps(DatabaseExecutor db) async {
+  Future<void> _normalizeLegacyChatTimestamps(
+    DatabaseExecutor db, {
+    int? minSessionRowidExclusive,
+    int? minMessageRowidExclusive,
+    int? minTombstoneRowidExclusive,
+  }) async {
     const chunkSize = 500;
 
-    final candidateSessions = await db.query(
-      'chat_sessions',
-      columns: const <String>[
-        'id',
-        'created_at',
-        'last_active_at',
-        'updated_at',
-      ],
-      where: "${_nonCanonicalTimeClause('created_at')} OR "
-          "last_active_at IS NULL OR last_active_at = '' OR "
-          "${_nonCanonicalTimeClause('last_active_at')} OR "
-          "updated_at IS NULL OR updated_at = '' OR "
-          "${_nonCanonicalTimeClause('updated_at')}",
-    );
+    final sessionTimeFilter = "${_nonCanonicalTimeClause('created_at')} OR "
+        "last_active_at IS NULL OR last_active_at = '' OR "
+        "${_nonCanonicalTimeClause('last_active_at')} OR "
+        "updated_at IS NULL OR updated_at = '' OR "
+        "${_nonCanonicalTimeClause('updated_at')}";
+    final candidateSessions =
+        (minSessionRowidExclusive != null && minSessionRowidExclusive >= 0)
+            ? await db.query(
+                'chat_sessions',
+                columns: const <String>[
+                  'id',
+                  'created_at',
+                  'last_active_at',
+                  'updated_at',
+                ],
+                where: 'rowid > ? AND ($sessionTimeFilter)',
+                whereArgs: <Object?>[minSessionRowidExclusive],
+              )
+            : await db.query(
+                'chat_sessions',
+                columns: const <String>[
+                  'id',
+                  'created_at',
+                  'last_active_at',
+                  'updated_at',
+                ],
+                where: sessionTimeFilter,
+              );
     if (candidateSessions.isNotEmpty) {
       var sessionBackupColsEnsured = false;
       Future<void> ensureSessionBackupCols() async {
@@ -693,13 +938,22 @@ class ChatSessionService extends ChangeNotifier {
       }
     }
 
-    final candidateMessages = await db.query(
-      'chat_messages',
-      columns: const <String>['id', 'created_at', 'updated_at'],
-      where: "${_nonCanonicalTimeClause('created_at')} OR "
-          "updated_at IS NULL OR updated_at = '' OR "
-          "${_nonCanonicalTimeClause('updated_at')}",
-    );
+    final messageTimeFilter = "${_nonCanonicalTimeClause('created_at')} OR "
+        "updated_at IS NULL OR updated_at = '' OR "
+        "${_nonCanonicalTimeClause('updated_at')}";
+    final candidateMessages =
+        (minMessageRowidExclusive != null && minMessageRowidExclusive >= 0)
+            ? await db.query(
+                'chat_messages',
+                columns: const <String>['id', 'created_at', 'updated_at'],
+                where: 'rowid > ? AND ($messageTimeFilter)',
+                whereArgs: <Object?>[minMessageRowidExclusive],
+              )
+            : await db.query(
+                'chat_messages',
+                columns: const <String>['id', 'created_at', 'updated_at'],
+                where: messageTimeFilter,
+              );
     if (candidateMessages.isNotEmpty) {
       var messageBackupColsEnsured = false;
       Future<void> ensureMessageBackupCols() async {
@@ -757,11 +1011,28 @@ class ChatSessionService extends ChangeNotifier {
       }
     }
 
-    final candidateTombstones = await db.query(
-      'chat_tombstones',
-      columns: const <String>['entity_type', 'entity_id', 'deleted_at'],
-      where: _nonCanonicalTimeClause('deleted_at'),
-    );
+    final tombstoneTimeFilter = _nonCanonicalTimeClause('deleted_at');
+    final candidateTombstones =
+        (minTombstoneRowidExclusive != null && minTombstoneRowidExclusive >= 0)
+            ? await db.query(
+                'chat_tombstones',
+                columns: const <String>[
+                  'entity_type',
+                  'entity_id',
+                  'deleted_at',
+                ],
+                where: 'rowid > ? AND ($tombstoneTimeFilter)',
+                whereArgs: <Object?>[minTombstoneRowidExclusive],
+              )
+            : await db.query(
+                'chat_tombstones',
+                columns: const <String>[
+                  'entity_type',
+                  'entity_id',
+                  'deleted_at',
+                ],
+                where: tombstoneTimeFilter,
+              );
     if (candidateTombstones.isNotEmpty) {
       var tombstoneBackupColEnsured = false;
       Future<void> ensureTombstoneBackupCol() async {
@@ -1026,7 +1297,25 @@ class ChatSessionService extends ChangeNotifier {
     }
   }
 
-  Future<List<ChatSession>> getAgentSessions() async {
+  /// 按需截断读取最近的 agent 会话（支持 SQL LIMIT，同时兼容测试子类重写）。
+  static Future<List<ChatSession>> getRecentAgentSessions(
+    ChatSessionService service, {
+    required int limit,
+  }) async {
+    if (limit <= 0) return const [];
+    if (service.runtimeType != ChatSessionService) {
+      final all = await service.getAgentSessions();
+      return all.length <= limit ? all : all.sublist(0, limit);
+    }
+    return service._getAgentSessionsInternal(limit: limit);
+  }
+
+  Future<List<ChatSession>> getAgentSessions() {
+    return _getAgentSessionsInternal();
+  }
+
+  Future<List<ChatSession>> _getAgentSessionsInternal({int? limit}) async {
+    if (limit != null && limit <= 0) return const [];
     final db = await _getDatabaseForRead();
     if (db == null) return [];
     try {
@@ -1036,10 +1325,14 @@ class ChatSessionService extends ChangeNotifier {
         where: 'session_type = ?',
         whereArgs: ['agent'],
         orderBy: 'last_active_at DESC',
+        limit: (!_hasOffsetlessTimestamps && limit != null) ? limit : null,
       );
       final sessions = _parseSessionsFromRows(rows);
       if (_hasOffsetlessTimestamps) {
         _sortSessionsByActivityDesc(sessions, includePinOrder: false);
+        if (limit != null && sessions.length > limit) {
+          return sessions.sublist(0, limit);
+        }
       }
       return sessions;
     } catch (e) {

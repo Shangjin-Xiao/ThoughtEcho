@@ -2,9 +2,14 @@ part of '../database_schema_manager.dart';
 
 /// The authoritative SQL definitions for the current main notes schema.
 class DatabaseSchemaDefinitions {
-  static const int schemaVersion = 21;
+  static const int schemaVersion = 22;
 
   static const String poiNameColumn = 'poi_name';
+
+  static const Set<String> retiredIndexNames = <String>{
+    'idx_quotes_is_deleted',
+    'idx_quotes_deleted_at',
+  };
 
   static const Set<String> requiredTables = <String>{
     'quotes',
@@ -58,8 +63,8 @@ class DatabaseSchemaDefinitions {
     'CREATE INDEX IF NOT EXISTS idx_quotes_day_period ON quotes(day_period)',
     'CREATE INDEX IF NOT EXISTS idx_quotes_last_modified ON quotes(last_modified)',
     'CREATE INDEX IF NOT EXISTS idx_quotes_favorite_count ON quotes(favorite_count)',
-    'CREATE INDEX IF NOT EXISTS idx_quotes_is_deleted ON quotes(is_deleted)',
-    'CREATE INDEX IF NOT EXISTS idx_quotes_deleted_at ON quotes(deleted_at)',
+    'CREATE INDEX IF NOT EXISTS idx_quotes_trash_deleted_at ON quotes(deleted_at DESC) WHERE is_deleted = 1',
+    "CREATE INDEX IF NOT EXISTS idx_quotes_sentiment_nonempty ON quotes(sentiment) WHERE sentiment IS NOT NULL AND sentiment != ''",
     'CREATE INDEX IF NOT EXISTS idx_quotes_poi_name ON quotes(poi_name)',
     'CREATE INDEX IF NOT EXISTS idx_quotes_coordinates ON quotes(latitude, longitude)',
   ];
@@ -74,8 +79,8 @@ class DatabaseSchemaDefinitions {
     'idx_quotes_day_period',
     'idx_quotes_last_modified',
     'idx_quotes_favorite_count',
-    'idx_quotes_is_deleted',
-    'idx_quotes_deleted_at',
+    'idx_quotes_trash_deleted_at',
+    'idx_quotes_sentiment_nonempty',
     'idx_quotes_poi_name',
     'idx_quotes_coordinates',
     'idx_categories_last_modified',
@@ -157,7 +162,14 @@ class DatabaseSchemaDefinitions {
     await ensureCategoryIndexes(executor);
   }
 
+  Future<void> dropRetiredIndexes(DatabaseExecutor executor) async {
+    for (final indexName in retiredIndexNames) {
+      await executor.execute('DROP INDEX IF EXISTS $indexName');
+    }
+  }
+
   Future<void> ensureQuoteIndexes(DatabaseExecutor executor) async {
+    await dropRetiredIndexes(executor);
     await _executeAll(executor, quoteIndexStatements);
   }
 

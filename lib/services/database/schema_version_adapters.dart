@@ -195,6 +195,11 @@ class SchemaVersionAdapters {
       description: 'add quotes.poi_name',
       apply: _upgradeToV21,
     ),
+    SchemaVersionAdapter(
+      version: 22,
+      description: 'replace low-cardinality trash indexes with partial indexes',
+      apply: _upgradeToV22,
+    ),
   ];
 
   Future<void> _upgradeToV2(Transaction transaction) => transaction.execute(
@@ -432,6 +437,48 @@ class SchemaVersionAdapters {
     );
     await transaction.execute(
       'CREATE INDEX IF NOT EXISTS idx_quotes_coordinates ON quotes(latitude, longitude)',
+    );
+  }
+
+  Future<void> _upgradeToV22(Transaction transaction) async {
+    final quoteColumns = await _definitions.columnNames(transaction, 'quotes');
+    if (!quoteColumns.contains('is_deleted')) {
+      await transaction.execute(
+        'ALTER TABLE quotes ADD COLUMN is_deleted INTEGER DEFAULT 0',
+      );
+    }
+    if (!quoteColumns.contains('deleted_at')) {
+      await transaction.execute(
+        'ALTER TABLE quotes ADD COLUMN deleted_at TEXT',
+      );
+    }
+    if (!quoteColumns.contains('sentiment')) {
+      await transaction.execute(
+        'ALTER TABLE quotes ADD COLUMN sentiment TEXT',
+      );
+    }
+
+    final hasLastModified = quoteColumns.contains('last_modified');
+    final hasDate = quoteColumns.contains('date');
+    final fallbackExpr = hasLastModified && hasDate
+        ? 'COALESCE(last_modified, date)'
+        : (hasLastModified
+            ? 'last_modified'
+            : (hasDate ? 'date' : "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"));
+    await transaction.rawUpdate('''
+      UPDATE quotes
+      SET deleted_at = $fallbackExpr
+      WHERE is_deleted = 1 AND deleted_at IS NULL
+    ''');
+
+    await _definitions.dropRetiredIndexes(transaction);
+    await transaction.execute(
+      'CREATE INDEX IF NOT EXISTS idx_quotes_trash_deleted_at '
+      'ON quotes(deleted_at DESC) WHERE is_deleted = 1',
+    );
+    await transaction.execute(
+      'CREATE INDEX IF NOT EXISTS idx_quotes_sentiment_nonempty '
+      "ON quotes(sentiment) WHERE sentiment IS NOT NULL AND sentiment != ''",
     );
   }
 

@@ -13,6 +13,19 @@ String _quoteIdentifier(String identifier) {
   return '"$identifier"';
 }
 
+class _VerifiedSchemaCatalogState {
+  const _VerifiedSchemaCatalogState({
+    required this.validated,
+    required this.hasLegacyTagIdsColumn,
+  });
+
+  final bool validated;
+  final bool hasLegacyTagIdsColumn;
+}
+
+final Expando<_VerifiedSchemaCatalogState> _verifiedSchemaCatalogExpando =
+    Expando<_VerifiedSchemaCatalogState>('verifiedSchemaCatalog');
+
 /// Validates the full current schema after creation, upgrade and repair.
 class SchemaValidationAdapter {
   SchemaValidationAdapter(this._definitions);
@@ -50,6 +63,12 @@ class SchemaValidationAdapter {
       throw StateError('数据库结构不完整，缺少索引: $missingIndexes');
     }
 
+    final lingeringRetiredIndexes =
+        DatabaseSchemaDefinitions.retiredIndexNames.intersection(indexNames);
+    if (lingeringRetiredIndexes.isNotEmpty) {
+      throw StateError('数据库仍包含已退役低基数索引: $lingeringRetiredIndexes');
+    }
+
     logDebug('数据库schema验证通过');
   }
 }
@@ -63,11 +82,24 @@ class SchemaRepairAdapter {
 
   Future<void> repair(Database database) async {
     try {
+      final cleanState = await _inspectCleanCatalogFastPath(database);
+      if (cleanState != null) {
+        _verifiedSchemaCatalogExpando[database] = cleanState;
+        logDebug('数据库schema只读快速校验通过');
+        return;
+      }
+
+      var hasLegacyTagIds = false;
       await database.transaction((transaction) async {
-        await ensureCurrentStructure(transaction);
+        hasLegacyTagIds = await _ensureCurrentStructureInternal(transaction);
         await _validation.validateTransaction(transaction);
       });
+      _verifiedSchemaCatalogExpando[database] = _VerifiedSchemaCatalogState(
+        validated: true,
+        hasLegacyTagIdsColumn: hasLegacyTagIds,
+      );
     } catch (error, stackTrace) {
+      _verifiedSchemaCatalogExpando[database] = null;
       logError(
         '检查或修复数据库结构失败: $error',
         error: error,
@@ -76,6 +108,70 @@ class SchemaRepairAdapter {
       );
       rethrow;
     }
+  }
+
+  Future<_VerifiedSchemaCatalogState?> _inspectCleanCatalogFastPath(
+    Database database,
+  ) async {
+    final masterRows = await database.rawQuery(
+      "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index')",
+    );
+    final tables = <String>{};
+    final indexes = <String>{};
+    for (final row in masterRows) {
+      final type = row['type'] as String?;
+      final name = row['name'] as String?;
+      if (name == null) continue;
+      if (type == 'table') {
+        tables.add(name);
+      } else if (type == 'index') {
+        indexes.add(name);
+      }
+    }
+
+    if (!DatabaseSchemaDefinitions.requiredTables.every(tables.contains)) {
+      return null;
+    }
+    if (!DatabaseSchemaDefinitions.requiredIndexNames.every(indexes.contains)) {
+      return null;
+    }
+    if (DatabaseSchemaDefinitions.retiredIndexNames
+        .intersection(indexes)
+        .isNotEmpty) {
+      return null;
+    }
+
+    final columnRows = await database.rawQuery('''
+      SELECT m.name AS table_name, p.name AS column_name
+      FROM sqlite_master m, pragma_table_info(m.name) p
+      WHERE m.type = 'table' AND m.name IN ('quotes', 'categories')
+    ''');
+    final quoteColumns = <String>{};
+    final categoryColumns = <String>{};
+    for (final row in columnRows) {
+      final tableName = row['table_name'] as String?;
+      final columnName = row['column_name'] as String?;
+      if (columnName == null) continue;
+      if (tableName == 'quotes') {
+        quoteColumns.add(columnName);
+      } else if (tableName == 'categories') {
+        categoryColumns.add(columnName);
+      }
+    }
+
+    if (!DatabaseSchemaDefinitions.requiredQuoteColumns
+        .every(quoteColumns.contains)) {
+      return null;
+    }
+    if (!categoryColumns.contains('icon_name') ||
+        !categoryColumns.contains('last_modified')) {
+      return null;
+    }
+
+    return _VerifiedSchemaCatalogState(
+      validated: true,
+      hasLegacyTagIdsColumn: quoteColumns.contains('tag_ids'),
+    );
   }
 
   /// Brings any database that already holds the base tables up to the full
@@ -88,6 +184,12 @@ class SchemaRepairAdapter {
   /// newer than its actual structure (an interrupted upgrade, a database
   /// created by an older build, a restored backup) is only healed here.
   Future<void> ensureCurrentStructure(DatabaseExecutor executor) async {
+    await _ensureCurrentStructureInternal(executor);
+  }
+
+  Future<bool> _ensureCurrentStructureInternal(
+    DatabaseExecutor executor,
+  ) async {
     final tables = await _definitions.tableNames(executor);
     final missingBaseTables =
         <String>{'quotes', 'categories'}.difference(tables);
@@ -125,10 +227,23 @@ class SchemaRepairAdapter {
       );
     }
 
+    final existingTrashIndex = await executor.rawQuery(
+      "SELECT 1 FROM sqlite_master WHERE type = 'index' "
+      "AND name = 'idx_quotes_trash_deleted_at' LIMIT 1",
+    );
+    if (existingTrashIndex.isEmpty) {
+      await executor.rawUpdate('''
+        UPDATE quotes
+        SET deleted_at = COALESCE(last_modified, date)
+        WHERE is_deleted = 1 AND deleted_at IS NULL
+      ''');
+    }
+
     await _definitions.ensureCurrentIndexes(executor);
     await _definitions.ensureQuoteTagsTable(executor);
     await _definitions.ensureQuoteTombstonesTable(executor);
     await _definitions.ensureMediaReferencesTable(executor);
+    return quoteColumns.contains('tag_ids');
   }
 }
 
@@ -154,12 +269,18 @@ class SchemaDataBackfillAdapter {
     }
 
     try {
-      await _validation.validate(database);
+      final cachedCatalog = _verifiedSchemaCatalogExpando[database];
+      if (cachedCatalog == null || !cachedCatalog.validated) {
+        await _validation.validate(database);
+      }
       // 遗留列清理必须排在所有会建快照列的迁移**之前**：它靠重建 quotes 表来去掉
       // tag_ids，而重建用的是写死的列清单（见 _removeTagIdsColumn），里面没有任何
       // *_backup 列。排在后面的话，前脚存下的原值后脚就被整张表抹掉——三个
       // migrate/repair 的后悔药会同时失效。
-      await cleanupLegacyTagIdsColumn(database);
+      if (cachedCatalog == null || cachedCatalog.hasLegacyTagIdsColumn) {
+        await cleanupLegacyTagIdsColumn(database);
+        _verifiedSchemaCatalogExpando[database] = null;
+      }
       await _checkAndMigrateWeatherData(database);
       await _checkAndMigrateDayPeriodData(database);
       await patchQuotesDayPeriod(database);
@@ -177,41 +298,47 @@ class SchemaDataBackfillAdapter {
   }
 
   Future<void> _checkAndMigrateWeatherData(Database database) async {
+    final legacyLabels =
+        WeatherService.legacyWeatherKeyToLabel.values.toList(growable: false);
+    if (legacyLabels.isEmpty) {
+      return;
+    }
+    final placeholders = List.filled(legacyLabels.length, '?').join(', ');
     final weatherCheck = await database.query(
       'quotes',
-      where: "weather IS NOT NULL AND weather != ''",
+      columns: const <String>['weather'],
+      where: 'weather IN ($placeholders)',
+      whereArgs: legacyLabels,
       limit: 1,
     );
     if (weatherCheck.isEmpty) {
       return;
     }
 
-    final weather = weatherCheck.first['weather'] as String?;
-    if (weather != null &&
-        WeatherService.legacyWeatherKeyToLabel.values.contains(weather)) {
-      logDebug('检测到未迁移的weather数据，开始迁移...');
-      await migrateWeatherToKey(database);
-    }
+    logDebug('检测到未迁移的weather数据，开始迁移...');
+    await migrateWeatherToKey(database);
   }
 
   Future<void> _checkAndMigrateDayPeriodData(Database database) async {
+    final legacyLabels =
+        TimeUtils.dayPeriodKeyToLabel.values.toList(growable: false);
+    if (legacyLabels.isEmpty) {
+      return;
+    }
+    final placeholders = List.filled(legacyLabels.length, '?').join(', ');
     final dayPeriodCheck = await database.query(
       'quotes',
-      where: "day_period IS NOT NULL AND day_period != ''",
+      columns: const <String>['day_period'],
+      where: 'day_period IN ($placeholders)',
+      whereArgs: legacyLabels,
       limit: 1,
     );
     if (dayPeriodCheck.isEmpty) {
       return;
     }
 
-    final dayPeriod = dayPeriodCheck.first['day_period'] as String?;
-    final labelToKey = TimeUtils.dayPeriodKeyToLabel.map(
-      (key, label) => MapEntry(label, key),
-    );
-    if (dayPeriod != null && labelToKey.containsKey(dayPeriod)) {
-      logDebug('检测到未迁移的day_period数据，开始迁移...');
-      await migrateDayPeriodToKey(database);
-    }
+    logDebug('检测到未迁移的day_period数据，开始迁移...');
+    await migrateDayPeriodToKey(database);
   }
 
   Future<void> patchQuotesDayPeriod(Database? database) async {
@@ -220,6 +347,18 @@ class SchemaDataBackfillAdapter {
     }
 
     try {
+      final needsPatch = await database.rawQuery('''
+        SELECT 1 FROM quotes
+        WHERE (day_period IS NULL OR day_period = '')
+          AND date IS NOT NULL
+          AND date != ''
+        LIMIT 1
+      ''');
+      if (needsPatch.isEmpty) {
+        logDebug('没有需要补全 day_period 字段的记录');
+        return;
+      }
+
       final count = await database.rawUpdate('''
         UPDATE quotes
         SET day_period = CASE

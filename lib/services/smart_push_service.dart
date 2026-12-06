@@ -192,6 +192,7 @@ class SmartPushService extends ChangeNotifier {
   bool _isRefreshingOnResume = false;
   bool _isDisposed = false;
   bool _databaseListenerAttached = false;
+  int? _lastObservedDbMutationEpoch;
   bool _legacyAndroidTasksCleared = false;
   int _scheduleGeneration = 0;
   int _settingsMutationGeneration = 0;
@@ -428,6 +429,8 @@ class SmartPushService extends ChangeNotifier {
 
   void _attachDatabaseListener() {
     try {
+      _lastObservedDbMutationEpoch =
+          DatabaseService.tryGetDataMutationEpoch(_databaseService);
       _databaseService.addListener(_handleDatabaseChanged);
       _databaseListenerAttached = true;
     } catch (_) {
@@ -445,6 +448,14 @@ class SmartPushService extends ChangeNotifier {
 
   void _handleDatabaseChanged() {
     if (_isDisposed) return;
+    final currentDbMutationEpoch =
+        DatabaseService.tryGetDataMutationEpoch(_databaseService);
+    if (currentDbMutationEpoch != null) {
+      if (_lastObservedDbMutationEpoch == currentDbMutationEpoch) {
+        return;
+      }
+      _lastObservedDbMutationEpoch = currentDbMutationEpoch;
+    }
     if (!_settings.enabled && !_settings.dailyQuotePushEnabled) return;
     if (!_isAndroid && !_isIOS) return;
 

@@ -377,9 +377,35 @@ class DatabaseHealthService {
       if (!foreignKeysEnabled) {
         logError('⚠️ 警告：外键约束未启用，可能影响数据完整性', source: 'DatabaseHealthCheck');
       }
+
+      // 6. 仅在可写连接上执行有界统计优化（不阻塞冷启动首屏）
+      await runBoundedQueryPlannerOptimize(db);
     } catch (e) {
       logError('数据库健康检查失败: $e', error: e, source: 'DatabaseHealthCheck');
       // 健康检查失败不应阻止应用启动
+    }
+  }
+
+  /// 在可写连接上执行有界 `PRAGMA analysis_limit = 400; PRAGMA optimize;`，
+  /// 严禁在只读后台连接（`isReadOnlyConnection` 或 `PRAGMA query_only == 1`）上执行。
+  Future<void> runBoundedQueryPlannerOptimize(
+    Database db, {
+    bool isReadOnlyConnection = false,
+  }) async {
+    if (isReadOnlyConnection) {
+      return;
+    }
+    try {
+      final queryOnlyRows = await db.rawQuery('PRAGMA query_only');
+      final queryOnlyValue = queryOnlyRows.firstOrNull?.values.firstOrNull;
+      if (queryOnlyValue == 1 || queryOnlyValue == true) {
+        return;
+      }
+      await db.execute('PRAGMA analysis_limit = 400');
+      await db.execute('PRAGMA optimize');
+      logDebug('已完成有界 SQLite 查询规划器统计优化 (analysis_limit=400)');
+    } catch (e) {
+      logDebug('跳过有界查询规划器优化: $e');
     }
   }
 

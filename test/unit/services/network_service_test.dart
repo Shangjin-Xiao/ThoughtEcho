@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -748,6 +749,112 @@ void main() {
         capturedError.toString(),
         contains('非安全URL'),
       );
+    });
+  });
+
+  group('NetworkService Per-Request Timeout, CancelToken, and Retry Bounds',
+      () {
+    late NetworkService networkService;
+
+    setUp(() async {
+      NetworkService.instanceForTesting = null;
+      networkService = NetworkService.instance;
+      await networkService.init();
+    });
+
+    test(
+        'get and getCancelable propagate timeoutSeconds to connectTimeout, sendTimeout, and receiveTimeout and do not retry connectionTimeout',
+        () async {
+      var attempts = 0;
+      Duration? observedConnectTimeout;
+      Duration? observedSendTimeout;
+      Duration? observedReceiveTimeout;
+
+      networkService.generalDioForTesting.httpClientAdapter =
+          TestHttpClientAdapter((options) async {
+        attempts++;
+        observedConnectTimeout = options.connectTimeout;
+        observedSendTimeout = options.sendTimeout;
+        observedReceiveTimeout = options.receiveTimeout;
+        throw DioException.connectionTimeout(
+          timeout: options.connectTimeout ?? const Duration(seconds: 4),
+          requestOptions: options,
+        );
+      });
+
+      await expectLater(
+        () => networkService.get('https://example.com/weather',
+            timeoutSeconds: 4),
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.type,
+            'type',
+            DioExceptionType.connectionTimeout,
+          ),
+        ),
+      );
+
+      expect(attempts, equals(1));
+      expect(observedConnectTimeout, equals(const Duration(seconds: 4)));
+      expect(observedSendTimeout, equals(const Duration(seconds: 4)));
+      expect(observedReceiveTimeout, equals(const Duration(seconds: 4)));
+    });
+
+    test('getCancelable forwards CancelToken and aborts without retry',
+        () async {
+      var attempts = 0;
+      final cancelToken = CancelToken();
+
+      networkService.generalDioForTesting.httpClientAdapter =
+          TestHttpClientAdapter((options) async {
+        attempts++;
+        final completer = Completer<ResponseBody>();
+        options.cancelToken?.whenCancel.then((err) {
+          if (!completer.isCompleted) {
+            completer.completeError(err);
+          }
+        });
+        return completer.future;
+      });
+
+      final future = networkService.getCancelable(
+        'https://example.com/slow',
+        timeoutSeconds: 5,
+        cancelToken: cancelToken,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      cancelToken.cancel('user-cancelled');
+
+      await expectLater(
+        future,
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.type,
+            'type',
+            DioExceptionType.cancel,
+          ),
+        ),
+      );
+      expect(attempts, equals(1));
+    });
+
+    test('general get still retries transient 503 response once', () async {
+      var attempts = 0;
+      networkService.generalDioForTesting.httpClientAdapter =
+          TestHttpClientAdapter((options) async {
+        attempts++;
+        if (attempts == 1) {
+          return ResponseBody.fromString('Service Unavailable', 503);
+        }
+        return ResponseBody.fromString('{"ok":true}', 200);
+      });
+
+      final response = await networkService.get(
+        'https://example.com/transient',
+        timeoutSeconds: 4,
+      );
+      expect(response.statusCode, equals(200));
+      expect(attempts, equals(2));
     });
   });
 }

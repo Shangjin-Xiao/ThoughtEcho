@@ -248,5 +248,132 @@ void main() {
 
       expect(favoredScore, greaterThan(plainScore));
     });
+
+    test(
+        'SmartPushCandidateIndex matches legacy buildTypedCandidates, filterRandomMemory, and filterSameTimeOfDay with identical RNG consumption across multi-day slots',
+        () {
+      final notes = <Quote>[
+        for (var i = 0; i < 180; i++)
+          Quote(
+            id: 'note-$i',
+            content: '测试笔记内容 $i ${i % 5 == 0 ? "长文本段落" * 8 : ""}',
+            date: DateTime(
+              2024 + (i % 3),
+              (i % 12) + 1,
+              (i % 28) + 1,
+              (i * 3) % 24,
+              (i * 11) % 60,
+            ).toIso8601String(),
+            location: i % 3 == 0
+                ? '中国,示例省,示例市,示例区'
+                : (i % 3 == 1 ? '中国,示例省,示例市,对照区' : null),
+            weather: switch (i % 4) {
+              0 => '小雨',
+              1 => '晴',
+              2 => '多云',
+              _ => null,
+            },
+            tagIds: i.isEven ? const ['tag-a'] : const ['tag-b'],
+            favoriteCount: i % 7,
+          ),
+      ];
+
+      const weatherFilters = <WeatherFilterType>{WeatherFilterType.rain};
+      const currentLocation = '中国,示例省,示例市,示例区';
+      const currentWeather = '小雨';
+      const enabledTypes = <PastNoteType>{
+        PastNoteType.yearAgoToday,
+        PastNoteType.monthAgoToday,
+        PastNoteType.weekAgoToday,
+        PastNoteType.sameLocation,
+        PastNoteType.sameWeather,
+      };
+      const scores = <String, double>{
+        'yearAgoToday': 0.9,
+        'monthAgoToday': 0.7,
+        'weekAgoToday': 0.6,
+        'sameLocation': 0.8,
+        'sameWeather': 0.75,
+      };
+
+      final index = SmartPushCandidateIndex(
+        notes: notes,
+        currentLocation: currentLocation,
+        currentWeather: currentWeather,
+        weatherFilters: weatherFilters,
+      );
+
+      for (var slotOffset = 0; slotOffset < 9; slotOffset++) {
+        final slotTime = DateTime(
+          2026,
+          3,
+          13 + (slotOffset ~/ 3),
+          8 + (slotOffset % 3) * 6,
+          15,
+        );
+        final recent = <String>{'note-${slotOffset * 2}'};
+        final strictExcluded = <String>{'note-${slotOffset * 2 + 1}'};
+
+        final rngLegacy = Random(1000 + slotOffset);
+        final rngIndexed = Random(1000 + slotOffset);
+
+        final legacyCandidates = buildTypedCandidates(
+          notes: notes,
+          now: slotTime,
+          enabledPastNoteTypes: enabledTypes,
+          recentPushedIds: recent,
+          random: rngLegacy,
+          strictExcludedIds: strictExcluded,
+          requiredTagIds: const ['tag-a'],
+          currentLocation: currentLocation,
+          currentWeather: currentWeather,
+          weatherFilters: weatherFilters,
+          smartContentTypeScores: scores,
+        );
+        final indexedCandidates = index.buildTypedCandidates(
+          now: slotTime,
+          enabledPastNoteTypes: enabledTypes,
+          recentPushedIds: recent,
+          random: rngIndexed,
+          strictExcludedIds: strictExcluded,
+          requiredTagIds: const ['tag-a'],
+          smartContentTypeScores: scores,
+        );
+
+        expect(
+          indexedCandidates
+              .map((c) =>
+                  '${c.note.id}:${c.contentType}:${c.title}:${c.priority}')
+              .toList(),
+          equals(
+            legacyCandidates
+                .map(
+                  (c) =>
+                      '${c.note.id}:${c.contentType}:${c.title}:${c.priority}',
+                )
+                .toList(),
+          ),
+        );
+        // RNG stream position must also remain identical after selection
+        expect(rngIndexed.nextInt(1 << 30), equals(rngLegacy.nextInt(1 << 30)));
+
+        expect(
+          index
+              .randomMemory(slotTime, Random(5000 + slotOffset))
+              .map((n) => n.id)
+              .toList(),
+          equals(
+            filterRandomMemory(notes, slotTime, Random(5000 + slotOffset))
+                .map((n) => n.id)
+                .toList(),
+          ),
+        );
+        expect(
+          index.sameTimeOfDay(slotTime).map((n) => n.id).toList(),
+          equals(
+              filterSameTimeOfDay(notes, slotTime).map((n) => n.id).toList()),
+        );
+      }
+    });
   });
 }

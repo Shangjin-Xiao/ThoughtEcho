@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:thoughtecho/services/database_health_service.dart';
 import 'package:thoughtecho/services/database_schema_manager.dart';
 
 void main() {
@@ -645,6 +646,151 @@ void main() {
         await adapterV21.apply(txn);
       });
       await assertV21Applied();
+    });
+
+    test(
+        'v22 retires idx_quotes_is_deleted, backfills trash deleted_at, and eliminates MULTI-INDEX OR + TEMP B-TREE on active pagination query',
+        () async {
+      await database.execute('''
+        CREATE TABLE quotes (
+          id TEXT PRIMARY KEY,
+          content TEXT NOT NULL,
+          date TEXT NOT NULL,
+          last_modified TEXT,
+          sentiment TEXT,
+          is_deleted INTEGER DEFAULT 0,
+          deleted_at TEXT
+        )
+      ''');
+      await database.execute('CREATE INDEX idx_quotes_date ON quotes(date)');
+      await database.execute(
+        'CREATE INDEX idx_quotes_is_deleted ON quotes(is_deleted)',
+      );
+      await database.execute(
+        'CREATE INDEX idx_quotes_deleted_at ON quotes(deleted_at)',
+      );
+
+      for (var i = 0; i < 60; i++) {
+        await database.insert('quotes', {
+          'id': 'active-$i',
+          'content': '笔记内容 $i',
+          'date':
+              '2026-03-${(i % 28 + 1).toString().padLeft(2, '0')}T09:00:00Z',
+          'last_modified': '2026-03-29T09:00:00Z',
+          'is_deleted': i.isEven ? 0 : null,
+        });
+      }
+      await database.insert('quotes', {
+        'id': 'trashed-missing-ts',
+        'content': '回收站笔记',
+        'date': '2026-02-01T08:00:00Z',
+        'last_modified': '2026-02-05T10:00:00Z',
+        'is_deleted': 1,
+        'deleted_at': null,
+      });
+
+      final planBeforeRows = await database.rawQuery('''
+        EXPLAIN QUERY PLAN
+        SELECT * FROM quotes
+        WHERE (is_deleted = 0 OR is_deleted IS NULL)
+        ORDER BY date DESC
+        LIMIT 20
+      ''');
+      final planBefore =
+          planBeforeRows.map((r) => r.values.join(' ')).join(' | ');
+      expect(planBefore, contains('MULTI-INDEX OR'));
+
+      final adapterV22 =
+          schemaAdapters.adapters.firstWhere((a) => a.version == 22);
+      await database.transaction((txn) async {
+        await adapterV22.apply(txn);
+      });
+
+      final indexRows = await database.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'quotes'",
+      );
+      final indexNames = indexRows.map((r) => r['name'] as String).toSet();
+      expect(indexNames, isNot(contains('idx_quotes_is_deleted')));
+      expect(indexNames, isNot(contains('idx_quotes_deleted_at')));
+      expect(
+        indexNames,
+        containsAll(<String>[
+          'idx_quotes_trash_deleted_at',
+          'idx_quotes_sentiment_nonempty',
+        ]),
+      );
+
+      final trashed = await database.query(
+        'quotes',
+        columns: const ['deleted_at'],
+        where: 'id = ?',
+        whereArgs: const ['trashed-missing-ts'],
+      );
+      expect(trashed.single['deleted_at'], equals('2026-02-05T10:00:00Z'));
+
+      final planAfterRows = await database.rawQuery('''
+        EXPLAIN QUERY PLAN
+        SELECT * FROM quotes
+        WHERE (is_deleted = 0 OR is_deleted IS NULL)
+        ORDER BY date DESC
+        LIMIT 20
+      ''');
+      final planAfter =
+          planAfterRows.map((r) => r.values.join(' ')).join(' | ');
+      expect(planAfter, isNot(contains('MULTI-INDEX OR')));
+      expect(planAfter, isNot(contains('USE TEMP B-TREE')));
+      expect(planAfter, contains('USING INDEX idx_quotes_date'));
+
+      // Verify PR #952 batch operations use primary key lookup instead of idx_quotes_is_deleted or full scan
+      final batchQueries = <String>[
+        // batchSoftDeleteQuotes / batchUpdateQuoteTags pre-check
+        "SELECT id FROM quotes WHERE (is_deleted = 0 OR is_deleted IS NULL) AND id IN ('active-0', 'active-1', 'active-2')",
+        // batchSoftDeleteQuotes update
+        "UPDATE quotes SET is_deleted = 1, deleted_at = '2026-03-30T00:00:00Z', last_modified = '2026-03-30T00:00:00Z' WHERE id IN ('active-0', 'active-1') AND (is_deleted = 0 OR is_deleted IS NULL)",
+        // batchRestoreQuotes update
+        "UPDATE quotes SET is_deleted = 0, deleted_at = NULL, last_modified = '2026-03-30T00:00:00Z' WHERE is_deleted = 1 AND id IN ('trashed-missing-ts')",
+        // batchPermanentlyDeleteQuotes hard delete
+        "DELETE FROM quotes WHERE id IN ('trashed-missing-ts')",
+      ];
+      for (final sql in batchQueries) {
+        final rows = await database.rawQuery('EXPLAIN QUERY PLAN $sql');
+        final plan = rows.map((r) => r.values.join(' ')).join(' | ');
+        expect(plan, isNot(contains('idx_quotes_is_deleted')), reason: sql);
+        expect(plan, isNot(contains('MULTI-INDEX OR')), reason: sql);
+        expect(plan, isNot(contains('SCAN quotes')), reason: sql);
+        expect(plan, contains('sqlite_autoindex_quotes_1'), reason: sql);
+      }
+    });
+
+    test(
+        'SchemaRepairAdapter drops re-introduced retired indexes and respects PRAGMA query_only = ON on steady-state databases',
+        () async {
+      final lifecycle = DatabaseSchemaLifecycle.standard();
+      await lifecycle.createCurrentSchema(database);
+
+      // Simulate a legacy/restored database re-introducing retired low-selectivity index
+      await database.execute(
+        'CREATE INDEX idx_quotes_is_deleted ON quotes(is_deleted)',
+      );
+      await lifecycle.repair(database);
+
+      final indexRows = await database.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'quotes'",
+      );
+      final indexNames = indexRows.map((r) => r['name'] as String).toSet();
+      expect(indexNames, isNot(contains('idx_quotes_is_deleted')));
+      expect(indexNames, contains('idx_quotes_trash_deleted_at'));
+
+      // Steady-state repair, backfill, and bounded planner optimize must not write when query_only = ON
+      await database.execute('PRAGMA query_only = ON');
+      try {
+        await lifecycle.repair(database);
+        await lifecycle.backfill(database);
+        final healthService = DatabaseHealthService();
+        await healthService.runBoundedQueryPlannerOptimize(database);
+      } finally {
+        await database.execute('PRAGMA query_only = OFF');
+      }
     });
   });
 }

@@ -821,11 +821,20 @@ extension _NoteListScrollExtension on NoteListViewState {
     Duration delay = const Duration(milliseconds: 600),
   }) {
     _idlePrefetchTimer?.cancel();
+    if (!widget.isActive) {
+      _pendingIdlePrefetchOnActive = true;
+      return;
+    }
+    _pendingIdlePrefetchOnActive = false;
     _idlePrefetchTimer = Timer(delay, _runIdlePrefetchTick);
   }
 
   void _runIdlePrefetchTick() {
     if (!mounted || !_hasMore) return;
+    if (!widget.isActive) {
+      _pendingIdlePrefetchOnActive = true;
+      return;
+    }
     if (_quotes.length >= NoteListViewState._idlePrefetchTargetItems) return;
     // 搜索结果集通常短暂且随输入频繁重建，不值得后台预取。
     if (_effectiveSearchQuery.isNotEmpty) return;
