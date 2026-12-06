@@ -5128,5 +5128,34 @@
         "type": "String"
       }
     }
-  }
+  },
+  "multiSelectMenu": "多選",
+  "selectionModeCount": "已選 {count} 項",
+  "selectAllLoaded": "全選目前",
+  "deselectAllLoaded": "取消全選",
+  "batchActionTags": "改標籤",
+  "batchActionCopy": "複製",
+  "batchActionDelete": "刪除",
+  "batchActionExportPdf": "匯出 PDF",
+  "batchActionRestore": "還原",
+  "batchActionPermanentlyDelete": "永久刪除",
+  "batchMovedToTrash": "已將 {count} 則筆記移至回收站",
+  "batchRestoredCount": "已還原 {count} 則筆記",
+  "batchPermanentlyDeletedCount": "已永久刪除 {count} 則筆記",
+  "batchPermanentlyDeleteTitle": "永久刪除 {count} 則筆記",
+  "batchPermanentlyDeleteConfirmation": "確定要永久刪除選中的 {count} 則筆記嗎？此操作無法復原，關聯附件也會一併清理。",
+  "batchCopiedCount": "已複製 {count} 則筆記文字",
+  "batchCopyNoText": "所選筆記中沒有可複製的文字內容",
+  "batchEditTagsTitle": "批次修改標籤（{count} 則筆記）",
+  "batchTagModeAdd": "新增標籤",
+  "batchTagModeRemove": "移除標籤",
+  "batchTagAddHint": "所選標籤將附加到已選筆記中，不會覆寫原有其他標籤。",
+  "batchTagRemoveHint": "所選標籤將從已選筆記中移除，不影響其他標籤。",
+  "batchTagEmptyHint": "尚無可用標籤",
+  "batchTagApplyButton": "套用變更",
+  "batchTagsUpdated": "已更新 {count} 則筆記的標籤",
+  "batchTagSelectAtLeastOne": "請至少選擇一個標籤",
+  "batchOperationFailed": "批次操作失敗：{error}",
+  "selectionCardSelectedSemantic": "已選取",
+  "selectionCardUnselectedSemantic": "未選取"
 }

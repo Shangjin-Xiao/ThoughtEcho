@@ -4974,5 +4974,34 @@
         "type": "String"
       }
     }
-  }
+  },
+  "multiSelectMenu": "複数選択",
+  "selectionModeCount": "{count}件選択中",
+  "selectAllLoaded": "読込済みを全選択",
+  "deselectAllLoaded": "選択解除",
+  "batchActionTags": "タグ",
+  "batchActionCopy": "コピー",
+  "batchActionDelete": "削除",
+  "batchActionExportPdf": "PDF出力",
+  "batchActionRestore": "復元",
+  "batchActionPermanentlyDelete": "完全に削除",
+  "batchMovedToTrash": "{count}件のノートをゴミ箱に移動しました",
+  "batchRestoredCount": "{count}件のノートを復元しました",
+  "batchPermanentlyDeletedCount": "{count}件のノートを完全に削除しました",
+  "batchPermanentlyDeleteTitle": "{count}件のノートを完全に削除",
+  "batchPermanentlyDeleteConfirmation": "選択した{count}件のノートを完全に削除しますか？この操作は取り消せず、関連する添付ファイルも削除されます。",
+  "batchCopiedCount": "{count}件のノートのテキストをコピーしました",
+  "batchCopyNoText": "選択したノートにコピーできるテキストがありません",
+  "batchEditTagsTitle": "タグを一括編集（{count}件）",
+  "batchTagModeAdd": "タグを追加",
+  "batchTagModeRemove": "タグを削除",
+  "batchTagAddHint": "選択したタグが既存のタグを保持したまま追加されます。",
+  "batchTagRemoveHint": "選択したタグのみがノートから削除されます。",
+  "batchTagEmptyHint": "利用可能なタグがありません",
+  "batchTagApplyButton": "変更を適用",
+  "batchTagsUpdated": "{count}件のノートのタグを更新しました",
+  "batchTagSelectAtLeastOne": "タグを1つ以上選択してください",
+  "batchOperationFailed": "一括操作に失敗しました: {error}",
+  "selectionCardSelectedSemantic": "選択済み",
+  "selectionCardUnselectedSemantic": "未選択"
 }

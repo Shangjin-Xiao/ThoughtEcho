@@ -14,12 +14,14 @@ import '../gen_l10n/app_localizations.dart';
 import '../models/app_settings.dart';
 import '../models/quote_model.dart';
 import '../models/note_tag.dart';
+import '../services/clipboard_service.dart';
 import '../services/database_service.dart';
 import '../utils/delta_media_extractor.dart';
 import '../utils/icon_utils.dart';
 import '../utils/frame_timing_stats.dart';
 import '../utils/note_list_image_profile.dart';
 import '../utils/note_list_load_more_profile.dart';
+import '../utils/quote_text_extractor.dart';
 import '../utils/spread_from_anchor_cursor.dart';
 import '../utils/jank_detector.dart';
 import '../widgets/quote_item_widget.dart';
@@ -36,6 +38,7 @@ import 'package:thoughtecho/utils/app_logger.dart';
 import '../utils/app_tracer.dart';
 import '../services/weather_service.dart'; // 导入天气服务
 import '../utils/time_utils.dart'; // 导入时间工具
+import '../controllers/note_selection_controller.dart';
 import '../controllers/search_controller.dart';
 import '../constants/app_constants.dart'; // 导入应用常量
 import 'package:thoughtecho/utils/quill_editor_extensions.dart'
@@ -44,6 +47,8 @@ import '../services/settings_service.dart'; // 导入设置服务
 import '../services/pdf_export_service.dart';
 import '../services/pdf_font_service.dart';
 import '../widgets/pdf_preview_dialog.dart';
+import 'selection/batch_tag_edit_sheet.dart';
+import 'selection/note_selection_overlay_bar.dart';
 import '../utils/aptabase_helper.dart';
 import 'note_list/note_item_motion.dart';
 import 'note_list/scroll_alignment.dart';
@@ -54,6 +59,7 @@ import '../theme/theme_style.dart';
 part 'note_list/note_list_scroll.dart';
 part 'note_list/note_list_data_stream.dart';
 part 'note_list/note_list_items.dart';
+part 'note_list/note_list_selection.dart';
 part 'note_list/note_list_filters.dart';
 part 'note_list/note_list_warmup.dart';
 
@@ -81,6 +87,7 @@ class NoteListView extends StatefulWidget {
   final GlobalKey? moreButtonGuideKey; // 功能引导：更多按钮 Key
   final GlobalKey? foldToggleGuideKey; // 功能引导：折叠/展开区域 Key
   final VoidCallback? onGuideTargetsReady; // 功能引导：目标就绪回调
+  final ValueChanged<bool>? onSelectionModeChanged; // 多选模式状态变更回调
 
   const NoteListView({
     super.key,
@@ -107,6 +114,7 @@ class NoteListView extends StatefulWidget {
     this.moreButtonGuideKey,
     this.foldToggleGuideKey,
     this.onGuideTargetsReady,
+    this.onSelectionModeChanged,
   });
 
   @override
@@ -198,9 +206,26 @@ class NoteListViewState extends State<NoteListView>
   DatabaseService? _databaseService;
   bool _databaseServiceListenerAttached = false;
 
-  // PDF 导出选择模式状态
-  bool _isExportMode = false;
-  final Set<String> _selectedExportNoteIds = {};
+  // 通用笔记多选状态控制器（独立局部通知，避免勾选切换触发整表 rebuild）
+  final NoteSelectionController _selectionController =
+      NoteSelectionController();
+  final ValueNotifier<bool> _isBatchOperationRunningNotifier =
+      ValueNotifier<bool>(false);
+
+  /// 当前是否处于笔记多选模式。
+  bool get isSelectionMode => _selectionController.isSelectionMode;
+
+  /// 外部可调用的退出多选方法（如切底栏 Tab 时）。
+  void exitSelectionMode() => _exitSelectionMode();
+
+  /// 返回键处理：处于多选模式时退出多选并返回 `true`。
+  bool handleBackPress() {
+    if (!_selectionController.isSelectionMode) {
+      return false;
+    }
+    _exitSelectionMode();
+    return true;
+  }
 
   // 分页和懒加载状态
   final List<Quote> _quotes = [];
@@ -217,6 +242,10 @@ class NoteListViewState extends State<NoteListView>
       for (var i = 0; i < _quotes.length; i++)
         if (_quotes[i].id case final id?) 'note-list-row-$id': i,
     };
+    if (_selectionController.isSelectionMode) {
+      final validIds = _quotes.map((q) => q.id).whereType<String>().toSet();
+      _selectionController.pruneNotIn(validIds, exitIfEmpty: true);
+    }
   }
 
   /// 针对分页加载场景增量追加行键索引映射缓存。
@@ -655,6 +684,9 @@ class NoteListViewState extends State<NoteListView>
     // 添加滚动控制器监听器，用于检测用户滑动状态
     _scrollController.addListener(_onScroll);
 
+    _selectionController.isSelectionModeListenable
+        .addListener(_handleSelectionModeChanged);
+
     // 优化：延迟初始化数据流订阅，避免build过程中的副作用
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkServicesAndInitialize();
@@ -1021,6 +1053,10 @@ class NoteListViewState extends State<NoteListView>
     // 修复：清理数据库服务监听器
     _detachDatabaseServiceListener();
 
+    _selectionController.isSelectionModeListenable
+        .removeListener(_handleSelectionModeChanged);
+    _selectionController.dispose();
+    _isBatchOperationRunningNotifier.dispose();
     _searchController.dispose();
 
     // 清理滚动控制器和监听器

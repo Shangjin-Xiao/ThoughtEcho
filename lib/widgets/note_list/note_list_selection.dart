@@ -1,0 +1,460 @@
+part of '../note_list_view.dart';
+
+/// Multi-select state, batch actions, and floating overlay bars for [NoteListViewState].
+extension _NoteListSelectionExtension on NoteListViewState {
+  void _handleSelectionModeChanged() {
+    widget.onSelectionModeChanged?.call(_selectionController.isSelectionMode);
+  }
+
+  void _enterSelectionMode([String? initialQuoteId]) {
+    if (_isBatchOperationRunningNotifier.value) return;
+    HapticFeedback.selectionClick();
+    _searchFocusNode.unfocus();
+    ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+    _selectionController.enter(initialQuoteId);
+  }
+
+  void _toggleSelection(String quoteId) {
+    if (_isBatchOperationRunningNotifier.value) return;
+    HapticFeedback.selectionClick();
+    _selectionController.toggle(quoteId);
+  }
+
+  void _exitSelectionMode() {
+    if (_isBatchOperationRunningNotifier.value) return;
+    _selectionController.exit();
+  }
+
+  List<String> _loadedQuoteIds() {
+    return _quotes.map((q) => q.id).whereType<String>().toList(growable: false);
+  }
+
+  List<Quote> _selectedQuotesInDisplayOrder() {
+    final selected = _selectionController.selectedIds;
+    if (selected.isEmpty) return const [];
+    return _quotes
+        .where((q) => q.id != null && selected.contains(q.id))
+        .toList(growable: false);
+  }
+
+  void _toggleSelectAllLoadedNotes() {
+    if (_isBatchOperationRunningNotifier.value) return;
+    HapticFeedback.selectionClick();
+    _selectionController.toggleSelectAll(_loadedQuoteIds());
+  }
+
+  void _selectSameMonthNotes() {
+    if (_isBatchOperationRunningNotifier.value) return;
+    final l10n = AppLocalizations.of(context);
+    if (_selectionController.isEmpty) {
+      AppSnackBar.info(context, l10n.pleaseSelectAtLeastOneNote);
+      return;
+    }
+
+    final selectedMonths = <String>{};
+    for (final quote in _selectedQuotesInDisplayOrder()) {
+      if (quote.date.length >= 7) {
+        selectedMonths.add(quote.date.substring(0, 7));
+      }
+    }
+    if (selectedMonths.isEmpty) return;
+
+    HapticFeedback.selectionClick();
+    final matchedIds = <String>[];
+    for (final quote in _quotes) {
+      if (quote.id != null &&
+          quote.date.length >= 7 &&
+          selectedMonths.contains(quote.date.substring(0, 7))) {
+        matchedIds.add(quote.id!);
+      }
+    }
+    _selectionController.selectIds(matchedIds);
+  }
+
+  void _selectSameCategoryNotes() {
+    if (_isBatchOperationRunningNotifier.value) return;
+    final l10n = AppLocalizations.of(context);
+    if (_selectionController.isEmpty) {
+      AppSnackBar.info(context, l10n.pleaseSelectAtLeastOneNote);
+      return;
+    }
+
+    final selectedTags = <String>{};
+    for (final quote in _selectedQuotesInDisplayOrder()) {
+      selectedTags.addAll(quote.tagIds);
+    }
+    if (selectedTags.isEmpty) {
+      AppSnackBar.info(context, l10n.selectedNotesHaveNoCategories);
+      return;
+    }
+
+    HapticFeedback.selectionClick();
+    final matchedIds = <String>[];
+    for (final quote in _quotes) {
+      if (quote.id != null && quote.tagIds.any(selectedTags.contains)) {
+        matchedIds.add(quote.id!);
+      }
+    }
+    _selectionController.selectIds(matchedIds);
+  }
+
+  Future<void> _batchEditTagsForSelectedNotes() async {
+    if (_isBatchOperationRunningNotifier.value ||
+        _selectionController.isEmpty) {
+      return;
+    }
+    final l10n = AppLocalizations.of(context);
+    final selectedIds =
+        _selectionController.selectedIds.toList(growable: false);
+
+    final result = await showBatchTagEditSheet(
+      context: context,
+      tags: widget.tags,
+      selectedNoteCount: selectedIds.length,
+    );
+    if (!mounted || result == null || result.isEmpty) return;
+
+    _isBatchOperationRunningNotifier.value = true;
+    try {
+      final db = _readDatabaseService();
+      final updatedCount = await db.batchUpdateQuoteTags(
+        quoteIds: selectedIds,
+        addTagIds: result.addTagIds,
+        removeTagIds: result.removeTagIds,
+      );
+      if (!mounted) return;
+      _selectionController.exit();
+      if (updatedCount > 0) {
+        AppSnackBar.success(context, l10n.batchTagsUpdated(updatedCount));
+      }
+    } catch (e, stack) {
+      logError('BatchEditTags', error: e, stackTrace: stack);
+      if (mounted) {
+        AppSnackBar.error(context, l10n.batchOperationFailed(e.toString()));
+      }
+    } finally {
+      if (mounted) {
+        _isBatchOperationRunningNotifier.value = false;
+      }
+    }
+  }
+
+  Future<void> _batchCopySelectedNotesText() async {
+    if (_isBatchOperationRunningNotifier.value ||
+        _selectionController.isEmpty) {
+      return;
+    }
+    final l10n = AppLocalizations.of(context);
+    final selectedQuotes = _selectedQuotesInDisplayOrder();
+    final formatted = QuoteTextExtractor.formatBatchForCopy(selectedQuotes);
+    if (formatted.isEmpty) {
+      AppSnackBar.info(context, l10n.batchCopyNoText);
+      return;
+    }
+
+    var copiedCount = 0;
+    for (final quote in selectedQuotes) {
+      if (QuoteTextExtractor.formatForCopy(quote).isNotEmpty) {
+        copiedCount++;
+      }
+    }
+
+    try {
+      ClipboardService? clipboardService;
+      try {
+        clipboardService = context.read<ClipboardService>();
+      } catch (_) {
+        clipboardService = null;
+      }
+      await Clipboard.setData(ClipboardData(text: formatted));
+      clipboardService?.recordInternalCopy(formatted);
+      if (!mounted) return;
+      _selectionController.exit();
+      AppSnackBar.success(context, l10n.batchCopiedCount(copiedCount));
+    } catch (e, stack) {
+      logError('BatchCopyNotesText', error: e, stackTrace: stack);
+      if (mounted) {
+        AppSnackBar.error(context, l10n.batchOperationFailed(e.toString()));
+      }
+    }
+  }
+
+  Future<void> _batchDeleteSelectedNotes() async {
+    if (_isBatchOperationRunningNotifier.value ||
+        _selectionController.isEmpty) {
+      return;
+    }
+    final l10n = AppLocalizations.of(context);
+    final selectedIds =
+        _selectionController.selectedIds.toList(growable: false);
+    final db = _readDatabaseService();
+
+    _isBatchOperationRunningNotifier.value = true;
+    try {
+      final deletedIds = await db.batchSoftDeleteQuotes(selectedIds);
+      if (!mounted) return;
+      _selectionController.exit();
+      if (deletedIds.isEmpty) return;
+
+      AppSnackBar.info(
+        context,
+        l10n.batchMovedToTrash(deletedIds.length),
+        action: SnackBarAction(
+          label: l10n.undoDelete,
+          onPressed: () {
+            unawaited(_undoBatchDelete(db, deletedIds));
+          },
+        ),
+      );
+    } catch (e, stack) {
+      logError('BatchDeleteNotes', error: e, stackTrace: stack);
+      if (mounted) {
+        AppSnackBar.error(context, l10n.deleteFailed(e.toString()));
+      }
+    } finally {
+      if (mounted) {
+        _isBatchOperationRunningNotifier.value = false;
+      }
+    }
+  }
+
+  Future<void> _undoBatchDelete(
+    DatabaseService db,
+    List<String> deletedIds,
+  ) async {
+    try {
+      final restoredCount = await db.batchRestoreQuotes(deletedIds);
+      if (!mounted || restoredCount <= 0) return;
+      final l10n = AppLocalizations.of(context);
+      AppSnackBar.success(context, l10n.batchRestoredCount(restoredCount));
+    } catch (e, stack) {
+      logError('UndoBatchDeleteNotes', error: e, stackTrace: stack);
+      if (mounted) {
+        AppSnackBar.error(context, AppLocalizations.of(context).restoreFailed);
+      }
+    }
+  }
+
+  Future<void> _exportSelectedNotesToPdf() async {
+    if (_isBatchOperationRunningNotifier.value ||
+        _selectionController.isEmpty) {
+      return;
+    }
+    AptabaseHelper.trackEvent('feature_used', {'action': 'export_pdf'});
+    final l10n = AppLocalizations.of(context);
+    _isBatchOperationRunningNotifier.value = true;
+    var dialogShown = false;
+    try {
+      _showLoadingDialog(l10n.generatingPdf);
+      dialogShown = true;
+      final selectedQuotes = _selectedQuotesInDisplayOrder();
+      // 让导出的 PDF 跟着当前风格的阅读字体走：手工风格下屏幕是宋体，
+      // 导出的文档也该是宋体。族名从排版令牌取，widget 里不做风格判断。
+      final fontSet = await PdfFontService.loadFontSet(
+        readingFontFamily: AppTypographyTokens.of(context).readingFontFamily,
+      );
+      if (!mounted) return;
+      final pdfBytes = await PdfExportService.exportNotesToPdf(
+        selectedQuotes,
+        fontSet,
+        context,
+      );
+      if (!mounted) return;
+      if (dialogShown) {
+        Navigator.pop(context);
+        dialogShown = false;
+      }
+
+      _selectionController.exit();
+
+      if (fontSet.isFallback) {
+        AppSnackBar.info(context, l10n.pdfFontFallbackWarning);
+      }
+
+      showDialog<void>(
+        context: context,
+        builder: (context) => PdfPreviewDialog(
+          pdfBytes: pdfBytes,
+          fileName: 'thoughtecho_notes_batch.pdf',
+        ),
+      );
+    } catch (e, stack) {
+      logError('ExportSelectedNotesToPdf', error: e, stackTrace: stack);
+      if (mounted && dialogShown) {
+        Navigator.pop(context);
+      }
+      if (mounted) {
+        AppSnackBar.error(context, l10n.batchPdfExportFailed(e.toString()));
+      }
+    } finally {
+      if (mounted) {
+        _isBatchOperationRunningNotifier.value = false;
+      }
+    }
+  }
+
+  Widget _buildSelectionTopOverlay({
+    required BuildContext context,
+    required double topPadding,
+    required double horizontalPadding,
+    required double maxWidth,
+  }) {
+    final l10n = AppLocalizations.of(context);
+    return ListenableBuilder(
+      listenable: _selectionController,
+      builder: (context, _) {
+        final isSelectionMode = _selectionController.isSelectionMode;
+        final loadedIds = _loadedQuoteIds();
+        final isAllLoaded = _selectionController.isAllLoadedSelected(loadedIds);
+        final hasSelection = _selectionController.isNotEmpty;
+
+        return Positioned(
+          top: topPadding + 8.0,
+          left: 0,
+          right: 0,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, animation) => FadeTransition(
+              opacity: animation,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, -0.25),
+                  end: Offset.zero,
+                ).animate(animation),
+                child: child,
+              ),
+            ),
+            child: isSelectionMode
+                ? Center(
+                    key: const ValueKey('note_selection_top_overlay'),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: maxWidth),
+                      child: Padding(
+                        padding:
+                            EdgeInsets.symmetric(horizontal: horizontalPadding),
+                        child: NoteSelectionTopBar(
+                          selectedCount: _selectionController.selectedCount,
+                          isAllLoadedSelected: isAllLoaded,
+                          canSelectAll: loadedIds.isNotEmpty,
+                          onCancel: _exitSelectionMode,
+                          onToggleSelectAll: _toggleSelectAllLoadedNotes,
+                          quickChips: [
+                            NoteSelectionQuickChip(
+                              key: const ValueKey('note_selection_same_month'),
+                              icon: Icons.calendar_month_outlined,
+                              label: l10n.selectSameMonth,
+                              onPressed:
+                                  hasSelection ? _selectSameMonthNotes : null,
+                            ),
+                            NoteSelectionQuickChip(
+                              key: const ValueKey('note_selection_same_tag'),
+                              icon: Icons.label_outline,
+                              label: l10n.selectSameCategory,
+                              onPressed: hasSelection
+                                  ? _selectSameCategoryNotes
+                                  : null,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSelectionBottomOverlay({
+    required BuildContext context,
+    required double horizontalPadding,
+    required double maxWidth,
+  }) {
+    final l10n = AppLocalizations.of(context);
+    final isPdfExportEnabled = context.select<SettingsService, bool>(
+      (s) => s.exportFormat == 'pdf',
+    );
+
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        _selectionController,
+        _isBatchOperationRunningNotifier,
+      ]),
+      builder: (context, _) {
+        final isSelectionMode = _selectionController.isSelectionMode;
+        final hasSelection = _selectionController.isNotEmpty;
+        final isBusy = _isBatchOperationRunningNotifier.value;
+
+        final actions = <NoteSelectionActionItem>[
+          NoteSelectionActionItem(
+            key: const ValueKey('note_batch_action_tags'),
+            icon: Icons.label_outline,
+            label: l10n.batchActionTags,
+            onPressed: hasSelection ? _batchEditTagsForSelectedNotes : null,
+          ),
+          NoteSelectionActionItem(
+            key: const ValueKey('note_batch_action_copy'),
+            icon: Icons.copy_outlined,
+            label: l10n.batchActionCopy,
+            onPressed: hasSelection ? _batchCopySelectedNotesText : null,
+          ),
+          if (isPdfExportEnabled)
+            NoteSelectionActionItem(
+              key: const ValueKey('note_batch_action_pdf'),
+              icon: Icons.picture_as_pdf_outlined,
+              label: l10n.batchActionExportPdf,
+              isPrimary: true,
+              onPressed: hasSelection ? _exportSelectedNotesToPdf : null,
+            ),
+          NoteSelectionActionItem(
+            key: const ValueKey('note_batch_action_delete'),
+            icon: Icons.delete_outline,
+            label: l10n.batchActionDelete,
+            isDestructive: true,
+            onPressed: hasSelection ? _batchDeleteSelectedNotes : null,
+          ),
+        ];
+
+        return Positioned(
+          bottom: 16.0,
+          left: 0,
+          right: 0,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, animation) => FadeTransition(
+              opacity: animation,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, 0.3),
+                  end: Offset.zero,
+                ).animate(animation),
+                child: child,
+              ),
+            ),
+            child: isSelectionMode
+                ? Center(
+                    key: const ValueKey('note_selection_bottom_overlay'),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: maxWidth),
+                      child: Padding(
+                        padding:
+                            EdgeInsets.symmetric(horizontal: horizontalPadding),
+                        child: NoteSelectionBottomBar(
+                          actions: actions,
+                          isBusy: isBusy,
+                        ),
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        );
+      },
+    );
+  }
+}

@@ -4967,5 +4967,34 @@
         "type": "String"
       }
     }
-  }
+  },
+  "multiSelectMenu": "Sélectionner",
+  "selectionModeCount": "{count} sélectionné(s)",
+  "selectAllLoaded": "Tout sélectionner",
+  "deselectAllLoaded": "Tout désélectionner",
+  "batchActionTags": "Étiquettes",
+  "batchActionCopy": "Copier",
+  "batchActionDelete": "Supprimer",
+  "batchActionExportPdf": "PDF",
+  "batchActionRestore": "Restaurer",
+  "batchActionPermanentlyDelete": "Supprimer définitivement",
+  "batchMovedToTrash": "{count} notes déplacées dans la corbeille",
+  "batchRestoredCount": "{count} notes restaurées",
+  "batchPermanentlyDeletedCount": "{count} notes supprimées définitivement",
+  "batchPermanentlyDeleteTitle": "Supprimer définitivement {count} notes",
+  "batchPermanentlyDeleteConfirmation": "Supprimer définitivement les {count} notes sélectionnées ? Cette action est irréversible et les pièces jointes associées seront également supprimées.",
+  "batchCopiedCount": "Texte copié depuis {count} notes",
+  "batchCopyNoText": "Les notes sélectionnées ne contiennent aucun texte à copier",
+  "batchEditTagsTitle": "Modifier les étiquettes ({count} notes)",
+  "batchTagModeAdd": "Ajouter des étiquettes",
+  "batchTagModeRemove": "Retirer des étiquettes",
+  "batchTagAddHint": "Les étiquettes sélectionnées seront ajoutées sans remplacer les étiquettes existantes.",
+  "batchTagRemoveHint": "Les étiquettes sélectionnées seront retirées sans affecter les autres étiquettes.",
+  "batchTagEmptyHint": "Aucune étiquette disponible",
+  "batchTagApplyButton": "Appliquer",
+  "batchTagsUpdated": "Étiquettes mises à jour pour {count} notes",
+  "batchTagSelectAtLeastOne": "Veuillez sélectionner au moins une étiquette",
+  "batchOperationFailed": "Échec de l’opération groupée : {error}",
+  "selectionCardSelectedSemantic": "Sélectionnée",
+  "selectionCardUnselectedSemantic": "Non sélectionnée"
 }

@@ -52,127 +52,132 @@ extension _NoteListItemsExtension on NoteListViewState {
         child: Column(
           children: [
             // 搜索框 - 现代圆角样式，筛选按钮内嵌到右侧
-            // 使用 AnimatedOpacity 保持布局树稳定，避免 ListView 滚动跳动
-            AnimatedOpacity(
-              duration: const Duration(milliseconds: 250),
-              curve: Curves.easeInOut,
-              opacity: _isExportMode ? 0.0 : 1.0,
-              child: IgnorePointer(
-                ignoring: _isExportMode,
-                child: Container(
-                  padding: EdgeInsets.fromLTRB(
-                    horizontalPadding,
-                    topPadding + 8.0,
-                    horizontalPadding,
-                    0,
-                  ),
-                  child: TextField(
-                    controller: _searchController,
-                    focusNode: _searchFocusNode,
-                    onChanged: _onSearchChanged,
-                    textInputAction: TextInputAction.search,
-                    onSubmitted: (_) => _searchFocusNode.unfocus(),
-                    decoration: InputDecoration(
-                      hintText: l10n.searchNotes,
-                      isDense: true,
-                      filled: true,
-                      fillColor: AppSurfaceTokens.of(context).searchBox,
-                      prefixIcon: const Icon(Icons.search),
-                      suffixIcon: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          // 筛选按钮
-                          IconButton(
-                            key: widget.filterButtonKey, // 功能引导 key
-                            icon: const Icon(Icons.tune),
-                            tooltip: l10n.filterAndSortTooltip,
-                            onPressed: () {
-                              final settings = context.read<SettingsService>();
-                              showModalBottomSheet(
-                                context: context,
-                                isScrollControlled: true,
-                                backgroundColor: Theme.of(
-                                  context,
-                                ).colorScheme.surfaceContainerLowest,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.vertical(
-                                    top: Radius.circular(
-                                      AppShapeTokens.of(
-                                        context,
-                                      ).dialogRadius,
-                                    ),
+            // 使用 ValueListenableBuilder + AnimatedOpacity 保持布局树稳定，
+            // 仅在进入/退出多选模式时局部过渡，不触碰列表重建
+            ValueListenableBuilder<bool>(
+              valueListenable: _selectionController.isSelectionModeListenable,
+              builder: (context, isSelectionMode, child) => AnimatedOpacity(
+                duration: const Duration(milliseconds: 250),
+                curve: Curves.easeInOut,
+                opacity: isSelectionMode ? 0.0 : 1.0,
+                child: IgnorePointer(
+                  ignoring: isSelectionMode,
+                  child: child,
+                ),
+              ),
+              child: Container(
+                padding: EdgeInsets.fromLTRB(
+                  horizontalPadding,
+                  topPadding + 8.0,
+                  horizontalPadding,
+                  0,
+                ),
+                child: TextField(
+                  controller: _searchController,
+                  focusNode: _searchFocusNode,
+                  onChanged: _onSearchChanged,
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (_) => _searchFocusNode.unfocus(),
+                  decoration: InputDecoration(
+                    hintText: l10n.searchNotes,
+                    isDense: true,
+                    filled: true,
+                    fillColor: AppSurfaceTokens.of(context).searchBox,
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // 筛选按钮
+                        IconButton(
+                          key: widget.filterButtonKey, // 功能引导 key
+                          icon: const Icon(Icons.tune),
+                          tooltip: l10n.filterAndSortTooltip,
+                          onPressed: () {
+                            final settings = context.read<SettingsService>();
+                            showModalBottomSheet(
+                              context: context,
+                              isScrollControlled: true,
+                              backgroundColor: Theme.of(
+                                context,
+                              ).colorScheme.surfaceContainerLowest,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.vertical(
+                                  top: Radius.circular(
+                                    AppShapeTokens.of(
+                                      context,
+                                    ).dialogRadius,
                                   ),
                                 ),
-                                builder: (context) => NoteFilterSortSheet(
-                                  allTags: _effectiveTags,
-                                  selectedTagIds: widget.selectedTagIds,
-                                  sortType: widget.sortType,
-                                  sortAscending: widget.sortAscending,
-                                  selectedWeathers: widget.selectedWeathers,
-                                  selectedDayPeriods: widget.selectedDayPeriods,
-                                  requireBiometricForHidden:
-                                      settings.requireBiometricForHidden,
-                                  onApply: (
+                              ),
+                              builder: (context) => NoteFilterSortSheet(
+                                allTags: _effectiveTags,
+                                selectedTagIds: widget.selectedTagIds,
+                                sortType: widget.sortType,
+                                sortAscending: widget.sortAscending,
+                                selectedWeathers: widget.selectedWeathers,
+                                selectedDayPeriods: widget.selectedDayPeriods,
+                                requireBiometricForHidden:
+                                    settings.requireBiometricForHidden,
+                                onApply: (
+                                  tagIds,
+                                  sortType,
+                                  sortAscending,
+                                  selectedWeathers,
+                                  selectedDayPeriods,
+                                ) {
+                                  widget.onTagSelectionChanged(
                                     tagIds,
+                                  );
+                                  widget.onSortChanged(
                                     sortType,
                                     sortAscending,
+                                  );
+                                  widget.onFilterChanged(
                                     selectedWeathers,
                                     selectedDayPeriods,
-                                  ) {
-                                    widget.onTagSelectionChanged(
-                                      tagIds,
-                                    );
-                                    widget.onSortChanged(
-                                      sortType,
-                                      sortAscending,
-                                    );
-                                    widget.onFilterChanged(
-                                      selectedWeathers,
-                                      selectedDayPeriods,
-                                    );
-                                  },
-                                ),
-                              );
-                            },
-                          ),
-                        ],
+                                  );
+                                },
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      vertical: 10,
+                      horizontal: 12,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(
+                        shape.inputRadius,
                       ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        vertical: 10,
-                        horizontal: 12,
+                      borderSide: BorderSide(
+                        color: Theme.of(
+                          context,
+                        ).colorScheme.outline.withValues(alpha: 0.28),
+                        width: 1,
                       ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(
-                          shape.inputRadius,
-                        ),
-                        borderSide: BorderSide(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.outline.withValues(alpha: 0.28),
-                          width: 1,
-                        ),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(
+                        shape.inputRadius,
                       ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(
-                          shape.inputRadius,
-                        ),
-                        borderSide: BorderSide(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.outline.withValues(alpha: 0.20),
-                          width: 1,
-                        ),
+                      borderSide: BorderSide(
+                        color: Theme.of(
+                          context,
+                        ).colorScheme.outline.withValues(alpha: 0.20),
+                        width: 1,
                       ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(
-                          shape.inputRadius,
-                        ),
-                        borderSide: BorderSide(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.primary.withValues(alpha: 0.65),
-                          width: 1.5,
-                        ),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(
+                        shape.inputRadius,
+                      ),
+                      borderSide: BorderSide(
+                        color: Theme.of(
+                          context,
+                        ).colorScheme.primary.withValues(alpha: 0.65),
+                        width: 1.5,
                       ),
                     ),
                   ),
@@ -221,143 +226,33 @@ extension _NoteListItemsExtension on NoteListViewState {
     mainContent = Stack(
       children: [
         mainContent,
-        // 顶部悬浮控制栏
-        AnimatedPositioned(
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOutCubic,
-          top: _isExportMode ? topPadding + 8.0 : -(topPadding + 80.0),
-          left: horizontalPadding,
-          right: horizontalPadding,
-          child: AnimatedOpacity(
-            duration: const Duration(milliseconds: 250),
-            opacity: _isExportMode ? 1.0 : 0.0,
-            child: IgnorePointer(
-              ignoring: !_isExportMode,
-              child: Container(
-                height: 56,
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHighest
-                      .withValues(alpha: 0.95),
-                  borderRadius: BorderRadius.circular(shape.cardRadius),
-                  boxShadow: shape.restShadow,
-                ),
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  children: [
-                    TextButton(
-                      onPressed: () {
-                        _updateState(() {
-                          _isExportMode = false;
-                          _selectedExportNoteIds.clear();
-                        });
-                      },
-                      child: Text(l10n.cancel),
-                    ),
-                    const Spacer(),
-                    Text(
-                      "${l10n.pdfExportSelectionMode} (${_selectedExportNoteIds.length})",
-                      style: theme.textTheme.titleMedium,
-                    ),
-                    const Spacer(),
-                    TextButton(
-                      onPressed: _selectAllVisibleNotes,
-                      child: Text(
-                        _selectedExportNoteIds.containsAll(
-                          _quotes.map((q) => q.id).whereType<String>(),
-                        )
-                            ? l10n.prefClearAll
-                            : l10n.prefSelectAll,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+        _buildSelectionTopOverlay(
+          context: context,
+          topPadding: topPadding,
+          horizontalPadding: horizontalPadding,
+          maxWidth: maxWidth,
         ),
-        // 底部悬浮控制栏
-        AnimatedPositioned(
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOutCubic,
-          bottom: _isExportMode ? 16.0 : -100.0,
-          left: horizontalPadding,
-          right: horizontalPadding,
-          child: AnimatedOpacity(
-            duration: const Duration(milliseconds: 250),
-            opacity: _isExportMode ? 1.0 : 0.0,
-            child: IgnorePointer(
-              ignoring: !_isExportMode,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 12,
-                ),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHighest
-                      .withValues(alpha: 0.95),
-                  borderRadius: BorderRadius.circular(shape.cardRadius),
-                  boxShadow: shape.raisedShadow,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: _selectSameMonthNotes,
-                        icon: const Icon(
-                          Icons.calendar_month_outlined,
-                          size: 18,
-                        ),
-                        label: Text(
-                          l10n.selectSameMonth,
-                          style: const TextStyle(fontSize: 11),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: _selectSameCategoryNotes,
-                        icon: const Icon(Icons.label_outline, size: 18),
-                        label: Text(
-                          l10n.selectSameCategory,
-                          style: const TextStyle(fontSize: 11),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: _selectedExportNoteIds.isEmpty
-                            ? null
-                            : _exportSelectedNotesToPdf,
-                        icon: const Icon(Icons.picture_as_pdf, size: 18),
-                        label: Text(
-                          l10n.exportSelected(
-                            _selectedExportNoteIds.length,
-                          ),
-                          style: Theme.of(context).textTheme.labelSmall,
-                        ),
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+        _buildSelectionBottomOverlay(
+          context: context,
+          horizontalPadding: horizontalPadding,
+          maxWidth: maxWidth,
         ),
       ],
     );
 
-    return Container(color: backgroundColor, child: mainContent);
+    return ValueListenableBuilder<bool>(
+      valueListenable: _selectionController.isSelectionModeListenable,
+      builder: (context, isSelectionMode, child) => PopScope(
+        canPop: !isSelectionMode,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && isSelectionMode) {
+            _exitSelectionMode();
+          }
+        },
+        child: child!,
+      ),
+      child: Container(color: backgroundColor, child: mainContent),
+    );
   }
 
   Widget _buildNoteList(ThemeData theme, String noteInsertAnimationType) {
@@ -461,8 +356,6 @@ extension _NoteListItemsExtension on NoteListViewState {
     final rebuildToken = _NoteListRebuildToken(
       quotes: List<Quote>.of(_quotes),
       hasMore: _hasMore,
-      isExportMode: _isExportMode,
-      selectedExportNoteIds: Set<String>.of(_selectedExportNoteIds),
       tagMap: tagMap,
       selectedTagIds: List<String>.of(widget.selectedTagIds),
       positioningQuoteId: _positioningQuoteId,
@@ -512,53 +405,85 @@ extension _NoteListItemsExtension on NoteListViewState {
                 () => expansionNotifier.value,
               );
 
-              final isSelected = _selectedExportNoteIds.contains(quoteId);
-
               final insertAnimationVersion = _animatingQuoteVersions[quoteId];
               final isStructuralInsert = _structuralInsertQuoteIds.contains(
                 quoteId,
               );
 
-              Widget itemWidget = ValueListenableBuilder<bool>(
-                valueListenable: expansionNotifier,
-                builder: (context, isExpanded, child) => _obtainQuoteItem(
-                  quoteId: quoteId,
-                  quote: quote,
-                  index: index,
-                  tagMap: tagMap,
-                  isExpanded: isExpanded,
-                  isSelected: isSelected,
-                  expansionNotifier: expansionNotifier,
-                  favoriteGuideKey: attachFavoriteGuideKey
-                      ? widget.favoriteButtonGuideKey
-                      : null,
-                  moreGuideKey:
-                      attachMoreGuideKey ? widget.moreButtonGuideKey : null,
-                  foldGuideKey:
-                      attachFoldGuideKey ? widget.foldToggleGuideKey : null,
-                ),
+              Widget itemWidget = ListenableBuilder(
+                listenable: _selectionController,
+                builder: (context, _) {
+                  final selectionMode = _selectionController.isSelectionMode;
+                  final isSelected =
+                      selectionMode && _selectionController.isSelected(quoteId);
+
+                  final card = ValueListenableBuilder<bool>(
+                    valueListenable: expansionNotifier,
+                    builder: (context, isExpanded, child) => _obtainQuoteItem(
+                      quoteId: quoteId,
+                      quote: quote,
+                      index: index,
+                      tagMap: tagMap,
+                      isExpanded: isExpanded,
+                      isSelected: isSelected,
+                      selectionMode: selectionMode,
+                      expansionNotifier: expansionNotifier,
+                      favoriteGuideKey: attachFavoriteGuideKey
+                          ? widget.favoriteButtonGuideKey
+                          : null,
+                      moreGuideKey:
+                          attachMoreGuideKey ? widget.moreButtonGuideKey : null,
+                      foldGuideKey:
+                          attachFoldGuideKey ? widget.foldToggleGuideKey : null,
+                    ),
+                  );
+
+                  if (selectionMode) {
+                    return Semantics(
+                      selected: isSelected,
+                      hint: isSelected
+                          ? l10n.selectionCardSelectedSemantic
+                          : l10n.selectionCardUnselectedSemantic,
+                      child: Stack(
+                        children: [
+                          card,
+                          Positioned.fill(
+                            child: Padding(
+                              padding: EdgeInsets.only(
+                                left: 12,
+                                right: 12,
+                                top: index == 0
+                                    ? QuoteItemWidget.firstItemTopMargin
+                                    : QuoteItemWidget.defaultCardMarginVertical,
+                                bottom:
+                                    QuoteItemWidget.defaultCardMarginVertical,
+                              ),
+                              child: Material(
+                                type: MaterialType.transparency,
+                                child: InkWell(
+                                  onTap: () => _toggleSelection(quoteId),
+                                  borderRadius: BorderRadius.circular(
+                                    AppShapeTokens.of(context).cardRadius,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+
+                  return GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onLongPress: () => _enterSelectionMode(quoteId),
+                    child: card,
+                  );
+                },
               );
               final keepAliveItem = _shouldKeepAliveNoteListItem(
                 index,
                 quote,
-              );
-
-              itemWidget = Stack(
-                children: [
-                  itemWidget,
-                  if (_isExportMode)
-                    Positioned.fill(
-                      child: Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          onTap: () => _toggleExportSelection(quoteId),
-                          borderRadius: BorderRadius.circular(
-                            AppShapeTokens.of(context).cardRadius,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
               );
 
               itemWidget = _NoteListItemKeepAlive(
@@ -829,6 +754,7 @@ extension _NoteListItemsExtension on NoteListViewState {
     required Map<String, NoteTag> tagMap,
     required bool isExpanded,
     required bool isSelected,
+    required bool selectionMode,
     required ValueNotifier<bool> expansionNotifier,
     required GlobalKey? favoriteGuideKey,
     required GlobalKey? moreGuideKey,
@@ -844,7 +770,7 @@ extension _NoteListItemsExtension on NoteListViewState {
           selectedTagIds: widget.selectedTagIds,
           isExpanded: isExpanded,
           isSelected: isSelected,
-          selectionMode: _isExportMode,
+          selectionMode: selectionMode,
           hasGenerateCard: widget.onGenerateCard != null,
           hasFavorite: widget.onFavorite != null,
           hasLongPressFavorite: widget.onLongPressFavorite != null,
@@ -864,7 +790,7 @@ extension _NoteListItemsExtension on NoteListViewState {
       selectedTagIds: selectedTagIdsSnapshot,
       isExpanded: isExpanded,
       isSelected: isSelected,
-      selectionMode: _isExportMode,
+      selectionMode: selectionMode,
       // 首条与搜索框之间只隔这一层卡片上边距。
       topMarginOverride:
           isFirstItem ? QuoteItemWidget.firstItemTopMargin : null,
@@ -904,16 +830,8 @@ extension _NoteListItemsExtension on NoteListViewState {
       onGenerateCard: widget.onGenerateCard != null
           ? () => widget.onGenerateCard!(quote)
           : null,
-      onExportPdf: () {
-        HapticFeedback.selectionClick();
-        _updateState(() {
-          _isExportMode = true;
-          _selectedExportNoteIds.clear();
-          if (quote.id != null) {
-            _selectedExportNoteIds.add(quote.id!);
-          }
-        });
-      },
+      onExportPdf: () => _enterSelectionMode(quote.id),
+      onEnterSelectionMode: () => _enterSelectionMode(quote.id),
       onFavorite:
           widget.onFavorite != null ? () => widget.onFavorite!(quote) : null,
       onLongPressFavorite: widget.onLongPressFavorite != null
@@ -932,7 +850,7 @@ extension _NoteListItemsExtension on NoteListViewState {
       selectedTagIds: selectedTagIdsSnapshot,
       isExpanded: isExpanded,
       isSelected: isSelected,
-      selectionMode: _isExportMode,
+      selectionMode: selectionMode,
       hasGenerateCard: widget.onGenerateCard != null,
       hasFavorite: widget.onFavorite != null,
       hasLongPressFavorite: widget.onLongPressFavorite != null,
@@ -1220,135 +1138,6 @@ extension _NoteListItemsExtension on NoteListViewState {
           }
         }
       });
-    }
-  }
-
-  void _toggleExportSelection(String quoteId) {
-    HapticFeedback.selectionClick();
-    _updateState(() {
-      if (_selectedExportNoteIds.contains(quoteId)) {
-        _selectedExportNoteIds.remove(quoteId);
-      } else {
-        _selectedExportNoteIds.add(quoteId);
-      }
-    });
-  }
-
-  void _selectAllVisibleNotes() {
-    HapticFeedback.selectionClick();
-    _updateState(() {
-      final allIds = _quotes.map((q) => q.id).whereType<String>().toSet();
-      if (_selectedExportNoteIds.containsAll(allIds)) {
-        _selectedExportNoteIds.removeAll(allIds);
-      } else {
-        _selectedExportNoteIds.addAll(allIds);
-      }
-    });
-  }
-
-  void _selectSameMonthNotes() {
-    final l10n = AppLocalizations.of(context);
-    if (_selectedExportNoteIds.isEmpty) {
-      _showInfoSnackBar(l10n.pleaseSelectAtLeastOneNote);
-      return;
-    }
-    final selectedMonths = <String>{};
-    for (final quote in _quotes) {
-      if (quote.id != null &&
-          _selectedExportNoteIds.contains(quote.id) &&
-          quote.date.length >= 7) {
-        selectedMonths.add(quote.date.substring(0, 7));
-      }
-    }
-    HapticFeedback.selectionClick();
-    _updateState(() {
-      for (final q in _quotes) {
-        if (q.id != null && q.date.length >= 7) {
-          final m = q.date.substring(0, 7);
-          if (selectedMonths.contains(m)) {
-            _selectedExportNoteIds.add(q.id!);
-          }
-        }
-      }
-    });
-  }
-
-  void _selectSameCategoryNotes() {
-    final l10n = AppLocalizations.of(context);
-    if (_selectedExportNoteIds.isEmpty) {
-      _showInfoSnackBar(l10n.pleaseSelectAtLeastOneNote);
-      return;
-    }
-    final selectedTags = <String>{};
-    for (final quote in _quotes) {
-      if (quote.id != null && _selectedExportNoteIds.contains(quote.id)) {
-        selectedTags.addAll(quote.tagIds);
-      }
-    }
-    if (selectedTags.isEmpty) {
-      _showInfoSnackBar(l10n.selectedNotesHaveNoCategories);
-      return;
-    }
-    HapticFeedback.selectionClick();
-    _updateState(() {
-      for (final q in _quotes) {
-        if (q.id != null && q.tagIds.any(selectedTags.contains)) {
-          _selectedExportNoteIds.add(q.id!);
-        }
-      }
-    });
-  }
-
-  void _showInfoSnackBar(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
-    );
-  }
-
-  Future<void> _exportSelectedNotesToPdf() async {
-    if (_selectedExportNoteIds.isEmpty) return;
-    AptabaseHelper.trackEvent('feature_used', {'action': 'export_pdf'});
-    final l10n = AppLocalizations.of(context);
-    try {
-      _showLoadingDialog(l10n.generatingPdf);
-      final selectedQuotes = _quotes
-          .where((q) => q.id != null && _selectedExportNoteIds.contains(q.id))
-          .toList();
-      // 让导出的 PDF 跟着当前风格的阅读字体走：手工风格下屏幕是宋体，
-      // 导出的文档也该是宋体。族名从排版令牌取，widget 里不做风格判断。
-      final fontSet = await PdfFontService.loadFontSet(
-        readingFontFamily: AppTypographyTokens.of(context).readingFontFamily,
-      );
-      if (!mounted) return;
-      final pdfBytes = await PdfExportService.exportNotesToPdf(
-        selectedQuotes,
-        fontSet,
-        context,
-      );
-      if (!mounted) return;
-      Navigator.pop(context);
-
-      _updateState(() {
-        _isExportMode = false;
-        _selectedExportNoteIds.clear();
-      });
-
-      if (fontSet.isFallback) {
-        _showInfoSnackBar(l10n.pdfFontFallbackWarning);
-      }
-
-      showDialog(
-        context: context,
-        builder: (context) => PdfPreviewDialog(
-          pdfBytes: pdfBytes,
-          fileName: "thoughtecho_notes_batch.pdf",
-        ),
-      );
-    } catch (e, stack) {
-      logError("ExportSelectedNotesToPdf", error: e, stackTrace: stack);
-      if (mounted) Navigator.pop(context);
-      _showInfoSnackBar(l10n.batchPdfExportFailed(e.toString()));
     }
   }
 
@@ -1690,8 +1479,6 @@ class _NoteListRebuildToken {
   const _NoteListRebuildToken({
     required this.quotes,
     required this.hasMore,
-    required this.isExportMode,
-    required this.selectedExportNoteIds,
     required this.tagMap,
     required this.selectedTagIds,
     this.positioningQuoteId,
@@ -1715,8 +1502,6 @@ class _NoteListRebuildToken {
 
   final List<Quote> quotes;
   final bool hasMore;
-  final bool isExportMode;
-  final Set<String> selectedExportNoteIds;
   final Map<String, NoteTag> tagMap;
   final List<String> selectedTagIds;
   final String? positioningQuoteId;
@@ -1742,7 +1527,6 @@ class _NoteListRebuildToken {
     if (identical(this, other)) return true;
     if (other is! _NoteListRebuildToken) return false;
     if (hasMore != other.hasMore) return false;
-    if (isExportMode != other.isExportMode) return false;
     if (firstOpenScrollPerfEnabled != other.firstOpenScrollPerfEnabled) {
       return false;
     }
@@ -1765,9 +1549,7 @@ class _NoteListRebuildToken {
     if (favoriteGuideQuoteId != other.favoriteGuideQuoteId) return false;
     if (moreGuideQuoteId != other.moreGuideQuoteId) return false;
     if (foldGuideQuoteId != other.foldGuideQuoteId) return false;
-    if (!setEquals(selectedExportNoteIds, other.selectedExportNoteIds)) {
-      return false;
-    }
+
     if (!setEquals(structuralInsertQuoteIds, other.structuralInsertQuoteIds)) {
       return false;
     }
@@ -1807,11 +1589,9 @@ class _NoteListRebuildToken {
   int get hashCode => Object.hash(
         quotes.length,
         hasMore,
-        isExportMode,
         firstOpenScrollPerfEnabled,
         insertAnimationType,
         exportCardRadius,
-        selectedExportNoteIds.length,
         tagMap.length,
         favoriteGuideQuoteId,
         moreGuideQuoteId,

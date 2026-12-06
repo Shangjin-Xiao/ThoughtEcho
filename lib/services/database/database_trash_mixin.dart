@@ -266,12 +266,93 @@ mixin _DatabaseTrashMixin on _DatabaseServiceBase {
   }
 
   @override
+  Future<int> batchRestoreQuotes(List<String> ids) async {
+    final uniqueIds = ids.where((id) => id.isNotEmpty).toSet().toList();
+    if (uniqueIds.isEmpty) {
+      return 0;
+    }
+
+    return _executeWithLock('batchRestoreQuotes', () async {
+      final db = await safeDatabase;
+      final now = DateTime.now().toUtc().toIso8601String();
+      var restoredCount = 0;
+
+      await db.transaction((txn) async {
+        final tombstonedIds = <String>{};
+        for (final idBatch in _chunkIds(uniqueIds)) {
+          final placeholders = List.filled(idBatch.length, '?').join(',');
+          final rows = await txn.query(
+            'quote_tombstones',
+            columns: ['quote_id'],
+            where: 'quote_id IN ($placeholders)',
+            whereArgs: idBatch,
+          );
+          for (final row in rows) {
+            final qid = row['quote_id'];
+            if (qid is String && qid.isNotEmpty) {
+              tombstonedIds.add(qid);
+            }
+          }
+        }
+
+        final restorableIds = uniqueIds
+            .where((id) => !tombstonedIds.contains(id))
+            .toList(growable: false);
+        if (restorableIds.isEmpty) {
+          return;
+        }
+
+        for (final idBatch in _chunkIds(restorableIds)) {
+          final placeholders = List.filled(idBatch.length, '?').join(',');
+          final updated = await txn.rawUpdate(
+            'UPDATE quotes '
+            'SET is_deleted = 0, deleted_at = NULL, last_modified = ? '
+            'WHERE is_deleted = 1 AND id IN ($placeholders)',
+            [now, ...idBatch],
+          );
+          restoredCount += updated;
+        }
+      });
+
+      if (restoredCount == 0) {
+        return 0;
+      }
+
+      clearAllCacheForParts();
+      refreshQuotesStreamForParts();
+      notifyListeners();
+      notifyLocalDataChangedForParts();
+      AptabaseHelper.trackEvent('feature_used', {
+        'action': 'batch_restore_notes',
+        'count': restoredCount,
+      });
+      return restoredCount;
+    });
+  }
+
+  @override
   Future<void> permanentlyDeleteQuote(String id) async {
     if (id.isEmpty) {
       throw ArgumentError('笔记ID不能为空');
     }
     await _hardDeleteQuotes([id]);
     AptabaseHelper.trackEvent('feature_used', {'action': 'delete_note'});
+  }
+
+  @override
+  Future<int> batchPermanentlyDeleteQuotes(List<String> ids) async {
+    final uniqueIds = ids.where((id) => id.isNotEmpty).toSet().toList();
+    if (uniqueIds.isEmpty) {
+      return 0;
+    }
+    final deletedCount = await _hardDeleteQuotes(uniqueIds);
+    if (deletedCount > 0) {
+      AptabaseHelper.trackEvent('feature_used', {
+        'action': 'batch_permanently_delete_notes',
+        'count': deletedCount,
+      });
+    }
+    return deletedCount;
   }
 
   @override
@@ -362,14 +443,14 @@ mixin _DatabaseTrashMixin on _DatabaseServiceBase {
     return ids.length;
   }
 
-  Future<void> _hardDeleteQuotes(List<String> ids) async {
+  Future<int> _hardDeleteQuotes(List<String> ids) async {
     if (ids.isEmpty) {
-      return;
+      return 0;
     }
 
     final uniqueIds = ids.toSet().where((id) => id.isNotEmpty).toList();
     if (uniqueIds.isEmpty) {
-      return;
+      return 0;
     }
 
     if (kIsWeb) {
@@ -385,7 +466,7 @@ mixin _DatabaseTrashMixin on _DatabaseServiceBase {
           .toSet()
           .toList(growable: false);
       if (targetDeletedIds.isEmpty) {
-        return;
+        return 0;
       }
 
       // 修复：添加Web墓碑记录
@@ -407,10 +488,10 @@ mixin _DatabaseTrashMixin on _DatabaseServiceBase {
       refreshQuotesStreamForParts();
       notifyListeners();
       notifyLocalDataChangedForParts();
-      return;
+      return targetDeletedIds.length;
     }
 
-    await _executeWithLock('hardDeleteQuotes', () async {
+    return _executeWithLock('hardDeleteQuotes', () async {
       final db = await safeDatabase;
       final now = DateTime.now().toUtc().toIso8601String();
       final mediaCandidates = <String>{};
@@ -461,7 +542,8 @@ mixin _DatabaseTrashMixin on _DatabaseServiceBase {
           try {
             final quote = Quote.fromJson(row);
             return await MediaReferenceService.extractMediaPathsFromQuote(
-                quote);
+              quote,
+            );
           } catch (e, stack) {
             UnifiedLogService.instance.error(
               '提取已删除笔记媒体路径失败',
@@ -509,14 +591,13 @@ mixin _DatabaseTrashMixin on _DatabaseServiceBase {
         final writeBatch = txn.batch();
         for (final id in deletedIdsInTxn) {
           writeBatch.insert(
-            'quote_tombstones',
-            {
-              'quote_id': id,
-              'deleted_at': now,
-              'device_id': null,
-            },
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
+              'quote_tombstones',
+              {
+                'quote_id': id,
+                'deleted_at': now,
+                'device_id': null,
+              },
+              conflictAlgorithm: ConflictAlgorithm.replace);
         }
 
         for (final batchDeletedIds in _chunkIds(deletedIdsInTxn)) {
@@ -535,7 +616,7 @@ mixin _DatabaseTrashMixin on _DatabaseServiceBase {
       });
 
       if (deletedIdsInTxn.isEmpty) {
-        return;
+        return 0;
       }
 
       DatabaseService.onQuoteCachesInvalidate?.call(deletedIdsInTxn.toSet());
@@ -561,6 +642,7 @@ mixin _DatabaseTrashMixin on _DatabaseServiceBase {
       refreshQuotesStreamForParts();
       notifyListeners();
       notifyLocalDataChangedForParts();
+      return deletedIdsInTxn.length;
     });
   }
 

@@ -50,6 +50,7 @@ class QuoteItemWidget extends StatefulWidget {
   final Function() onAskAI;
   final Function()? onGenerateCard;
   final Function()? onExportPdf; // PDF导出回调
+  final VoidCallback? onEnterSelectionMode; // 进入多选模式回调
   final Function()? onCopyText; // 复制文本回调
   final Function()? onFavorite; // 心形按钮点击回调
   final Function()? onLongPressFavorite; // 心形按钮长按回调（清除收藏）
@@ -106,6 +107,7 @@ class QuoteItemWidget extends StatefulWidget {
     required this.onAskAI,
     this.onGenerateCard,
     this.onExportPdf,
+    this.onEnterSelectionMode,
     this.onCopyText,
     this.onFavorite, // 心形按钮点击回调
     this.onLongPressFavorite, // 心形按钮长按回调（清除收藏）
@@ -1573,6 +1575,20 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
               ],
             ),
           ),
+        if (widget.onEnterSelectionMode != null)
+          PopupMenuItem<String>(
+            value: 'multi_select',
+            child: Row(
+              children: [
+                Icon(
+                  Icons.checklist_rounded,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Text(l10n.multiSelectMenu),
+              ],
+            ),
+          ),
         PopupMenuItem<String>(
           value: 'delete',
           child: Row(
@@ -1605,6 +1621,8 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
         } else {
           await _handleCopyText(l10n);
         }
+      case 'multi_select':
+        widget.onEnterSelectionMode?.call();
       case 'delete':
         widget.onDelete();
     }
