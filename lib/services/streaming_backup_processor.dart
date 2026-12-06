@@ -126,7 +126,10 @@ class StreamingBackupProcessor {
 
       final map = _decodeZipJson(dataFile);
       if (validateRestoreSections) {
-        AssistantDataSyncService.validateRestorePayload(map);
+        AssistantDataSyncService.validateRestorePayload(
+          map,
+          requireNotesSection: true,
+        );
       }
 
       if (extractMediaFiles) {

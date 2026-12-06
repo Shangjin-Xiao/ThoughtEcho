@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../gen_l10n/app_localizations.dart';
 import '../models/merge_report.dart';
 import '../services/backup_service.dart';
+import '../services/biometric_service.dart';
 import '../services/large_file_manager.dart';
 import '../utils/app_logger.dart';
 import '../utils/aptabase_helper.dart';
@@ -26,6 +27,12 @@ import 'package:thoughtecho/theme/theme_style.dart';
 /// 支持新版ZIP格式备份（包含媒体文件）和旧版JSON格式兼容
 class BackupRestorePage extends StatefulWidget {
   const BackupRestorePage({super.key});
+
+  @visibleForTesting
+  static Future<FileSaveLocation?> Function({
+    String? suggestedName,
+    List<XTypeGroup>? acceptedTypeGroups,
+  })? debugGetSaveLocation;
 
   @override
   State<BackupRestorePage> createState() => _BackupRestorePageState();
@@ -520,15 +527,26 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
         }
       } else {
         // 桌面平台：选择保存位置
-        final saveLocation = await getSaveLocation(
-          suggestedName: fileName,
-          acceptedTypeGroups: [
-            XTypeGroup(
-              label: _includeMediaFiles ? l10n.zipFile : l10n.jsonFile,
-              extensions: [extension],
-            ),
-          ],
-        );
+        final saveLocationPicker = BackupRestorePage.debugGetSaveLocation;
+        final saveLocation = saveLocationPicker != null
+            ? await saveLocationPicker(
+                suggestedName: fileName,
+                acceptedTypeGroups: [
+                  XTypeGroup(
+                    label: _includeMediaFiles ? l10n.zipFile : l10n.jsonFile,
+                    extensions: [extension],
+                  ),
+                ],
+              )
+            : await getSaveLocation(
+                suggestedName: fileName,
+                acceptedTypeGroups: [
+                  XTypeGroup(
+                    label: _includeMediaFiles ? l10n.zipFile : l10n.jsonFile,
+                    extensions: [extension],
+                  ),
+                ],
+              );
 
         if (saveLocation != null && mounted) {
           final savedToPathMessage = l10n.backupSavedToPath(saveLocation.path);
@@ -573,7 +591,9 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
         String errorMessage = l10n.backupFailedGeneric;
 
         // 针对不同类型的错误提供更友好的提示
-        if (e.toString().contains('OutOfMemoryError') ||
+        if (_isBiometricAuthError(e, l10n)) {
+          errorMessage = l10n.biometricAuthFailed;
+        } else if (e.toString().contains('OutOfMemoryError') ||
             e.toString().contains('内存不足')) {
           errorMessage = l10n.backupFailedOutOfMemory;
         } else if (e.toString().contains('存储空间') ||
@@ -803,7 +823,9 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
         String errorMessage = l10n.restoreFailedGeneric(e.toString());
 
         // 修复：针对不同类型的错误提供更友好的提示
-        if (e.toString().contains('OutOfMemoryError') ||
+        if (_isBiometricAuthError(e, l10n)) {
+          errorMessage = l10n.biometricAuthFailed;
+        } else if (e.toString().contains('OutOfMemoryError') ||
             e.toString().contains('内存不足')) {
           errorMessage = l10n.restoreFailedOutOfMemory;
         } else if (e.toString().contains('存储空间') ||
@@ -815,7 +837,8 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
         } else if (e.toString().contains('cancelled') ||
             e.toString().contains('取消')) {
           errorMessage = l10n.restoreCancelled;
-        } else if (e.toString().contains('无效') ||
+        } else if (e is FormatException ||
+            e.toString().contains('无效') ||
             e.toString().contains('corrupt')) {
           errorMessage = l10n.restoreFailedCorrupt;
         } else if (e.toString().contains('has no column named')) {
@@ -978,6 +1001,11 @@ Details: $e''';
           ),
         ) ??
         false;
+  }
+
+  bool _isBiometricAuthError(Object error, AppLocalizations l10n) {
+    return error is BiometricAuthFailedError ||
+        (error is StateError && error.message == l10n.biometricAuthFailed);
   }
 
   /// 显示成功提示

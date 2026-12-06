@@ -76,13 +76,7 @@ class BackupService {
     cancelToken?.throwIfCancelled();
     // 在读取或写出任何备份数据前统一验证，覆盖备份页面和局域网同步等调用方。
     if (_settingsService.requireBiometricForHidden) {
-      final l10n = resolveAppLocalizations(_settingsService.localeCode);
-      final authenticated = await BiometricService().authenticate(
-        localizedReason: l10n.biometricAuthReason,
-      );
-      if (!authenticated) {
-        throw StateError(l10n.biometricAuthFailed);
-      }
+      await _requireBiometricAuthToken();
     }
 
     // 预先检查内存状态
@@ -447,6 +441,17 @@ class BackupService {
     }
   }
 
+  Future<BiometricAuthToken> _requireBiometricAuthToken() async {
+    final l10n = resolveAppLocalizations(_settingsService.localeCode);
+    final token = await BiometricService().authenticateWithToken(
+      localizedReason: l10n.biometricAuthReason,
+    );
+    if (token == null) {
+      throw BiometricAuthFailedError(l10n.biometricAuthFailed);
+    }
+    return token;
+  }
+
   /// 从备份文件导入数据（增强版，支持大文件安全处理）
   ///
   /// [filePath] - 备份文件的路径 (.zip 或旧版 .json)
@@ -461,6 +466,7 @@ class BackupService {
     CancelToken? cancelToken,
     String? sourceDevice,
   }) async {
+    cancelToken?.throwIfCancelled();
     if (merge && clearExisting) {
       // 合并模式不允许清空现有数据
       logDebug(
@@ -470,7 +476,7 @@ class BackupService {
     }
 
     if (merge) {
-      // 走 LWW 合并路径
+      // 走 LWW 合并路径（本地交互式合并在 importDataWithLWWMerge 入口前置验证）
       return await importDataWithLWWMerge(
         filePath,
         onProgress: onProgress,
@@ -478,12 +484,17 @@ class BackupService {
         sourceDevice: sourceDevice,
       );
     } else {
+      BiometricAuthToken? authToken;
+      if (_settingsService.requireBiometricForHidden) {
+        authToken = await _requireBiometricAuthToken();
+      }
       final stats = await LargeFileManager.executeWithMemoryProtection(
         () async => _performImportWithProtection(
           filePath,
           clearExisting: clearExisting,
           onProgress: onProgress,
           cancelToken: cancelToken,
+          authToken: authToken,
         ),
         operationName: '数据导入',
       );
@@ -510,6 +521,7 @@ class BackupService {
     bool clearExisting = true,
     Function(int current, int total)? onProgress,
     CancelToken? cancelToken,
+    BiometricAuthToken? authToken,
   }) async {
     logDebug('开始导入备份文件: $filePath');
 
@@ -563,6 +575,7 @@ class BackupService {
       backupData,
       clearExisting,
       cancelToken,
+      authToken: authToken,
     );
     onProgress?.call(100, 100);
     return stats;
@@ -572,24 +585,35 @@ class BackupService {
   Future<ImportCleanupStats> _processImportData(
     Map<String, dynamic> backupData,
     bool clearExisting,
-    CancelToken? cancelToken,
-  ) async {
+    CancelToken? cancelToken, {
+    BiometricAuthToken? authToken,
+  }) async {
     logDebug('开始处理导入数据...');
 
     try {
       cancelToken?.throwIfCancelled();
 
+      if (_settingsService.requireBiometricForHidden && authToken == null) {
+        authToken = await _requireBiometricAuthToken();
+      }
+
       // 覆盖恢复前置非破坏性结构预检：在清空/改写任何笔记、设置、AI分析与媒体路径前，
-      // 提前验证 chat 与 agent_memory 容器结构，防止后置校验抛错导致本机原数据被半途抹除。
+      // 提前验证 notes、chat 与 agent_memory 容器结构，防止空 notes 跳过清库或后置校验抛错导致半途抹除。
       if (clearExisting) {
-        AssistantDataSyncService.validateRestorePayload(backupData);
+        AssistantDataSyncService.validateRestorePayload(
+          backupData,
+          requireNotesSection: true,
+        );
       }
 
       // 恢复笔记数据
       Map<String, dynamic>? notesData;
       final rawNotes = backupData['notes'];
-      if (rawNotes is Map && rawNotes.isNotEmpty) {
+      if (rawNotes is Map &&
+          (rawNotes['quotes'] is List || rawNotes['categories'] is List)) {
         notesData = Map<String, dynamic>.from(rawNotes);
+        notesData['categories'] ??= <dynamic>[];
+        notesData['quotes'] ??= <dynamic>[];
       } else if (backupData['quotes'] is List ||
           backupData['categories'] is List) {
         notesData = <String, dynamic>{
@@ -659,7 +683,10 @@ class BackupService {
 
       // 恢复对话记录与长期记忆（旧格式备份无对应键时保持本地不动）
       if (clearExisting) {
-        await _assistantDataSyncService?.restoreSections(backupData);
+        await _assistantDataSyncService?.restoreSections(
+          backupData,
+          authToken: authToken,
+        );
       } else {
         await _assistantDataSyncService?.mergeSections(
           backupData,
@@ -974,6 +1001,11 @@ class BackupService {
     CancelToken? cancelToken,
     String? sourceDevice,
   }) async {
+    cancelToken?.throwIfCancelled();
+    if (sourceDevice == null && _settingsService.requireBiometricForHidden) {
+      await _requireBiometricAuthToken();
+    }
+
     try {
       final result = await LargeFileManager.executeWithMemoryProtection(
         () async => _performLWWImportWithProtection(
