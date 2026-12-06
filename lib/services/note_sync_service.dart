@@ -42,6 +42,18 @@ class SyncIntentApproval {
   const SyncIntentApproval({required this.approved, this.mediaManifest});
 }
 
+/// 目标设备当前正在处理其他同步请求（HTTP 409 Conflict），属于繁忙可重试状态而非协议不支持。
+class SyncPeerBusyException implements Exception {
+  final String message;
+
+  const SyncPeerBusyException([
+    this.message = '目标设备正在处理其他同步请求，请稍后重试',
+  ]);
+
+  @override
+  String toString() => message;
+}
+
 /// 不可变的待审批接收会话快照，用于在确认弹窗同一帧内原子绑定展示元数据与会话标识。
 @immutable
 class ReceiveApprovalSnapshot {
@@ -293,6 +305,7 @@ class NoteSyncService extends ChangeNotifier {
           }
         },
         onSessionFailed: _handleReceiveSessionFailed,
+        onIntentSuperseded: _supersedeIncomingIntent,
         isReceiverBusy: _hasActiveReceiveSession,
         onReceiveProgress: _handleReceiveProgress,
         onReceiveSessionCreated: _handleReceiveSessionCreated,
@@ -702,7 +715,19 @@ class NoteSyncService extends ChangeNotifier {
     } catch (e) {
       _setAwaitingPeerApproval(false);
       if (!_sendCancelled) {
-        _updateSyncStatus(SyncStatus.failed, '发送失败: $e', 0.0);
+        if (e is SyncPeerBusyException) {
+          _updateSyncStatus(SyncStatus.failed, e.message, 0.0);
+        } else if (e
+            .toString()
+            .contains('Failed to prepare upload: ${HttpStatus.conflict}')) {
+          _updateSyncStatus(
+            SyncStatus.failed,
+            '目标设备正在处理其他同步请求，请稍后重试',
+            0.0,
+          );
+        } else {
+          _updateSyncStatus(SyncStatus.failed, '发送失败: $e', 0.0);
+        }
       }
       rethrow;
     } finally {
@@ -796,6 +821,9 @@ class NoteSyncService extends ChangeNotifier {
         options: Options(contentType: Headers.jsonContentType),
         cancelToken: cancelToken,
       );
+      if (response.statusCode == HttpStatus.conflict) {
+        throw const SyncPeerBusyException();
+      }
       if (response.statusCode != HttpStatus.ok) {
         throw Exception('目标设备不支持同步审批 (${response.statusCode})');
       }
@@ -908,11 +936,47 @@ class NoteSyncService extends ChangeNotifier {
 
   void _cancelIncomingApproval(String sessionId) {
     final waiter = _approvalWaiters.remove(sessionId);
-    if (waiter != null && !waiter.isCompleted) waiter.complete(false);
+    final hadPendingWaiter = waiter != null && !waiter.isCompleted;
+    if (hadPendingWaiter) {
+      waiter.complete(false);
+    }
     if (_authorizedReceiveSessionId == sessionId) {
       _authorizedReceiveSessionId = null;
     }
-    if (_currentReceiveSessionId == sessionId) {
+    if (_pendingApprovalSnapshot?.sessionId == sessionId) {
+      _pendingApprovalSnapshot = null;
+    }
+    final isActiveIntentAwaitingPrepare =
+        _currentReceiveSessionId == sessionId &&
+            _localSendServer?.receiveController.getSession(sessionId) == null &&
+            !_mergeInFlight &&
+            _syncStatus != SyncStatus.merging;
+    if ((_awaitingUserApproval &&
+            (_currentReceiveSessionId == sessionId || hadPendingWaiter)) ||
+        isActiveIntentAwaitingPrepare) {
+      _awaitingUserApproval = false;
+      _pendingApprovalSnapshot = null;
+      _authorizedReceiveSessionId = null;
+      if (_currentReceiveSessionId == sessionId) {
+        _currentReceiveSessionId = null;
+        _receiveSenderAlias = null;
+        _pendingReceiveTotalBytes = null;
+        _clearReceiveSenderInfo();
+      }
+      _localSendServer?.clearPeerReservation();
+      _updateSyncStatus(SyncStatus.failed, '对方已取消同步请求', 0.0);
+    }
+  }
+
+  void _supersedeIncomingIntent(String intentId) {
+    final waiter = _approvalWaiters.remove(intentId);
+    if (waiter != null && !waiter.isCompleted) {
+      waiter.complete(false);
+    }
+    if (_currentReceiveSessionId == intentId &&
+        !_mergeInFlight &&
+        _syncStatus != SyncStatus.merging &&
+        _localSendServer?.receiveController.getSession(intentId) == null) {
       _awaitingUserApproval = false;
       _pendingApprovalSnapshot = null;
       _authorizedReceiveSessionId = null;
@@ -920,7 +984,6 @@ class NoteSyncService extends ChangeNotifier {
       _receiveSenderAlias = null;
       _pendingReceiveTotalBytes = null;
       _clearReceiveSenderInfo();
-      _updateSyncStatus(SyncStatus.failed, '对方已取消同步请求', 0.0);
     }
   }
 

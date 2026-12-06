@@ -1934,5 +1934,222 @@ void main() {
         expect(receivedSessionFiles.single.$1, sid);
       },
     );
+
+    test(
+      '/v2/cancel and /v1/cancel invoke onApprovalCancelled only while waiting and onSessionFailed otherwise',
+      () async {
+        final originalOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        addTearDown(() => HttpOverrides.global = originalOverrides);
+
+        final approvalCancelledIds = <String>[];
+        final sessionFailedIds = <String>[];
+        Completer<bool>? pendingApprovalGate;
+        final waitingEntered = Completer<String>();
+
+        final server = LocalSendServer();
+        await server.start(
+          port: 0,
+          bindAddress: InternetAddress.loopbackIPv4,
+          onApprovalCancelled: approvalCancelledIds.add,
+          onSessionFailed: sessionFailedIds.add,
+          onApprovalNeeded: (sid, _, __) {
+            final gate = pendingApprovalGate;
+            if (gate != null) {
+              if (!waitingEntered.isCompleted) {
+                waitingEntered.complete(sid);
+              }
+              return gate.future;
+            }
+            return Future.value(true);
+          },
+        );
+        addTearDown(() async {
+          final gate = pendingApprovalGate;
+          if (gate != null && !gate.isCompleted) {
+            gate.complete(false);
+          }
+          await server.stop();
+        });
+
+        final client = createBoundClient('127.0.0.1');
+        addTearDown(() => client.close(force: true));
+        final port = server.port;
+
+        // 1) Session in waiting status -> /v2/cancel triggers onApprovalCancelled
+        pendingApprovalGate = Completer<bool>();
+        final waitingPrepFuture = postJson(
+          client,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v2/prepare-upload'),
+          {
+            'info': {'alias': 'WaitingSender', 'fingerprint': 'fp-wait'},
+            'files': {
+              'f1': {
+                'id': 'f1',
+                'fileName': 'wait.zip',
+                'size': 4,
+                'fileType': 'application/zip',
+              },
+            },
+          },
+        );
+        final waitingSid = await waitingEntered.future;
+        final (cancelWaitStatus, _) = await postJson(
+          client,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v2/cancel'),
+          {'sessionId': waitingSid},
+        );
+        expect(cancelWaitStatus, HttpStatus.ok);
+        expect(approvalCancelledIds, [waitingSid]);
+        expect(sessionFailedIds, isEmpty);
+        pendingApprovalGate.complete(false);
+        await waitingPrepFuture;
+
+        // 2) Already-approved session (sending) -> /v1/cancel triggers onSessionFailed, NOT onApprovalCancelled
+        pendingApprovalGate = null;
+        final (approvedStatus, approvedBody) = await postJson(
+          client,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v2/prepare-upload'),
+          {
+            'info': {'alias': 'ApprovedSender', 'fingerprint': 'fp-ok'},
+            'files': {
+              'f1': {
+                'id': 'f1',
+                'fileName': 'ok.zip',
+                'size': 4,
+                'fileType': 'application/zip',
+              },
+            },
+          },
+        );
+        expect(approvedStatus, HttpStatus.ok);
+        final sendingSid = approvedBody['sessionId'] as String;
+
+        final (cancelSendingStatus, _) = await postJson(
+          client,
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v1/cancel'),
+          {'sessionId': sendingSid},
+        );
+        expect(cancelSendingStatus, HttpStatus.ok);
+        expect(approvalCancelledIds, [waitingSid]);
+        expect(sessionFailedIds, [sendingSid]);
+      },
+    );
+
+    test(
+      'sync-intent in-flight guard allows same-peer retry supersede and expires stale intents while rejecting other peers with 409',
+      () async {
+        final originalOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        addTearDown(() => HttpOverrides.global = originalOverrides);
+
+        var fakeNow = DateTime.utc(2026, 12, 5, 14, 0, 0);
+        final approvalWaiters = <String, Completer<bool>>{};
+        final supersededIntents = <String>[];
+
+        final server = LocalSendServer(
+          nowProvider: () => fakeNow,
+          intentApprovalTimeout: const Duration(seconds: 45),
+        );
+        await server.start(
+          port: 0,
+          bindAddress: InternetAddress.anyIPv4,
+          onReceiveSessionCreated: (_, __, ___) {},
+          onIntentSuperseded: (intentId) {
+            supersededIntents.add(intentId);
+            final waiter = approvalWaiters.remove(intentId);
+            if (waiter != null && !waiter.isCompleted) {
+              waiter.complete(false);
+            }
+          },
+          onApprovalNeeded: (sid, _, __) {
+            final completer = Completer<bool>();
+            approvalWaiters[sid] = completer;
+            return completer.future;
+          },
+        );
+        addTearDown(() async {
+          for (final w in approvalWaiters.values) {
+            if (!w.isCompleted) w.complete(false);
+          }
+          await server.stop();
+        });
+
+        final port = server.port;
+        final (_, otherIp) = await resolveDistinctIps(port);
+        final peerAClient = createBoundClient('127.0.0.1');
+        final peerBClient = createBoundClient(otherIp);
+        addTearDown(() {
+          peerAClient.close(force: true);
+          peerBClient.close(force: true);
+        });
+
+        // 1) Peer A starts intent-1 (stays pending in onApprovalNeeded)
+        final intent1Future = postJson(
+          peerAClient,
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+          {
+            'intentId': 'intent-peer-a-1',
+            'alias': 'PeerA',
+            'fingerprint': 'fp-peer-a',
+          },
+        );
+        while (!approvalWaiters.containsKey('intent-peer-a-1')) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+
+        // 2) Different peer B (different fingerprint/IP) is rejected with 409 Conflict
+        final (peerBStatus, _) = await postJson(
+          peerBClient,
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+          {
+            'intentId': 'intent-peer-b',
+            'alias': 'PeerB',
+            'fingerprint': 'fp-peer-b',
+          },
+        );
+        expect(peerBStatus, HttpStatus.conflict);
+
+        // 3) Same peer A retries with intent-2 -> supersedes intent-1 without 409
+        final intent2Future = postJson(
+          peerAClient,
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+          {
+            'intentId': 'intent-peer-a-2',
+            'alias': 'PeerA',
+            'fingerprint': 'fp-peer-a',
+          },
+        );
+        while (!approvalWaiters.containsKey('intent-peer-a-2')) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(supersededIntents, ['intent-peer-a-1']);
+        final (intent1Status, intent1Body) = await intent1Future;
+        expect(intent1Status, HttpStatus.ok);
+        expect(intent1Body['approved'], isFalse);
+
+        // 4) Advance clock past intentApprovalTimeout -> stale intent-2 expires so Peer B can proceed
+        fakeNow = fakeNow.add(const Duration(seconds: 46));
+        final peerBAfterExpiryFuture = postJson(
+          peerBClient,
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+          {
+            'intentId': 'intent-peer-b-after-expiry',
+            'alias': 'PeerB',
+            'fingerprint': 'fp-peer-b',
+          },
+        );
+        while (!approvalWaiters.containsKey('intent-peer-b-after-expiry')) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(supersededIntents, ['intent-peer-a-1', 'intent-peer-a-2']);
+        await intent2Future;
+
+        approvalWaiters.remove('intent-peer-b-after-expiry')!.complete(true);
+        final (peerBOkStatus, peerBOkBody) = await peerBAfterExpiryFuture;
+        expect(peerBOkStatus, HttpStatus.ok);
+        expect(peerBOkBody['approved'], isTrue);
+      },
+    );
   });
 }

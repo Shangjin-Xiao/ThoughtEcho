@@ -4,11 +4,27 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'constants.dart';
+import 'models/session_status.dart';
 import 'receive_controller.dart';
 import 'package:flutter/foundation.dart';
 
 import 'package:thoughtecho/services/media_sync_manifest.dart';
 import 'package:thoughtecho/utils/app_logger.dart';
+
+class _ActiveSyncIntent {
+  final String intentId;
+  final String remoteIp;
+  final String? fingerprint;
+  final DateTime startedAt;
+  bool superseded = false;
+
+  _ActiveSyncIntent({
+    required this.intentId,
+    required this.remoteIp,
+    required this.fingerprint,
+    required this.startedAt,
+  });
+}
 
 /// Simple HTTP server for LocalSend protocol
 /// Based on LocalSend's server but simplified for ThoughtEcho
@@ -20,9 +36,9 @@ class LocalSendServer {
   final Map<String, String> _cancelledIntentIps = {};
   final DateTime Function() _now;
   final Duration intentReservationTimeout;
+  final Duration intentApprovalTimeout;
 
-  bool _syncIntentInFlight = false;
-  String? _activeIntentIp;
+  _ActiveSyncIntent? _activeIntent;
   String? _reservedPeerIp;
   String? _reservedIntentId;
   DateTime? _reservedUntil;
@@ -34,6 +50,8 @@ class LocalSendServer {
   Future<bool> Function(String sessionId, int totalBytes, String senderAlias)?
       _onApprovalNeeded;
   void Function(String sessionId)? _onApprovalCancelled;
+  void Function(String sessionId)? _onSessionFailed;
+  void Function(String intentId)? _onIntentSuperseded;
   Future<MediaSyncManifest> Function()? _onMediaManifestRequested;
   void Function(
     String sessionId,
@@ -46,10 +64,46 @@ class LocalSendServer {
     @visibleForTesting DateTime Function()? nowProvider,
     @visibleForTesting
     this.intentReservationTimeout = const Duration(seconds: 60),
+    @visibleForTesting this.intentApprovalTimeout = const Duration(minutes: 2),
   }) : _now = nowProvider ?? DateTime.now;
 
   bool get isRunning => _isRunning;
   int get port => _port;
+
+  _ActiveSyncIntent? _getActiveSyncIntent() {
+    final active = _activeIntent;
+    if (active == null) return null;
+    if (_now().difference(active.startedAt) > intentApprovalTimeout) {
+      active.superseded = true;
+      _activeIntent = null;
+      _onIntentSuperseded?.call(active.intentId);
+      return null;
+    }
+    return active;
+  }
+
+  bool _canSamePeerSupersedeIntent(
+    _ActiveSyncIntent active,
+    String incomingIp,
+    String? incomingFingerprint,
+  ) {
+    if (active.remoteIp != incomingIp) return false;
+    final normalizedIncomingFp = incomingFingerprint?.trim();
+    if (active.fingerprint != null && active.fingerprint!.isNotEmpty) {
+      return normalizedIncomingFp != null &&
+          normalizedIncomingFp.isNotEmpty &&
+          normalizedIncomingFp == active.fingerprint;
+    }
+    return true;
+  }
+
+  void _supersedeActiveIntent(_ActiveSyncIntent active) {
+    active.superseded = true;
+    if (identical(_activeIntent, active)) {
+      _activeIntent = null;
+    }
+    _onIntentSuperseded?.call(active.intentId);
+  }
 
   bool _hasActivePeerReservation() {
     if (_reservedPeerIp == null || _reservedUntil == null) {
@@ -79,6 +133,7 @@ class LocalSendServer {
     FutureOr<void> Function(String sessionId, String filePath)?
         onSessionFileReceived,
     void Function(String sessionId)? onSessionFailed,
+    void Function(String intentId)? onIntentSuperseded,
     bool Function()? isReceiverBusy,
     Function(int received, int total)? onReceiveProgress,
     Function(String sessionId, int totalBytes, String senderAlias)?
@@ -107,10 +162,11 @@ class LocalSendServer {
     _onReceiveSessionCreated = onReceiveSessionCreated;
     _onApprovalNeeded = onApprovalNeeded;
     _onApprovalCancelled = onApprovalCancelled;
+    _onSessionFailed = onSessionFailed;
+    _onIntentSuperseded = onIntentSuperseded;
     _onMediaManifestRequested = onMediaManifestRequested;
     _onSenderInfoReceived = onSenderInfoReceived;
-    _syncIntentInFlight = false;
-    _activeIntentIp = null;
+    _activeIntent = null;
     clearPeerReservation();
     _cancelledIntentIps.clear();
 
@@ -195,8 +251,9 @@ class LocalSendServer {
     try {
       await _server?.close(force: true);
       _server = null;
-      _syncIntentInFlight = false;
-      _activeIntentIp = null;
+      _activeIntent = null;
+      _onSessionFailed = null;
+      _onIntentSuperseded = null;
       clearPeerReservation();
       _cancelledIntentIps.clear();
       _receiveController.dispose();
@@ -308,8 +365,9 @@ class LocalSendServer {
             statusCode = HttpStatus.badRequest;
             responseData = {'error': 'missing intentId'};
           } else {
-            final activeIpMismatch = _activeIntentIp != null &&
-                _activeIntentIp != normalizedRemoteIp;
+            final activeIntent = _getActiveSyncIntent();
+            final activeIpMismatch = activeIntent != null &&
+                activeIntent.remoteIp != normalizedRemoteIp;
             final reservedIpMismatch = _hasActivePeerReservation() &&
                 _reservedPeerIp != normalizedRemoteIp;
             if (activeIpMismatch || reservedIpMismatch) {
@@ -324,6 +382,12 @@ class LocalSendServer {
                 _cancelledIntentIps.remove(_cancelledIntentIps.keys.first);
               }
               _cancelledIntentIps[intentId] = normalizedRemoteIp;
+              if (activeIntent != null &&
+                  activeIntent.remoteIp == normalizedRemoteIp &&
+                  activeIntent.intentId == intentId) {
+                activeIntent.superseded = true;
+                _activeIntent = null;
+              }
               if (_hasActivePeerReservation() &&
                   _reservedPeerIp == normalizedRemoteIp &&
                   (_reservedIntentId == null ||
@@ -347,9 +411,50 @@ class LocalSendServer {
           } catch (e) {
             logDebug('[LocalSendServer] JSON decode failed: $e');
           }
+          final senderAlias = req['alias'] as String? ?? '对方';
+          final requestedIntentId = req['intentId'];
+          final tempId =
+              requestedIntentId is String && requestedIntentId.trim().isNotEmpty
+                  ? requestedIntentId
+                  : 'intent_${_now().millisecondsSinceEpoch}';
+          final senderIp = normalizedRemoteIp;
+          int? parsedReqPort;
+          final rawPort = req['port'];
+          if (rawPort is int) {
+            parsedReqPort = rawPort;
+          } else if (rawPort is num && rawPort == rawPort.toInt()) {
+            parsedReqPort = rawPort.toInt();
+          } else if (rawPort is String) {
+            parsedReqPort = int.tryParse(rawPort.trim());
+          }
+          final senderPort = (parsedReqPort != null &&
+                  parsedReqPort >= 1 &&
+                  parsedReqPort <= 65535)
+              ? parsedReqPort
+              : null;
+          final rawFingerprint = req['fingerprint']?.toString().trim();
+          final senderFingerprint =
+              (rawFingerprint != null && rawFingerprint.isNotEmpty)
+                  ? rawFingerprint
+                  : null;
+
           final reservedForOtherPeer = _hasActivePeerReservation() &&
               _reservedPeerIp != normalizedRemoteIp;
-          if (_syncIntentInFlight ||
+          final existingIntent = _getActiveSyncIntent();
+          final canSupersedeExistingIntent = existingIntent != null &&
+              !reservedForOtherPeer &&
+              _canSamePeerSupersedeIntent(
+                existingIntent,
+                senderIp,
+                senderFingerprint,
+              );
+          if (canSupersedeExistingIntent) {
+            _supersedeActiveIntent(existingIntent);
+          }
+          final blockedByOtherIntent =
+              existingIntent != null && !canSupersedeExistingIntent;
+
+          if (blockedByOtherIntent ||
               reservedForOtherPeer ||
               _receiveController.isBusy(incomingRemoteIp: normalizedRemoteIp)) {
             logSecurity(
@@ -359,35 +464,13 @@ class LocalSendServer {
             statusCode = HttpStatus.conflict;
             responseData = {'error': 'Receiver is busy with another session'};
           } else {
-            final senderAlias = req['alias'] as String? ?? '对方';
-            final requestedIntentId = req['intentId'];
-            final tempId = requestedIntentId is String &&
-                    requestedIntentId.trim().isNotEmpty
-                ? requestedIntentId
-                : 'intent_${_now().millisecondsSinceEpoch}';
-            final senderIp = normalizedRemoteIp;
-            int? parsedReqPort;
-            final rawPort = req['port'];
-            if (rawPort is int) {
-              parsedReqPort = rawPort;
-            } else if (rawPort is num && rawPort == rawPort.toInt()) {
-              parsedReqPort = rawPort.toInt();
-            } else if (rawPort is String) {
-              parsedReqPort = int.tryParse(rawPort.trim());
-            }
-            final senderPort = (parsedReqPort != null &&
-                    parsedReqPort >= 1 &&
-                    parsedReqPort <= 65535)
-                ? parsedReqPort
-                : null;
-            final rawFingerprint = req['fingerprint']?.toString().trim();
-            final senderFingerprint =
-                (rawFingerprint != null && rawFingerprint.isNotEmpty)
-                    ? rawFingerprint
-                    : null;
-
-            _syncIntentInFlight = true;
-            _activeIntentIp = senderIp;
+            final currentIntent = _ActiveSyncIntent(
+              intentId: tempId,
+              remoteIp: senderIp,
+              fingerprint: senderFingerprint,
+              startedAt: _now(),
+            );
+            _activeIntent = currentIntent;
             try {
               bool approved = true;
               final cancelledByIp = _cancelledIntentIps[tempId];
@@ -427,17 +510,25 @@ class LocalSendServer {
                   }
                 }
               }
-              if (approved && _cancelledIntentIps[tempId] == senderIp) {
-                _cancelledIntentIps.remove(tempId);
+              if (currentIntent.superseded) {
                 approved = false;
+              } else {
+                if (approved && _cancelledIntentIps[tempId] == senderIp) {
+                  _cancelledIntentIps.remove(tempId);
+                  approved = false;
+                }
+                if (approved) {
+                  _reservedPeerIp = senderIp;
+                  _reservedIntentId = tempId;
+                  _reservedUntil = _now().add(intentReservationTimeout);
+                } else if (_reservedPeerIp == senderIp &&
+                    (_reservedIntentId == null ||
+                        _reservedIntentId == tempId)) {
+                  clearPeerReservation();
+                }
               }
-              if (approved) {
-                _reservedPeerIp = senderIp;
-                _reservedIntentId = tempId;
-                _reservedUntil = _now().add(intentReservationTimeout);
-              } else if (_reservedPeerIp == senderIp &&
-                  (_reservedIntentId == null || _reservedIntentId == tempId)) {
-                clearPeerReservation();
+              if (identical(_activeIntent, currentIntent)) {
+                _activeIntent = null;
               }
               MediaSyncManifest? mediaManifest;
               if (approved && _onMediaManifestRequested != null) {
@@ -450,11 +541,12 @@ class LocalSendServer {
                   );
                 }
               }
-              if (_cancelledIntentIps[tempId] == senderIp) {
+              if (currentIntent.superseded ||
+                  _cancelledIntentIps[tempId] == senderIp) {
                 _cancelledIntentIps.remove(tempId);
                 approved = false;
                 mediaManifest = null;
-                if (_reservedIntentId == tempId) {
+                if (!currentIntent.superseded && _reservedIntentId == tempId) {
                   clearPeerReservation();
                 }
               }
@@ -464,8 +556,9 @@ class LocalSendServer {
                   'mediaManifest': mediaManifest.toJson(),
               };
             } finally {
-              _syncIntentInFlight = false;
-              _activeIntentIp = null;
+              if (identical(_activeIntent, currentIntent)) {
+                _activeIntent = null;
+              }
             }
           }
         } else if ((path == '/api/localsend/v2/prepare-upload' ||
@@ -479,11 +572,17 @@ class LocalSendServer {
             source: 'LocalSend',
           );
 
+          final preDecodeIntent = _getActiveSyncIntent();
           final reservedForOtherPeer = _hasActivePeerReservation() &&
               _reservedPeerIp != normalizedRemoteIp;
-          if (_syncIntentInFlight ||
+          final blockedPreDecode = (preDecodeIntent != null &&
+                  preDecodeIntent.remoteIp != normalizedRemoteIp) ||
               reservedForOtherPeer ||
-              _receiveController.isBusy(incomingRemoteIp: normalizedRemoteIp)) {
+              (preDecodeIntent == null &&
+                  _receiveController.isBusy(
+                    incomingRemoteIp: normalizedRemoteIp,
+                  ));
+          if (blockedPreDecode) {
             logSecurity(
               'prepare_busy_rejected remote=$normalizedRemoteIp path=$path',
               source: 'LocalSend',
@@ -494,9 +593,27 @@ class LocalSendServer {
             final requestData = await Isolate.run(
               () => jsonDecode(bodyString) as Map<String, dynamic>,
             );
-            if (_syncIntentInFlight ||
-                (_hasActivePeerReservation() &&
-                    _reservedPeerIp != normalizedRemoteIp) ||
+            final rawInfo = requestData['info'];
+            final incomingFingerprint = rawInfo is Map
+                ? rawInfo['fingerprint']?.toString().trim()
+                : null;
+            final postDecodeIntent = _getActiveSyncIntent();
+            final reservedOtherPostDecode = _hasActivePeerReservation() &&
+                _reservedPeerIp != normalizedRemoteIp;
+            final canSupersedePostDecode = postDecodeIntent != null &&
+                !reservedOtherPostDecode &&
+                _canSamePeerSupersedeIntent(
+                  postDecodeIntent,
+                  normalizedRemoteIp,
+                  incomingFingerprint,
+                );
+            if (canSupersedePostDecode) {
+              _supersedeActiveIntent(postDecodeIntent);
+            }
+            final blockedByIntentPostDecode =
+                postDecodeIntent != null && !canSupersedePostDecode;
+            if (blockedByIntentPostDecode ||
+                reservedOtherPostDecode ||
                 _receiveController.isBusy(
                   incomingRemoteIp: normalizedRemoteIp,
                 )) {
@@ -573,8 +690,10 @@ class LocalSendServer {
             }
           }
         } else {
-          // 取消会话接口（简化版）
-          if (path == '/api/localsend/v2/cancel' && request.method == 'POST') {
+          // 取消会话接口（兼容 v2 与 v1）
+          if ((path == '/api/localsend/v2/cancel' ||
+                  path == '/api/localsend/v1/cancel') &&
+              request.method == 'POST') {
             try {
               final bodyBytes = await _readLimitedBody(request);
               final body = utf8.decode(bodyBytes).trim();
@@ -589,14 +708,23 @@ class LocalSendServer {
                 }
               }
               if (sessionId != null && sessionId.isNotEmpty) {
+                final existingSession = _receiveController.getSession(
+                  sessionId,
+                );
+                final wasWaitingApproval =
+                    existingSession?.status == SessionStatus.waiting;
                 _receiveController.cancelSession(
                   sessionId,
                   remoteIp: normalizedRemoteIp,
                 );
-                _onApprovalCancelled?.call(sessionId);
+                if (wasWaitingApproval) {
+                  _onApprovalCancelled?.call(sessionId);
+                } else {
+                  _onSessionFailed?.call(sessionId);
+                }
                 responseData = {'ok': true};
                 logInfo(
-                  'cancel_marked session=$sessionId',
+                  'cancel_marked session=$sessionId wasWaiting=$wasWaitingApproval',
                   source: 'LocalSend',
                 );
               } else {
