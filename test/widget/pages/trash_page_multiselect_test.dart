@@ -51,6 +51,11 @@ class _FakeBatchTrashDb extends ChangeNotifier implements DatabaseService {
   final List<Quote> _quotes;
   final List<List<String>> restoredBatches = [];
   final List<List<String>> permanentlyDeletedBatches = [];
+  int getDeletedQuotesCalls = 0;
+
+  void simulateExternalClear(Iterable<String> ids) {
+    _quotes.removeWhere((q) => ids.contains(q.id));
+  }
 
   @override
   Stream<List<NoteTag>> watchTags() => Stream.value(const <NoteTag>[]);
@@ -61,6 +66,7 @@ class _FakeBatchTrashDb extends ChangeNotifier implements DatabaseService {
     int limit = 20,
     String orderBy = 'deleted_at DESC',
   }) async {
+    getDeletedQuotesCalls++;
     if (offset >= _quotes.length) return const [];
     final end = (offset + limit).clamp(0, _quotes.length);
     return _quotes.sublist(offset, end);
@@ -200,5 +206,61 @@ void main() {
     expect(db.permanentlyDeletedBatches.single, ['q1']);
     expect(find.text('回收站笔记一'), findsNothing);
     expect(find.text('回收站笔记二'), findsOneWidget);
+  });
+
+  testWidgets('reloads trash list and shows info when batch restore returns 0',
+      (tester) async {
+    final db = _FakeBatchTrashDb(sampleQuotes());
+    final settings = _FakeSettingsService();
+
+    await tester.pumpWidget(_wrapTrashPage(db: db, settings: settings));
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('回收站笔记一'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1 项'), findsOneWidget);
+
+    // 模拟选中条目已被后台清理或另一途径恢复
+    db.simulateExternalClear(['q1']);
+    final callsBefore = db.getDeletedQuotesCalls;
+
+    await tester.tap(find.byKey(const ValueKey('trash_batch_action_restore')));
+    await tester.pumpAndSettle();
+
+    expect(db.restoredBatches, hasLength(1));
+    expect(db.getDeletedQuotesCalls, greaterThan(callsBefore));
+    expect(find.text('回收站笔记一'), findsNothing);
+    expect(find.text('回收站笔记二'), findsOneWidget);
+    expect(find.text('已恢复 0 条笔记'), findsOneWidget);
+  });
+
+  testWidgets(
+      'reloads trash list and shows info when batch permanent delete returns 0',
+      (tester) async {
+    final db = _FakeBatchTrashDb(sampleQuotes());
+    final settings = _FakeSettingsService();
+
+    await tester.pumpWidget(_wrapTrashPage(db: db, settings: settings));
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('回收站笔记一'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('trash_batch_action_delete')));
+    await tester.pumpAndSettle();
+
+    // 模拟确认前条目已被后台清理
+    db.simulateExternalClear(['q1']);
+    final callsBefore = db.getDeletedQuotesCalls;
+
+    await tester
+        .tap(find.byKey(const ValueKey('trash_batch_delete_confirm_button')));
+    await tester.pumpAndSettle();
+
+    expect(db.permanentlyDeletedBatches, hasLength(1));
+    expect(db.getDeletedQuotesCalls, greaterThan(callsBefore));
+    expect(find.text('回收站笔记一'), findsNothing);
+    expect(find.text('回收站笔记二'), findsOneWidget);
+    expect(find.text('已永久删除 0 条笔记'), findsOneWidget);
   });
 }

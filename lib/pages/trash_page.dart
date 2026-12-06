@@ -235,6 +235,25 @@ class _TrashPageState extends State<TrashPage> {
     _selectionController.toggleSelectAll(_loadedTrashIds());
   }
 
+  Future<void> _reconcileTrashAfterBatch(
+    List<String> selectedIds, {
+    required int affectedCount,
+  }) async {
+    if (affectedCount == selectedIds.length) {
+      late final bool shouldLoadNextPage;
+      setState(() {
+        shouldLoadNextPage = _removeQuotesFromTrash(
+          selectedIds.toSet(),
+          affectedCount: affectedCount,
+        );
+      });
+      await _loadNextPageIfVisibleListWasDrained(shouldLoadNextPage);
+      return;
+    }
+    // 部分或全部条目已通过其他途径恢复/清除，或因墓碑被跳过，重新加载以保证列表精确一致
+    await _loadTrashQuotes(reset: true);
+  }
+
   Future<void> _batchRestoreSelected() async {
     if (_isRunningAction ||
         _isLoadingMore ||
@@ -254,22 +273,15 @@ class _TrashPageState extends State<TrashPage> {
           await context.read<DatabaseService>().batchRestoreQuotes(selectedIds);
       if (!mounted) return;
       _selectionController.exit();
+      await _reconcileTrashAfterBatch(
+        selectedIds,
+        affectedCount: restoredCount,
+      );
+      if (!mounted) return;
       if (restoredCount > 0) {
-        if (restoredCount == selectedIds.length) {
-          late final bool shouldLoadNextPage;
-          setState(() {
-            shouldLoadNextPage = _removeQuotesFromTrash(
-              selectedIds.toSet(),
-              affectedCount: restoredCount,
-            );
-          });
-          await _loadNextPageIfVisibleListWasDrained(shouldLoadNextPage);
-        } else {
-          // 部分条目标记了墓碑或状态变化被数据库跳过，重新加载以保证列表精确一致
-          await _loadTrashQuotes(reset: true);
-        }
-        if (!mounted) return;
         AppSnackBar.success(context, l10n.batchRestoredCount(restoredCount));
+      } else {
+        AppSnackBar.info(context, l10n.batchRestoredCount(0));
       }
     } catch (e, stackTrace) {
       logError(
@@ -332,24 +344,18 @@ class _TrashPageState extends State<TrashPage> {
           .batchPermanentlyDeleteQuotes(selectedIds);
       if (!mounted) return;
       _selectionController.exit();
+      await _reconcileTrashAfterBatch(
+        selectedIds,
+        affectedCount: deletedCount,
+      );
+      if (!mounted) return;
       if (deletedCount > 0) {
-        if (deletedCount == selectedIds.length) {
-          late final bool shouldLoadNextPage;
-          setState(() {
-            shouldLoadNextPage = _removeQuotesFromTrash(
-              selectedIds.toSet(),
-              affectedCount: deletedCount,
-            );
-          });
-          await _loadNextPageIfVisibleListWasDrained(shouldLoadNextPage);
-        } else {
-          await _loadTrashQuotes(reset: true);
-        }
-        if (!mounted) return;
         AppSnackBar.success(
           context,
           l10n.batchPermanentlyDeletedCount(deletedCount),
         );
+      } else {
+        AppSnackBar.info(context, l10n.batchPermanentlyDeletedCount(0));
       }
     } catch (e, stackTrace) {
       logError(
