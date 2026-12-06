@@ -6,7 +6,6 @@
 import 'dart:async' as _i9;
 import 'dart:ui' as _i12;
 
-import 'package:listen/src/listen.dart' as _i13;
 import 'package:mockito/mockito.dart' as _i1;
 import 'package:mockito/src/dummies.dart' as _i7;
 import 'package:thoughtecho/services/ai_analysis_database_service.dart' as _i5;
@@ -25,7 +24,6 @@ import 'package:thoughtecho/services/settings_service.dart' as _i4;
 // ignore_for_file: comment_references
 // ignore_for_file: deprecated_member_use
 // ignore_for_file: deprecated_member_use_from_same_package
-// ignore_for_file: experimental_member_use
 // ignore_for_file: implementation_imports
 // ignore_for_file: invalid_use_of_visible_for_testing_member
 // ignore_for_file: must_be_immutable
@@ -427,7 +425,7 @@ class MockNoteSyncService extends _i1.Mock implements _i6.NoteSyncService {
       );
 
   @override
-  void addListener(_i13.VoidCallback? listener) => super.noSuchMethod(
+  void addListener(_i12.VoidCallback? listener) => super.noSuchMethod(
         Invocation.method(
           #addListener,
           [listener],
@@ -436,7 +434,7 @@ class MockNoteSyncService extends _i1.Mock implements _i6.NoteSyncService {
       );
 
   @override
-  void removeListener(_i13.VoidCallback? listener) => super.noSuchMethod(
+  void removeListener(_i12.VoidCallback? listener) => super.noSuchMethod(
         Invocation.method(
           #removeListener,
           [listener],
