@@ -139,6 +139,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   late final HomePageController _pageController;
 
   // 新增：NoteListView的全局Key
+  final ValueNotifier<bool> _noteSelectionModeNotifier =
+      ValueNotifier<bool>(false);
   final GlobalKey<NoteListViewState> _noteListViewKey =
       GlobalKey<NoteListViewState>();
   final GlobalKey<DailyQuoteViewState> _dailyQuoteViewKey =
@@ -346,6 +348,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _smartPushService?.removeListener(_onSmartPushServiceChanged);
     _guideCoordinator.dispose();
     _targetNavigation.dispose();
+    _noteSelectionModeNotifier.dispose();
     _noteMutationActions.dispose();
     _pageController
       ..removeListener(_onPageStateChanged)
@@ -611,6 +614,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // 切换到笔记列表时刷新标签
   void _onTabChanged(int index) {
+    if (index != 1 && _noteSelectionModeNotifier.value) {
+      _noteListViewKey.currentState?.exitSelectionMode();
+    }
     _pageController.selectPage(index);
 
     // 当切换到笔记列表页时，重新加载标签
@@ -1021,6 +1027,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       onLongPressFavorite: showFavoriteButton
                           ? _handleLongPressFavorite
                           : null, // 长按清除收藏
+                      onSelectionModeChanged: (isSelectionMode) {
+                        if (!mounted ||
+                            _noteSelectionModeNotifier.value ==
+                                isSelectionMode) {
+                          return;
+                        }
+                        _noteSelectionModeNotifier.value = isSelectionMode;
+                      },
                       isLoadingTags: _pageController.isLoadingTags, // 传递标签加载状态
                       selectedWeathers: _pageController.selectedWeathers,
                       selectedDayPeriods: _pageController.selectedDayPeriods,
@@ -1049,29 +1063,38 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             SettingsPage(key: _settingsPageKey),
           ],
         ),
-        floatingActionButton: Semantics(
-          button: true,
-          label: '${l10n.add} / ${l10n.voiceInputTitle}',
-          child: GestureDetector(
-            onLongPressStart: (_) => _onFABLongPress(),
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(shape.fabRadius),
-                boxShadow: shape.accentShadow,
-              ),
-              child: FloatingActionButton(
-                heroTag: 'homePageFAB',
-                tooltip: '${l10n.add} / ${l10n.voiceInputTitle}',
-                onPressed: _onFABTap,
-                elevation: 0,
-                backgroundColor: theme
-                    .floatingActionButtonTheme.backgroundColor, // 使用主题定义的颜色
-                foregroundColor: theme
-                    .floatingActionButtonTheme.foregroundColor, // 使用主题定义的颜色
-                shape: RoundedRectangleBorder(
+        floatingActionButton: ValueListenableBuilder<bool>(
+          valueListenable: _noteSelectionModeNotifier,
+          builder: (context, isSelectionMode, child) {
+            if (isSelectionMode && _pageController.currentIndex == 1) {
+              return const SizedBox.shrink();
+            }
+            return child!;
+          },
+          child: Semantics(
+            button: true,
+            label: '${l10n.add} / ${l10n.voiceInputTitle}',
+            child: GestureDetector(
+              onLongPressStart: (_) => _onFABLongPress(),
+              child: Container(
+                decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(shape.fabRadius),
+                  boxShadow: shape.accentShadow,
                 ),
-                child: const Icon(Icons.add, size: 28),
+                child: FloatingActionButton(
+                  heroTag: 'homePageFAB',
+                  tooltip: '${l10n.add} / ${l10n.voiceInputTitle}',
+                  onPressed: _onFABTap,
+                  elevation: 0,
+                  backgroundColor: theme
+                      .floatingActionButtonTheme.backgroundColor, // 使用主题定义的颜色
+                  foregroundColor: theme
+                      .floatingActionButtonTheme.foregroundColor, // 使用主题定义的颜色
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(shape.fabRadius),
+                  ),
+                  child: const Icon(Icons.add, size: 28),
+                ),
               ),
             ),
           ),

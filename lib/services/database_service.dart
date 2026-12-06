@@ -119,10 +119,7 @@ class _PaginationCoordinatorState {
       !controller.isClosed &&
       identical(deliveredQuotesController, controller);
 
-  void beginRefill({
-    required List<Quote> quotes,
-    required bool hasMore,
-  }) {
+  void beginRefill({required List<Quote> quotes, required bool hasMore}) {
     if (!isRefillInProgress) {
       isRefillInProgress = true;
       refillBaselineQuotes = List<Quote>.unmodifiable(quotes);
@@ -262,6 +259,17 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
     bool includeDeleted = false,
   });
   Future<void> deleteQuote(String id);
+
+  /// 批量软删除多条活跃笔记到回收站，返回实际被移入回收站的笔记 ID 列表。
+  Future<List<String>> batchSoftDeleteQuotes(List<String> ids);
+
+  /// 批量增量添加或移除多条活跃笔记的标签（绝不覆盖原有其他标签，也不修改正文/媒体）。
+  /// 返回实际更新的活跃笔记数量。
+  Future<int> batchUpdateQuoteTags({
+    required List<String> quoteIds,
+    List<String> addTagIds = const [],
+    List<String> removeTagIds = const [],
+  });
   Future<List<Quote>> searchQuotesByContent(
     String query, {
     bool includeDeleted = false,
@@ -354,8 +362,14 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
   /// 从回收站恢复指定笔记
   Future<void> restoreQuote(String id);
 
+  /// 批量从回收站恢复多条笔记，返回实际恢复的条数。
+  Future<int> batchRestoreQuotes(List<String> ids);
+
   /// 永久删除指定笔记（不可恢复）
   Future<void> permanentlyDeleteQuote(String id);
+
+  /// 批量永久删除回收站中的多条笔记（不可恢复），返回实际永久删除的条数。
+  Future<int> batchPermanentlyDeleteQuotes(List<String> ids);
 
   /// 清空回收站（永久删除所有已删除笔记）
   Future<void> emptyTrash();

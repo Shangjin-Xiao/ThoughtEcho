@@ -5146,5 +5146,104 @@
         "type": "String"
       }
     }
-  }
+  },
+  "multiSelectMenu": "Select",
+  "selectionModeCount": "{count} selected",
+  "@selectionModeCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "selectAllLoaded": "Select all loaded notes",
+  "deselectAllLoaded": "Deselect loaded",
+  "batchActionTags": "Tags",
+  "batchActionCopy": "Copy",
+  "batchActionDelete": "Delete",
+  "batchActionExportPdf": "PDF",
+  "batchActionRestore": "Restore",
+  "batchActionPermanentlyDelete": "Delete forever",
+  "batchMovedToTrash": "{count, plural, =1{Moved 1 note to trash} other{Moved {count} notes to trash}}",
+  "@batchMovedToTrash": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchRestoredCount": "{count, plural, =1{Restored 1 note} other{Restored {count} notes}}",
+  "@batchRestoredCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchPermanentlyDeletedCount": "{count, plural, =1{Permanently deleted 1 note} other{Permanently deleted {count} notes}}",
+  "@batchPermanentlyDeletedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchPermanentlyDeleteTitle": "{count, plural, =1{Permanently delete 1 note} other{Permanently delete {count} notes}}",
+  "@batchPermanentlyDeleteTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchPermanentlyDeleteConfirmation": "{count, plural, =1{Permanently delete the selected note? This cannot be undone, and unreferenced linked attachments may also be removed.} other{Permanently delete the {count} selected notes? This cannot be undone, and unreferenced linked attachments may also be removed.}}",
+  "@batchPermanentlyDeleteConfirmation": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchCopiedCount": "{count, plural, =1{Copied text from 1 note} other{Copied text from {count} notes}}",
+  "@batchCopiedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchCopyNoText": "Selected notes have no text to copy",
+  "batchEditTagsTitle": "{count, plural, =1{Edit tags (1 note)} other{Edit tags ({count} notes)}}",
+  "@batchEditTagsTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchTagModeAdd": "Add tags",
+  "batchTagModeRemove": "Remove tags",
+  "batchTagAddHint": "Selected tags will be added to the selected notes without replacing existing tags.",
+  "batchTagRemoveHint": "Selected tags will be removed from the selected notes without affecting other tags.",
+  "batchTagEmptyHint": "No tags available",
+  "batchTagApplyButton": "Apply changes",
+  "batchTagsUpdated": "{count, plural, =1{Updated tags for 1 note} other{Updated tags for {count} notes}}",
+  "@batchTagsUpdated": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchTagSelectAtLeastOne": "Please select at least one tag",
+  "batchOperationFailed": "Batch operation failed: {error}",
+  "@batchOperationFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "selectionCardSelectedSemantic": "Selected",
+  "selectionCardUnselectedSemantic": "Not selected"
 }

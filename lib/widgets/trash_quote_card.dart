@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../gen_l10n/app_localizations.dart';
 import '../models/note_tag.dart';
 import '../models/quote_model.dart';
+import '../theme/theme_style.dart';
 import 'quote_item_widget.dart';
 
 enum TrashQuoteCardAction { restore, permanentlyDelete }
@@ -13,6 +15,10 @@ class TrashQuoteCard extends StatefulWidget {
   final bool actionsEnabled;
   final ValueChanged<TrashQuoteCardAction>? onActionSelected;
   final Map<String, NoteTag> tagMap;
+  final bool selectionMode;
+  final bool isSelected;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onToggleSelection;
 
   const TrashQuoteCard({
     super.key,
@@ -22,6 +28,10 @@ class TrashQuoteCard extends StatefulWidget {
     required this.actionsEnabled,
     required this.tagMap,
     this.onActionSelected,
+    this.selectionMode = false,
+    this.isSelected = false,
+    this.onLongPress,
+    this.onToggleSelection,
   });
 
   @override
@@ -33,7 +43,10 @@ class _TrashQuoteCardState extends State<TrashQuoteCard> {
 
   @override
   Widget build(BuildContext context) {
-    return QuoteItemWidget(
+    final l10n = AppLocalizations.of(context);
+    final shape = AppShapeTokens.of(context);
+
+    final Widget item = QuoteItemWidget(
       quote: widget.quote,
       tagMap: widget.tagMap,
       isExpanded: _isExpanded,
@@ -50,7 +63,9 @@ class _TrashQuoteCardState extends State<TrashQuoteCard> {
       isTrashMode: true,
       trashDeletedAtText: widget.deletedAtText,
       trashRemainingDaysText: widget.remainingDaysText,
-      trashActionsEnabled: widget.actionsEnabled,
+      trashActionsEnabled: widget.actionsEnabled && !widget.selectionMode,
+      isSelected: widget.isSelected,
+      selectionMode: widget.selectionMode,
       onRestore: () {
         if (widget.onActionSelected != null) {
           widget.onActionSelected!(TrashQuoteCardAction.restore);
@@ -61,6 +76,45 @@ class _TrashQuoteCardState extends State<TrashQuoteCard> {
           widget.onActionSelected!(TrashQuoteCardAction.permanentlyDelete);
         }
       },
+    );
+
+    if (widget.selectionMode) {
+      return Semantics(
+        selected: widget.isSelected,
+        hint: widget.isSelected
+            ? l10n.selectionCardSelectedSemantic
+            : l10n.selectionCardUnselectedSemantic,
+        child: Stack(
+          children: [
+            item,
+            Positioned.fill(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: QuoteItemWidget.defaultCardMarginVertical,
+                ),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    onTap: widget.onToggleSelection,
+                    borderRadius: BorderRadius.circular(shape.cardRadius),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (widget.onLongPress == null) {
+      return item;
+    }
+
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onLongPress: widget.onLongPress,
+      child: item,
     );
   }
 }

@@ -295,6 +295,7 @@ extension _NoteListDataStreamExtension on NoteListViewState {
               _hasMore = dbHasMore;
               _isLoading = isLoadMorePage;
               _pruneExpansionControllers();
+              _pruneSelectionToLoadedQuotes();
               // 注意：此处不递增 _resultsVersion。
               // _initializeDataStream 的 stream 持续接收事件（含 load more），
               // 若递增则 resultsKey 变化，AnimatedSwitcher 会销毁旧 ListView 并
@@ -659,6 +660,7 @@ extension _NoteListDataStreamExtension on NoteListViewState {
               _hasMore = dbHasMore;
               _isLoading = isLoadMorePage;
               _pruneExpansionControllers();
+              _pruneSelectionToLoadedQuotes();
             });
             applyStopwatch.stop();
             if (profilesLoadMore) {

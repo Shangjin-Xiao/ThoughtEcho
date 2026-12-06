@@ -4967,5 +4967,34 @@
         "type": "String"
       }
     }
-  }
+  },
+  "multiSelectMenu": "Sélectionner",
+  "batchActionTags": "Étiquettes",
+  "batchActionCopy": "Copier",
+  "batchActionDelete": "Supprimer",
+  "batchActionExportPdf": "PDF",
+  "batchActionRestore": "Restaurer",
+  "batchActionPermanentlyDelete": "Supprimer définitivement",
+  "batchCopyNoText": "Les notes sélectionnées ne contiennent aucun texte à copier",
+  "batchTagModeAdd": "Ajouter des étiquettes",
+  "batchTagModeRemove": "Retirer des étiquettes",
+  "batchTagAddHint": "Les étiquettes sélectionnées seront ajoutées sans remplacer les étiquettes existantes.",
+  "batchTagRemoveHint": "Les étiquettes sélectionnées seront retirées sans affecter les autres étiquettes.",
+  "batchTagEmptyHint": "Aucune étiquette disponible",
+  "batchTagApplyButton": "Appliquer",
+  "batchTagSelectAtLeastOne": "Veuillez sélectionner au moins une étiquette",
+  "batchOperationFailed": "Échec de l’opération groupée : {error}",
+  "selectionCardSelectedSemantic": "Sélectionnée",
+  "selectionCardUnselectedSemantic": "Non sélectionnée",
+  "selectionModeCount": "{count, plural, =1{1 sélectionnée} other{{count} sélectionnées}}",
+  "selectAllLoaded": "Sélectionner les notes chargées",
+  "deselectAllLoaded": "Désélectionner les chargées",
+  "batchMovedToTrash": "{count, plural, =1{1 note déplacée dans la corbeille} other{{count} notes déplacées dans la corbeille}}",
+  "batchRestoredCount": "{count, plural, =1{1 note restaurée} other{{count} notes restaurées}}",
+  "batchPermanentlyDeletedCount": "{count, plural, =1{1 note supprimée définitivement} other{{count} notes supprimées définitivement}}",
+  "batchPermanentlyDeleteTitle": "{count, plural, =1{Supprimer définitivement 1 note} other{Supprimer définitivement {count} notes}}",
+  "batchPermanentlyDeleteConfirmation": "{count, plural, =1{Supprimer définitivement la note sélectionnée ? Cette action est irréversible et les pièces jointes liées non référencées pourront également être supprimées.} other{Supprimer définitivement les {count} notes sélectionnées ? Cette action est irréversible et les pièces jointes liées non référencées pourront également être supprimées.}}",
+  "batchCopiedCount": "{count, plural, =1{Texte copié depuis 1 note} other{Texte copié depuis {count} notes}}",
+  "batchEditTagsTitle": "{count, plural, =1{Modifier les étiquettes (1 note)} other{Modifier les étiquettes ({count} notes)}}",
+  "batchTagsUpdated": "{count, plural, =1{Étiquettes mises à jour pour 1 note} other{Étiquettes mises à jour pour {count} notes}}"
 }

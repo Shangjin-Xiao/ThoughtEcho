@@ -173,6 +173,29 @@ abstract final class QuoteTextExtractor {
     return content;
   }
 
+  /// 批量格式化多条笔记为可复制的纯文本并返回有效条数，自动跳过纯媒体/空内容笔记。
+  static ({String text, int count}) formatBatchForCopyWithCount(
+    Iterable<Quote> quotes, {
+    String separator = '\n\n---\n\n',
+  }) {
+    final formatted = <String>[];
+    for (final quote in quotes) {
+      final text = formatForCopy(quote);
+      if (text.isNotEmpty) {
+        formatted.add(text);
+      }
+    }
+    return (text: formatted.join(separator), count: formatted.length);
+  }
+
+  /// 批量格式化多条笔记为可复制的纯文本，自动跳过纯媒体/空内容笔记。
+  static String formatBatchForCopy(
+    Iterable<Quote> quotes, {
+    String separator = '\n\n---\n\n',
+  }) {
+    return formatBatchForCopyWithCount(quotes, separator: separator).text;
+  }
+
   /// 将 Windows CRLF 和单独的 CR 统一转为 LF，并将超过 2 个的连续换行折叠为 2 个换行。
   static String _normalizeConsecutiveNewlines(String text) {
     final normalized = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');

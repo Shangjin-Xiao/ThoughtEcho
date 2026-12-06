@@ -467,12 +467,7 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
             AND longitude IS NOT NULL
             AND (location IN ($placeholders) OR location IS NULL)
           ''',
-          [
-            resolvedAddress,
-            now,
-            cutoff,
-            ...pendingMarkers,
-          ],
+          [resolvedAddress, now, cutoff, ...pendingMarkers],
         );
 
         if (updatedRows > 0) {
@@ -553,6 +548,331 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
       } catch (e, stack) {
         UnifiedLogService.instance.error(
           '删除笔记时出错',
+          error: e,
+          stackTrace: stack,
+        );
+        rethrow;
+      }
+    });
+  }
+
+  static const int _batchSqlChunkSize = 900;
+  static const int _batchDualInChunkSize = 400;
+
+  List<List<String>> _chunkStringIds(List<String> ids, int chunkSize) {
+    final chunks = <List<String>>[];
+    for (var i = 0; i < ids.length; i += chunkSize) {
+      final end = (i + chunkSize > ids.length) ? ids.length : i + chunkSize;
+      chunks.add(ids.sublist(i, end));
+    }
+    return chunks;
+  }
+
+  @override
+  Future<List<String>> batchSoftDeleteQuotes(List<String> ids) async {
+    final uniqueIds = ids.where((id) => id.isNotEmpty).toSet().toList();
+    if (uniqueIds.isEmpty) {
+      return const [];
+    }
+
+    return _executeWithLock('batchSoftDeleteQuotes', () async {
+      try {
+        final db = await safeDatabase;
+        final now = DateTime.now().toUtc().toIso8601String();
+        final deletedIds = <String>[];
+
+        await db.transaction((txn) async {
+          for (final idBatch in _chunkStringIds(
+            uniqueIds,
+            _batchSqlChunkSize,
+          )) {
+            final placeholders = List.filled(idBatch.length, '?').join(',');
+            final rows = await txn.query(
+              'quotes',
+              columns: ['id'],
+              where:
+                  '(is_deleted = 0 OR is_deleted IS NULL) AND id IN ($placeholders)',
+              whereArgs: idBatch,
+            );
+            for (final row in rows) {
+              final id = row['id'];
+              if (id is String && id.isNotEmpty) {
+                deletedIds.add(id);
+              }
+            }
+          }
+
+          if (deletedIds.isEmpty) {
+            return;
+          }
+
+          final writeBatch = txn.batch();
+          for (final idBatch in _chunkStringIds(
+            deletedIds,
+            _batchSqlChunkSize,
+          )) {
+            final placeholders = List.filled(idBatch.length, '?').join(',');
+            writeBatch.rawUpdate(
+              'UPDATE quotes SET is_deleted = 1, deleted_at = ?, last_modified = ? '
+              'WHERE id IN ($placeholders) AND (is_deleted = 0 OR is_deleted IS NULL)',
+              [now, now, ...idBatch],
+            );
+          }
+          await writeBatch.commit(noResult: true);
+        });
+
+        if (deletedIds.isEmpty) {
+          return const [];
+        }
+
+        clearAllCacheForParts();
+        DatabaseService.onQuoteCachesInvalidate?.call(deletedIds.toSet());
+        refreshQuotesStreamForParts();
+        notifyListeners();
+        notifyLocalDataChangedForParts();
+        AptabaseHelper.trackEvent('feature_used', {
+          'action': 'batch_delete_notes',
+          'count': deletedIds.length,
+        });
+        logDebug('已批量移入回收站 ${deletedIds.length} 条笔记');
+        return List<String>.unmodifiable(deletedIds);
+      } catch (e, stack) {
+        UnifiedLogService.instance.error(
+          '批量删除笔记时出错',
+          error: e,
+          stackTrace: stack,
+        );
+        rethrow;
+      }
+    });
+  }
+
+  @override
+  Future<int> batchUpdateQuoteTags({
+    required List<String> quoteIds,
+    List<String> addTagIds = const [],
+    List<String> removeTagIds = const [],
+  }) async {
+    final uniqueQuoteIds =
+        quoteIds.where((id) => id.isNotEmpty).toSet().toList();
+    final uniqueAddSet = addTagIds.where((id) => id.isNotEmpty).toSet();
+    final uniqueRemoveIds = removeTagIds
+        .where((id) => id.isNotEmpty && !uniqueAddSet.contains(id))
+        .toSet()
+        .toList();
+    final uniqueAddIds = uniqueAddSet.toList();
+
+    if (uniqueQuoteIds.isEmpty ||
+        (uniqueAddIds.isEmpty && uniqueRemoveIds.isEmpty)) {
+      return 0;
+    }
+
+    return _executeWithLock('batchUpdateQuoteTags', () async {
+      try {
+        final db = await safeDatabase;
+        final now = DateTime.now().toUtc().toIso8601String();
+        final activeQuoteIds = <String>[];
+        final mutatedQuoteIds = <String>{};
+
+        await db.transaction((txn) async {
+          for (final idBatch in _chunkStringIds(
+            uniqueQuoteIds,
+            _batchSqlChunkSize,
+          )) {
+            final placeholders = List.filled(idBatch.length, '?').join(',');
+            final rows = await txn.query(
+              'quotes',
+              columns: ['id'],
+              where:
+                  '(is_deleted = 0 OR is_deleted IS NULL) AND id IN ($placeholders)',
+              whereArgs: idBatch,
+            );
+            for (final row in rows) {
+              final id = row['id'];
+              if (id is String && id.isNotEmpty) {
+                activeQuoteIds.add(id);
+              }
+            }
+          }
+
+          if (activeQuoteIds.isEmpty) {
+            return;
+          }
+
+          final validAddTagIds = <String>[];
+          if (uniqueAddIds.isNotEmpty) {
+            for (final tagBatch in _chunkStringIds(
+              uniqueAddIds,
+              _batchSqlChunkSize,
+            )) {
+              final placeholders = List.filled(tagBatch.length, '?').join(',');
+              final rows = await txn.query(
+                'categories',
+                columns: ['id'],
+                where: 'id IN ($placeholders)',
+                whereArgs: tagBatch,
+              );
+              for (final row in rows) {
+                final tagId = row['id'];
+                if (tagId is String && tagId.isNotEmpty) {
+                  validAddTagIds.add(tagId);
+                }
+              }
+            }
+          }
+
+          if (validAddTagIds.isEmpty && uniqueRemoveIds.isEmpty) {
+            return;
+          }
+
+          // 查询目标笔记在涉及标签上的现有映射，仅对实际发生变化的笔记写库并更新时间戳
+          final targetTagIds = <String>{
+            ...validAddTagIds,
+            ...uniqueRemoveIds,
+          }.toList(growable: false);
+          final existingTagsByQuote = <String, Set<String>>{};
+          for (final quoteBatch in _chunkStringIds(
+            activeQuoteIds,
+            _batchDualInChunkSize,
+          )) {
+            final qPlaceholders = List.filled(
+              quoteBatch.length,
+              '?',
+            ).join(',');
+            for (final tagBatch in _chunkStringIds(
+              targetTagIds,
+              _batchDualInChunkSize,
+            )) {
+              final tPlaceholders = List.filled(
+                tagBatch.length,
+                '?',
+              ).join(',');
+              final existingRows = await txn.query(
+                'quote_tags',
+                columns: ['quote_id', 'tag_id'],
+                where:
+                    'quote_id IN ($qPlaceholders) AND tag_id IN ($tPlaceholders)',
+                whereArgs: [...quoteBatch, ...tagBatch],
+              );
+              for (final row in existingRows) {
+                final qid = row['quote_id'];
+                final tid = row['tag_id'];
+                if (qid is String && tid is String) {
+                  (existingTagsByQuote[qid] ??= <String>{}).add(tid);
+                }
+              }
+            }
+          }
+
+          final quoteIdsWithRemovals = <String>[];
+          if (uniqueRemoveIds.isNotEmpty) {
+            for (final quoteId in activeQuoteIds) {
+              final existing = existingTagsByQuote[quoteId];
+              if (existing != null && uniqueRemoveIds.any(existing.contains)) {
+                quoteIdsWithRemovals.add(quoteId);
+                mutatedQuoteIds.add(quoteId);
+              }
+            }
+          }
+
+          final pairsToInsert = <(String, String)>[];
+          if (validAddTagIds.isNotEmpty) {
+            for (final quoteId in activeQuoteIds) {
+              final existing = existingTagsByQuote[quoteId];
+              for (final tagId in validAddTagIds) {
+                if (existing == null || !existing.contains(tagId)) {
+                  pairsToInsert.add((quoteId, tagId));
+                  mutatedQuoteIds.add(quoteId);
+                }
+              }
+            }
+          }
+
+          if (mutatedQuoteIds.isEmpty) {
+            return;
+          }
+
+          final writeBatch = txn.batch();
+
+          if (quoteIdsWithRemovals.isNotEmpty) {
+            for (final quoteBatch in _chunkStringIds(
+              quoteIdsWithRemovals,
+              _batchDualInChunkSize,
+            )) {
+              final qPlaceholders = List.filled(
+                quoteBatch.length,
+                '?',
+              ).join(',');
+              for (final tagBatch in _chunkStringIds(
+                uniqueRemoveIds,
+                _batchDualInChunkSize,
+              )) {
+                final tPlaceholders = List.filled(
+                  tagBatch.length,
+                  '?',
+                ).join(',');
+                writeBatch.delete(
+                  'quote_tags',
+                  where:
+                      'quote_id IN ($qPlaceholders) AND tag_id IN ($tPlaceholders)',
+                  whereArgs: [...quoteBatch, ...tagBatch],
+                );
+              }
+            }
+          }
+
+          // 使用分片多行 INSERT，避免 Q×T 单行语句膨胀（每批 400 对 = 800 个绑定参数 < 999）
+          for (var i = 0;
+              i < pairsToInsert.length;
+              i += _batchDualInChunkSize) {
+            final end = (i + _batchDualInChunkSize > pairsToInsert.length)
+                ? pairsToInsert.length
+                : i + _batchDualInChunkSize;
+            final pairBatch = pairsToInsert.sublist(i, end);
+            final valuesPlaceholders =
+                List.filled(pairBatch.length, '(?, ?)').join(',');
+            final args = <Object?>[
+              for (final (qid, tid) in pairBatch) ...[qid, tid],
+            ];
+            writeBatch.rawInsert(
+              'INSERT OR IGNORE INTO quote_tags (quote_id, tag_id) VALUES $valuesPlaceholders',
+              args,
+            );
+          }
+
+          final mutatedList = mutatedQuoteIds.toList(growable: false);
+          for (final quoteBatch in _chunkStringIds(
+            mutatedList,
+            _batchSqlChunkSize,
+          )) {
+            final placeholders = List.filled(quoteBatch.length, '?').join(',');
+            writeBatch.rawUpdate(
+              'UPDATE quotes SET last_modified = ? WHERE id IN ($placeholders)',
+              [now, ...quoteBatch],
+            );
+          }
+
+          await writeBatch.commit(noResult: true);
+        });
+
+        if (mutatedQuoteIds.isEmpty) {
+          return 0;
+        }
+
+        clearAllCacheForParts();
+        DatabaseService.onQuoteCachesInvalidate?.call(mutatedQuoteIds);
+        refreshQuotesStreamForParts();
+        notifyListeners();
+        notifyLocalDataChangedForParts();
+        AptabaseHelper.trackEvent('feature_used', {
+          'action': 'batch_update_tags',
+          'count': mutatedQuoteIds.length,
+        });
+        logDebug('已批量更新 ${mutatedQuoteIds.length} 条笔记的标签');
+        return mutatedQuoteIds.length;
+      } catch (e, stack) {
+        UnifiedLogService.instance.error(
+          '批量更新笔记标签时出错',
           error: e,
           stackTrace: stack,
         );

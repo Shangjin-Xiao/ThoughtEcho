@@ -5128,5 +5128,104 @@
         "type": "String"
       }
     }
+  },
+  "multiSelectMenu": "多选",
+  "selectionModeCount": "已选 {count} 项",
+  "@selectionModeCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "deselectAllLoaded": "取消全选",
+  "batchActionTags": "改标签",
+  "batchActionCopy": "复制",
+  "batchActionDelete": "删除",
+  "batchActionExportPdf": "导出 PDF",
+  "batchActionRestore": "恢复",
+  "batchActionPermanentlyDelete": "永久删除",
+  "batchMovedToTrash": "已将 {count} 条笔记移至回收站",
+  "@batchMovedToTrash": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchRestoredCount": "已恢复 {count} 条笔记",
+  "@batchRestoredCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchPermanentlyDeletedCount": "已永久删除 {count} 条笔记",
+  "@batchPermanentlyDeletedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchPermanentlyDeleteTitle": "永久删除 {count} 条笔记",
+  "@batchPermanentlyDeleteTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchCopiedCount": "已复制 {count} 条笔记文本",
+  "@batchCopiedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchCopyNoText": "所选笔记中没有可复制的文字内容",
+  "batchEditTagsTitle": "批量修改标签（{count} 条笔记）",
+  "@batchEditTagsTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchTagModeAdd": "添加标签",
+  "batchTagModeRemove": "移除标签",
+  "batchTagAddHint": "所选标签将追加到已选笔记中，不会覆盖原有其他标签。",
+  "batchTagRemoveHint": "所选标签将从已选笔记中移除，不影响其他标签。",
+  "batchTagEmptyHint": "暂无可用标签",
+  "batchTagApplyButton": "应用更改",
+  "batchTagsUpdated": "已更新 {count} 条笔记的标签",
+  "@batchTagsUpdated": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "batchTagSelectAtLeastOne": "请至少选择一个标签",
+  "batchOperationFailed": "批量操作失败：{error}",
+  "@batchOperationFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "selectionCardSelectedSemantic": "已选中",
+  "selectionCardUnselectedSemantic": "未选中",
+  "selectAllLoaded": "全选已加载",
+  "batchPermanentlyDeleteConfirmation": "确定要永久删除选中的 {count} 条笔记吗？此操作无法撤销，未被引用的关联附件也会尝试一并清理。",
+  "@batchPermanentlyDeleteConfirmation": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   }
 }
