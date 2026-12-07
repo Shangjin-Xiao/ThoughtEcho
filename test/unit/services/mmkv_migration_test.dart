@@ -1290,5 +1290,78 @@ void main() {
       expect(guideService.hasShown('intro'), isFalse);
       expect(guideService.hasShown('existing'), isTrue);
     });
+
+    test(
+        'persists verified .migrated.bak stat fingerprint to skip redundant full-file scan on cold start, but wipes if archive changes to contain credentials',
+        () async {
+      final mmkvPath = '${tempDir.path}/fingerprint_check.default';
+      final bakPath = '$mmkvPath.migrated.bak';
+      final bakCrcPath = '$bakPath.crc';
+      final safeEncoder = MmkvBinaryEncoder()
+        ..writeString('theme_style', 'paper')
+        ..writeBool('app_installed_v2', true);
+      await File(bakPath)
+          .writeAsBytes(safeEncoder.toFileBytes(minTotalSize: 4096));
+      await File(bakCrcPath).writeAsBytes(safeEncoder.toCrcBytes());
+
+      SharedPreferences.setMockInitialValues({
+        kKvEngineMigratedKey: true,
+        'theme_style': 'paper',
+      });
+
+      final service = AppPreferencesService()
+        ..configureForTesting(
+          candidateMmkvFiles: [mmkvPath],
+          candidateDbPaths: const [],
+        );
+      await service.init();
+
+      final storedFingerprintFirst =
+          service.getString('kv_engine_safe_bak_fingerprints_v1');
+      expect(storedFingerprintFirst, isNotNull);
+      expect(File(bakPath).existsSync(), isTrue);
+
+      // Replacing bytes with credential-bearing MMKV of identical size + restored mtime
+      // proves second init() short-circuits via O(1) stat fingerprint instead of re-reading bytes.
+      final originalStat = await File(bakPath).stat();
+      final secretSameSize = MmkvBinaryEncoder()
+        ..writeString('ai_api_key', 'sk-test-plaintext-secret-value');
+      await File(bakPath).writeAsBytes(
+        secretSameSize.toFileBytes(minTotalSize: originalStat.size),
+        flush: true,
+      );
+      await File(bakPath).setLastModified(originalStat.modified);
+
+      service.resetForTesting();
+      service.configureForTesting(
+        candidateMmkvFiles: [mmkvPath],
+        candidateDbPaths: const [],
+      );
+      await service.init();
+      expect(
+        File(bakPath).existsSync(),
+        isTrue,
+        reason: 'Matching stat fingerprint must skip full-file re-parse',
+      );
+
+      // Updating size/mtime invalidates fingerprint -> must re-parse and wipe credentials.
+      await File(bakPath).writeAsBytes(
+        secretSameSize.toFileBytes(minTotalSize: 8192),
+        flush: true,
+      );
+      await File(bakCrcPath).writeAsBytes(secretSameSize.toCrcBytes());
+
+      service.resetForTesting();
+      service.configureForTesting(
+        candidateMmkvFiles: [mmkvPath],
+        candidateDbPaths: const [],
+      );
+      await service.init();
+      expect(
+        File(bakPath).existsSync(),
+        isFalse,
+        reason: 'Changed .migrated.bak with credentials must be wiped',
+      );
+    });
   });
 }
