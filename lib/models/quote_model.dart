@@ -80,9 +80,25 @@ class Quote {
   }
 
   DateTime? _cachedParsedDate;
+  bool _parsedDateAttempted = false;
 
   /// 预解析的创建日期（懒加载缓存，避免 build 阶段重复 DateTime.parse）
-  DateTime get parsedDate => _cachedParsedDate ??= DateTime.parse(date);
+  DateTime get parsedDate {
+    final cached = _cachedParsedDate;
+    if (cached != null) return cached;
+    final parsed = DateTime.parse(date);
+    _cachedParsedDate = parsed;
+    _parsedDateAttempted = true;
+    return parsed;
+  }
+
+  /// 安全预解析的创建日期（成功与非法格式均缓存，避免筛选循环重复 DateTime.tryParse）
+  DateTime? get tryParsedDate {
+    if (_parsedDateAttempted) return _cachedParsedDate;
+    _parsedDateAttempted = true;
+    _cachedParsedDate = DateTime.tryParse(date);
+    return _cachedParsedDate;
+  }
 
   DateTime? _cachedParsedLastModified;
 

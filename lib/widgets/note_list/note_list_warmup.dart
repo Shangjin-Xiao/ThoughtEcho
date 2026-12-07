@@ -25,6 +25,11 @@ extension _NoteListWarmupExtension on NoteListViewState {
     if (!mounted) return;
     _idleWarmupDeferrals = 0;
     _idleWarmupTimer?.cancel();
+    if (!widget.isActive) {
+      _pendingIdleWarmupOnActive = true;
+      return;
+    }
+    _pendingIdleWarmupOnActive = false;
     _idleWarmupTimer = Timer(delay, _runIdleWarmupTick);
   }
 
@@ -66,6 +71,10 @@ extension _NoteListWarmupExtension on NoteListViewState {
 
   void _runIdleWarmupTick() {
     if (!mounted) return;
+    if (!widget.isActive) {
+      _pendingIdleWarmupOnActive = true;
+      return;
+    }
 
     final quotes = _quotes;
     if (quotes.isEmpty) return;

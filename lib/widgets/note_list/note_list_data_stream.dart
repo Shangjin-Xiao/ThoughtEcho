@@ -178,7 +178,8 @@ extension _NoteListDataStreamExtension on NoteListViewState {
     if (_initialDataCompleter != null && !_initialDataCompleter!.isCompleted) {
       _initialDataCompleter!.complete();
     }
-    Future.delayed(const Duration(milliseconds: 1500), () {
+    _initialScrollGuardTimer?.cancel();
+    _initialScrollGuardTimer = Timer(const Duration(milliseconds: 1500), () {
       if (mounted) {
         _isInitializing = false;
         logDebug('首次加载完成，结束滚动保护期', source: 'NoteListView');

@@ -137,6 +137,7 @@ class HomeLocationWeatherDisplay extends StatelessWidget {
 
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   late final HomePageController _pageController;
+  late final Set<int> _activatedTabs;
 
   // 新增：NoteListView的全局Key
   final ValueNotifier<bool> _noteSelectionModeNotifier =
@@ -172,6 +173,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // 网络恢复监听
   ConnectivityService? _connectivityService;
+  Timer? _initialGuideTimer;
+  Timer? _resumeClipboardTimer;
 
   int? _lastTrackedIndex;
 
@@ -191,12 +194,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    final hasInitialTargetNote =
+        widget.initialTargetNoteId?.isNotEmpty ?? false;
+    final effectiveInitialPage =
+        hasInitialTargetNote ? 1 : widget.initialPage.clamp(0, 3);
+    _activatedTabs = <int>{effectiveInitialPage};
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _trackTab(_pageController.currentIndex);
       }
     });
-    _pageController = HomePageController(initialPage: widget.initialPage)
+    _pageController = HomePageController(initialPage: effectiveInitialPage)
       ..addListener(_onPageStateChanged);
     _cardActions = HomeCardActions(
       context: context,
@@ -241,6 +249,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ensureTagsLoaded: _loadTags,
       scrollToNote: (noteId) async {
         context.read<NoteSearchController>().clearSearch();
+        if (_noteListViewKey.currentState == null && mounted) {
+          await WidgetsBinding.instance.endOfFrame;
+        }
         return await _noteListViewKey.currentState?.scrollToQuoteById(noteId) ??
             false;
       },
@@ -278,13 +289,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
 
       // 如果初始页面是记录页，优先加载标签数据
-      if (widget.initialPage == 1) {
+      if (effectiveInitialPage == 1) {
         // 记录页启动时，先加载标签（高优先级）
         await _loadTags();
         _targetNavigation.onNotesReady();
-      } else {
-        // 其他页面启动时，使用预加载方式
-        _preloadTags();
       }
 
       // 1. 检查是否有未保存的草稿（最高优先级，阻塞后续弹窗）
@@ -297,7 +305,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
 
       // 如果不是记录页启动，确保标签也被加载
-      if (widget.initialPage != 1) {
+      if (effectiveInitialPage != 1) {
         _refreshTags();
       }
 
@@ -323,7 +331,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
 
     // 根据初始页面尝试触发对应的功能引导
-    Future.delayed(const Duration(milliseconds: 400), () {
+    _initialGuideTimer = Timer(const Duration(milliseconds: 400), () {
       if (!mounted) return;
       _triggerGuideForCurrentIndex();
     });
@@ -344,6 +352,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void dispose() {
     // 移除生命周期观察器
     WidgetsBinding.instance.removeObserver(this);
+    _initialGuideTimer?.cancel();
+    _resumeClipboardTimer?.cancel();
     _connectivityService?.removeListener(_onConnectivityChanged);
     _smartPushService?.removeListener(_onSmartPushServiceChanged);
     _guideCoordinator.dispose();
@@ -357,6 +367,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _onPageStateChanged() {
+    _activatedTabs.add(_pageController.currentIndex);
     _trackTab(_pageController.currentIndex);
     if (mounted) setState(() {});
   }
@@ -384,7 +395,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     // 当应用从后台恢复时检查剪贴板
     if (state == AppLifecycleState.resumed) {
       // 确保在Resume状态下使用延迟执行剪贴板检查，避免在UI更新前调用
-      Future.delayed(const Duration(milliseconds: 500), () {
+      _resumeClipboardTimer?.cancel();
+      _resumeClipboardTimer = Timer(const Duration(milliseconds: 500), () {
         if (mounted) {
           _checkClipboard();
           _consumePendingExcerptIntent();
@@ -646,23 +658,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } catch (e, stack) {
       logError(
         '加载标签时出错',
-        error: e,
-        stackTrace: stack,
-        source: 'HomePage',
-      );
-    }
-  }
-
-  // 预加载标签数据，确保AddNoteDialog打开时数据已准备好
-  Future<void> _preloadTags() async {
-    try {
-      // 使用Future.microtask避免阻塞UI初始化
-      await Future.microtask(() async {
-        await _loadTags();
-      });
-    } catch (e, stack) {
-      logError(
-        '预加载标签失败',
         error: e,
         stackTrace: stack,
         source: 'HomePage',
@@ -933,134 +928,163 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           index: _pageController.currentIndex,
           children: [
             // 首页 - 每日一言和每日提示
-            RefreshIndicator(
-              onRefresh: _refreshCoordinator.refresh,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final screenHeight = constraints.maxHeight;
-                  final screenWidth = constraints.maxWidth;
-                  final isSmallScreen = screenHeight < 600;
-                  final isVerySmallScreen = screenHeight < 550;
+            _activatedTabs.contains(0)
+                ? TickerMode(
+                    enabled: _pageController.currentIndex == 0,
+                    child: RefreshIndicator(
+                      onRefresh: _refreshCoordinator.refresh,
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final screenHeight = constraints.maxHeight;
+                          final screenWidth = constraints.maxWidth;
+                          final isSmallScreen = screenHeight < 600;
+                          final isVerySmallScreen = screenHeight < 550;
 
-                  return SingleChildScrollView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    child: SizedBox(
-                      height: screenHeight, // 确保占满整个屏幕高度
-                      child: Column(
-                        children: [
-                          // 每日一言部分 - 占用大部分空间，但保留足够空间给今日思考。
-                          //
-                          // 卡片刻意撑满这块区域而不是按内容收缩：试过收缩版
-                          // （2026-08-16 出图比对），一言只有一两行时卡片缩成中间
-                          // 一条，留白全跑到页面上，首页反而更空。撑满的版本把留白
-                          // 收在卡片内部，一言居中，观感更稳。
-                          Expanded(
-                            child: Container(
-                              key: _dailyQuoteGuideKey, // 功能引导 key
-                              constraints: BoxConstraints(
-                                minHeight: screenHeight *
-                                    (isVerySmallScreen
-                                        ? 0.55
-                                        : 0.50), // 极小屏幕调整比例
-                              ),
-                              child: RepaintBoundary(
-                                child: DailyQuoteView(
-                                  key: _dailyQuoteViewKey,
-                                  onAddQuote:
-                                      (content, author, work, hitokotoData) =>
-                                          _showAddQuoteDialog(
-                                    prefilledContent: content,
-                                    prefilledAuthor: author,
-                                    prefilledWork: work,
-                                    hitokotoData: hitokotoData,
+                          return SingleChildScrollView(
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            child: SizedBox(
+                              height: screenHeight, // 确保占满整个屏幕高度
+                              child: Column(
+                                children: [
+                                  // 每日一言部分 - 占用大部分空间，但保留足够空间给今日思考。
+                                  //
+                                  // 卡片刻意撑满这块区域而不是按内容收缩：试过收缩版
+                                  // （2026-08-16 出图比对），一言只有一两行时卡片缩成中间
+                                  // 一条，留白全跑到页面上，首页反而更空。撑满的版本把留白
+                                  // 收在卡片内部，一言居中，观感更稳。
+                                  Expanded(
+                                    child: Container(
+                                      key: _dailyQuoteGuideKey, // 功能引导 key
+                                      constraints: BoxConstraints(
+                                        minHeight: screenHeight *
+                                            (isVerySmallScreen
+                                                ? 0.55
+                                                : 0.50), // 极小屏幕调整比例
+                                      ),
+                                      child: RepaintBoundary(
+                                        child: DailyQuoteView(
+                                          key: _dailyQuoteViewKey,
+                                          onAddQuote: (
+                                            content,
+                                            author,
+                                            work,
+                                            hitokotoData,
+                                          ) =>
+                                              _showAddQuoteDialog(
+                                            prefilledContent: content,
+                                            prefilledAuthor: author,
+                                            prefilledWork: work,
+                                            hitokotoData: hitokotoData,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                   ),
-                                ),
+                                  RepaintBoundary(
+                                    child: HomeDailyPromptPanel(
+                                      key: _dailyPromptPanelKey,
+                                      screenWidth: screenWidth,
+                                      isSmallScreen: isSmallScreen,
+                                      isVerySmallScreen: isVerySmallScreen,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                          ),
-                          RepaintBoundary(
-                            child: HomeDailyPromptPanel(
-                              key: _dailyPromptPanelKey,
-                              screenWidth: screenWidth,
-                              isSmallScreen: isSmallScreen,
-                              isVerySmallScreen: isVerySmallScreen,
-                            ),
-                          ),
-                        ],
+                          );
+                        },
                       ),
                     ),
-                  );
-                },
-              ),
-            ),
+                  )
+                : const SizedBox.shrink(),
             // 笔记列表页
-            Selector<SettingsService, bool>(
-              selector: (context, settings) => settings.showFavoriteButton,
-              builder: (context, showFavoriteButton, child) {
-                return Selector<NoteSearchController, String>(
-                  selector: (context, searchController) =>
-                      searchController.searchQuery,
-                  builder: (context, searchQuery, child) {
-                    return NoteListView(
-                      key: _noteListViewKey, // 绑定全局Key
-                      tags: _pageController.tags,
-                      selectedTagIds: _pageController.selectedTagIds,
-                      onTagSelectionChanged: (tagIds) {
-                        _pageController.setSelectedTagIds(tagIds);
-                      },
-                      searchQuery: searchQuery,
-                      sortType: _pageController.sortType,
-                      sortAscending: _pageController.sortAscending,
-                      onSortChanged: _handleSortChanged,
-                      onSearchChanged: (query) {
-                        context
-                            .read<NoteSearchController>()
-                            .updateSearch(query);
-                      },
-                      onEdit: _showEditQuoteDialog,
-                      onDelete: _deleteQuote,
-                      onAskAI: _showAIQuestionDialog,
-                      onGenerateCard: _generateAICard,
-                      onFavorite: showFavoriteButton
-                          ? _handleFavoriteClick
-                          : null, // 根据设置控制心形按钮显示
-                      onLongPressFavorite: showFavoriteButton
-                          ? _handleLongPressFavorite
-                          : null, // 长按清除收藏
-                      onSelectionModeChanged: (isSelectionMode) {
-                        if (!mounted ||
-                            _noteSelectionModeNotifier.value ==
-                                isSelectionMode) {
-                          return;
-                        }
-                        _noteSelectionModeNotifier.value = isSelectionMode;
-                      },
-                      isLoadingTags: _pageController.isLoadingTags, // 传递标签加载状态
-                      selectedWeathers: _pageController.selectedWeathers,
-                      selectedDayPeriods: _pageController.selectedDayPeriods,
-                      onFilterChanged: (weathers, dayPeriods) {
-                        _pageController.setFilters(
-                          weathers: weathers,
-                          dayPeriods: dayPeriods,
+            _activatedTabs.contains(1)
+                ? TickerMode(
+                    enabled: _pageController.currentIndex == 1,
+                    child: Selector<SettingsService, bool>(
+                      selector: (context, settings) =>
+                          settings.showFavoriteButton,
+                      builder: (context, showFavoriteButton, child) {
+                        return Selector<NoteSearchController, String>(
+                          selector: (context, searchController) =>
+                              searchController.searchQuery,
+                          builder: (context, searchQuery, child) {
+                            return NoteListView(
+                              key: _noteListViewKey, // 绑定全局Key
+                              isActive: _pageController.currentIndex == 1,
+                              tags: _pageController.tags,
+                              selectedTagIds: _pageController.selectedTagIds,
+                              onTagSelectionChanged: (tagIds) {
+                                _pageController.setSelectedTagIds(tagIds);
+                              },
+                              searchQuery: searchQuery,
+                              sortType: _pageController.sortType,
+                              sortAscending: _pageController.sortAscending,
+                              onSortChanged: _handleSortChanged,
+                              onSearchChanged: (query) {
+                                context
+                                    .read<NoteSearchController>()
+                                    .updateSearch(query);
+                              },
+                              onEdit: _showEditQuoteDialog,
+                              onDelete: _deleteQuote,
+                              onAskAI: _showAIQuestionDialog,
+                              onGenerateCard: _generateAICard,
+                              onFavorite: showFavoriteButton
+                                  ? _handleFavoriteClick
+                                  : null, // 根据设置控制心形按钮显示
+                              onLongPressFavorite: showFavoriteButton
+                                  ? _handleLongPressFavorite
+                                  : null, // 长按清除收藏
+                              onSelectionModeChanged: (isSelectionMode) {
+                                if (!mounted ||
+                                    _noteSelectionModeNotifier.value ==
+                                        isSelectionMode) {
+                                  return;
+                                }
+                                _noteSelectionModeNotifier.value =
+                                    isSelectionMode;
+                              },
+                              isLoadingTags:
+                                  _pageController.isLoadingTags, // 传递标签加载状态
+                              selectedWeathers:
+                                  _pageController.selectedWeathers,
+                              selectedDayPeriods:
+                                  _pageController.selectedDayPeriods,
+                              onFilterChanged: (weathers, dayPeriods) {
+                                _pageController.setFilters(
+                                  weathers: weathers,
+                                  dayPeriods: dayPeriods,
+                                );
+                              },
+                              filterButtonKey: _noteFilterGuideKey, // 功能引导 key
+                              favoriteButtonGuideKey: _noteFavoriteGuideKey,
+                              moreButtonGuideKey: _noteMoreGuideKey,
+                              foldToggleGuideKey: _noteFoldGuideKey,
+                              onGuideTargetsReady: _handleNoteGuideTargetsReady,
+                            );
+                          },
                         );
                       },
-                      filterButtonKey: _noteFilterGuideKey, // 功能引导 key
-                      favoriteButtonGuideKey: _noteFavoriteGuideKey,
-                      moreButtonGuideKey: _noteMoreGuideKey,
-                      foldToggleGuideKey: _noteFoldGuideKey,
-                      onGuideTargetsReady: _handleNoteGuideTargetsReady,
-                    );
-                  },
-                );
-              },
-            ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
             // 探索页
-            TickerMode(
-              enabled: _pageController.currentIndex == 2,
-              child: const ExplorePage(),
-            ),
+            _activatedTabs.contains(2)
+                ? TickerMode(
+                    enabled: _pageController.currentIndex == 2,
+                    child: ExplorePage(
+                      isActive: _pageController.currentIndex == 2,
+                    ),
+                  )
+                : const SizedBox.shrink(),
             // 设置页
-            SettingsPage(key: _settingsPageKey),
+            _activatedTabs.contains(3)
+                ? TickerMode(
+                    enabled: _pageController.currentIndex == 3,
+                    child: SettingsPage(key: _settingsPageKey),
+                  )
+                : const SizedBox.shrink(),
           ],
         ),
         floatingActionButton: ValueListenableBuilder<bool>(

@@ -195,6 +195,16 @@ class MockSearchController extends ChangeNotifier
     }
   }
 
+  @override
+  void clearSearch() {
+    if (_searchQuery.isNotEmpty || _isSearching || _searchError != null) {
+      _searchQuery = '';
+      _isSearching = false;
+      _searchError = null;
+      notifyListeners();
+    }
+  }
+
   void notifyUnrelatedChange() {
     notifyListeners();
   }
@@ -368,7 +378,7 @@ void main() {
       mockInsightHistoryService = MockInsightHistoryService();
     });
 
-    Widget createWidgetUnderTest() {
+    Widget createWidgetUnderTest({HomePage home = const HomePage()}) {
       return MultiProvider(
         providers: [
           Provider<bool>.value(value: true),
@@ -395,16 +405,19 @@ void main() {
               value: mockWeatherService),
           Provider<ExcerptIntentService>.value(value: mockExcerptIntentService),
         ],
-        child: const MaterialApp(
+        child: MaterialApp(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          home: HomePage(),
+          home: home,
         ),
       );
     }
 
-    Future<void> pumpHomePage(WidgetTester tester) async {
-      await tester.pumpWidget(createWidgetUnderTest());
+    Future<void> pumpHomePage(
+      WidgetTester tester, {
+      HomePage home = const HomePage(),
+    }) async {
+      await tester.pumpWidget(createWidgetUnderTest(home: home));
       await tester.pumpAndSettle();
       // NoteListView 会在首次数据加载后保留 1.5s 滚动保护期。
       await tester.pump(const Duration(milliseconds: 1500));
@@ -787,6 +800,66 @@ void main() {
       final noteListViewAfterCallback =
           tester.widget<NoteListView>(find.byType(NoteListView));
       expect(noteListViewAfterCallback.searchQuery, 'dart');
+    });
+
+    testWidgets(
+        'lazily mounts offscreen tabs on first frame, activates Notes tab immediately on targetNoteId deep link, and keeps visited tabs alive',
+        (WidgetTester tester) async {
+      await pumpHomePage(tester);
+
+      // Default tab 0 mounts only DailyQuoteView; Notes, Explore, and Settings stay unmounted on first frame
+      expect(
+        find.byType(DailyQuoteView, skipOffstage: false),
+        findsOneWidget,
+      );
+      expect(find.byType(NoteListView, skipOffstage: false), findsNothing);
+      expect(find.byType(ExplorePage, skipOffstage: false), findsNothing);
+      expect(find.byType(SettingsPage, skipOffstage: false), findsNothing);
+
+      // Visiting Notes tab mounts NoteListView(isActive: true) and keeps it alive after switching to Explore
+      await tester.tap(find.byIcon(Icons.book_outlined));
+      await tester.pumpAndSettle();
+      expect(find.byType(NoteListView, skipOffstage: false), findsOneWidget);
+      expect(
+        tester
+            .widget<NoteListView>(
+              find.byType(NoteListView, skipOffstage: false),
+            )
+            .isActive,
+        isTrue,
+      );
+
+      await tester.tap(find.byIcon(Icons.auto_awesome_outlined));
+      await tester.pumpAndSettle();
+      expect(find.byType(ExplorePage, skipOffstage: false), findsOneWidget);
+      expect(find.byType(NoteListView, skipOffstage: false), findsOneWidget);
+      expect(
+        tester
+            .widget<NoteListView>(
+              find.byType(NoteListView, skipOffstage: false),
+            )
+            .isActive,
+        isFalse,
+      );
+    });
+
+    testWidgets(
+        'activates Notes tab immediately on cold start when initialTargetNoteId deep link is present',
+        (WidgetTester tester) async {
+      await pumpHomePage(
+        tester,
+        home: const HomePage(initialTargetNoteId: 'deep-link-note-1'),
+      );
+
+      expect(find.byType(NoteListView, skipOffstage: false), findsOneWidget);
+      expect(
+        tester
+            .widget<NoteListView>(
+              find.byType(NoteListView, skipOffstage: false),
+            )
+            .isActive,
+        isTrue,
+      );
     });
   });
 }

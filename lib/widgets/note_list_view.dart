@@ -89,6 +89,7 @@ class NoteListView extends StatefulWidget {
   final GlobalKey? foldToggleGuideKey; // 功能引导：折叠/展开区域 Key
   final VoidCallback? onGuideTargetsReady; // 功能引导：目标就绪回调
   final ValueChanged<bool>? onSelectionModeChanged; // 多选模式状态变更回调
+  final bool isActive; // 当前页面是否处于前台可见标签页
 
   const NoteListView({
     super.key,
@@ -116,6 +117,7 @@ class NoteListView extends StatefulWidget {
     this.foldToggleGuideKey,
     this.onGuideTargetsReady,
     this.onSelectionModeChanged,
+    this.isActive = true,
   });
 
   @override
@@ -353,10 +355,13 @@ class NoteListViewState extends State<NoteListView>
   // 让首次快速下滑不在滚动帧内触发分页（数据事件→整列表重建的级联）。
   Timer? _idlePrefetchTimer;
   static const int _idlePrefetchTargetItems = 120;
+  bool _pendingIdlePrefetchOnActive = false;
 
   // 空闲预热：趁列表静止把「卡片首次布局才做」的测量提前算好，见
   // note_list/note_list_warmup.dart。
   Timer? _idleWarmupTimer;
+  bool _pendingIdleWarmupOnActive = false;
+  bool _pendingResumeRefreshOnActive = false;
 
   /// 这一轮从视口所在那条向两边扩散地暖，而不是从索引 0 一路往下。
   /// 2026-08-23 的日志里用户停在第 45~72 条，预热的进度却是 `23/121` ——
@@ -469,6 +474,7 @@ class NoteListViewState extends State<NoteListView>
   bool _initialDataLoaded = false; // 标记是否已收到首批数据（后续用于启用自动滚动）
   bool _isAutoScrolling = false; // 当前是否有程序驱动的滚动动画
   bool _isInitializing = true; // 标记是否正在初始化，避免冷启动滚动冲突
+  Timer? _initialScrollGuardTimer;
 
   // 开发者模式：首次打开后首次手势滑动性能监测（非首帧）
   bool _perfTimingsCallbackAttached = false;
@@ -962,6 +968,30 @@ class NoteListViewState extends State<NoteListView>
     } else if (shouldUpdate) {
       logDebug('跳过更新：数据库服务尚未完成初始化', source: 'NoteListView');
     }
+
+    if (oldWidget.isActive && !widget.isActive) {
+      if (_idlePrefetchTimer?.isActive ?? false) {
+        _idlePrefetchTimer?.cancel();
+        _pendingIdlePrefetchOnActive = true;
+      }
+      if (_idleWarmupTimer?.isActive ?? false) {
+        _idleWarmupTimer?.cancel();
+        _pendingIdleWarmupOnActive = true;
+      }
+    } else if (!oldWidget.isActive && widget.isActive) {
+      if (_pendingResumeRefreshOnActive) {
+        _pendingResumeRefreshOnActive = false;
+        _performResumeDatabaseRecovery();
+      }
+      if (_pendingIdlePrefetchOnActive) {
+        _pendingIdlePrefetchOnActive = false;
+        _scheduleIdlePrefetch();
+      }
+      if (_pendingIdleWarmupOnActive) {
+        _pendingIdleWarmupOnActive = false;
+        _scheduleIdleLayoutWarmup();
+      }
+    }
   }
 
   /// 优化：显示错误提示的统一方法（统一走 AppSnackBar.error 令牌规范）
@@ -1002,6 +1032,30 @@ class NoteListViewState extends State<NoteListView>
     }
 
     _isLifecycleActive = true;
+    if (!widget.isActive) {
+      _pendingResumeRefreshOnActive = true;
+      _idleWarmupPrecachedKeys.clear();
+      _restartIdleLayoutWarmupPass();
+      _idleWarmupTimer?.cancel();
+      _pendingIdleWarmupOnActive = true;
+      return;
+    }
+
+    _pendingResumeRefreshOnActive = false;
+    _performResumeDatabaseRecovery();
+
+    // 后台例行 trim 现在只把 imageCache **淘汰**到一个小额度而不是清空
+    // （见 [AppWidgetsBinding]），但额度之外的那些还是掉了；用户回来往回滑，
+    // 越过那条线的照片照样会变灰重解一次。测量缓存这时是完整的，所以重走一遍预热
+    // 几乎只花 precache 的钱，而且是从视口开始走的：正看着的那几张先回来。
+    //
+    // 去重集合必须一起清，否则「暖过了」的记号会让这些图永远等不到第二次预解码。
+    _idleWarmupPrecachedKeys.clear();
+    _restartIdleLayoutWarmupPass();
+    _scheduleIdleLayoutWarmup();
+  }
+
+  void _performResumeDatabaseRecovery() {
     final db = _databaseService;
     if (!_initialDataLoaded && _initialLoadSuspendedByLifecycle) {
       if (!_waitingForServices && db != null && db.isInitialized) {
@@ -1038,16 +1092,6 @@ class NoteListViewState extends State<NoteListView>
       );
       db.refreshQuotes();
     }
-
-    // 后台例行 trim 现在只把 imageCache **淘汰**到一个小额度而不是清空
-    // （见 [AppWidgetsBinding]），但额度之外的那些还是掉了；用户回来往回滑，
-    // 越过那条线的照片照样会变灰重解一次。测量缓存这时是完整的，所以重走一遍预热
-    // 几乎只花 precache 的钱，而且是从视口开始走的：正看着的那几张先回来。
-    //
-    // 去重集合必须一起清，否则「暖过了」的记号会让这些图永远等不到第二次预解码。
-    _idleWarmupPrecachedKeys.clear();
-    _restartIdleLayoutWarmupPass();
-    _scheduleIdleLayoutWarmup();
   }
 
   @override
@@ -1102,6 +1146,7 @@ class NoteListViewState extends State<NoteListView>
     _searchUpdatingTimer?.cancel(); // 清理搜索过渡动画安全定时器
     _searchDimTimer?.cancel(); // 清理延迟变淡定时器
     _initialLoadSafetyTimer?.cancel(); // 清理首次加载安全超时
+    _initialScrollGuardTimer?.cancel();
     _firstOpenScrollStopTimer?.cancel();
     _loadMorePerfStopTimer?.cancel();
     _loadMoreSettleTimer?.cancel();
