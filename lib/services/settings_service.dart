@@ -26,6 +26,7 @@ import '../utils/lww_utils.dart';
 import '../services/app_preferences_service.dart';
 import '../theme/theme_style.dart';
 import '../theme/app_theme.dart';
+import 'biometric_service.dart';
 import 'excerpt_intent_service.dart';
 import 'location_service.dart';
 import 'smart_push_service.dart';
@@ -2112,7 +2113,22 @@ class SettingsService extends ChangeNotifier {
         final appSettingsJson = Map<String, dynamic>.from(
           backupData['app_settings'] as Map,
         );
-        final appSettings = AppSettings.fromJson(appSettingsJson);
+        var appSettings = AppSettings.fromJson(appSettingsJson);
+
+        // 将 requireBiometricForHidden 视为设备级本地安全策略：
+        // - 本机已启用且生物识别可用时，禁止备份将其静默降级为 false（仅允许在偏好页经验证后关闭）；
+        // - 本机硬件不支持或未设置生物识别时，强制置为 false，防止跨设备恢复后锁死。
+        if (_appSettings.requireBiometricForHidden ||
+            appSettings.requireBiometricForHidden) {
+          final biometricAvailable =
+              await BiometricService().isBiometricAvailable();
+          if (!biometricAvailable) {
+            appSettings =
+                appSettings.copyWith(requireBiometricForHidden: false);
+          } else if (_appSettings.requireBiometricForHidden) {
+            appSettings = appSettings.copyWith(requireBiometricForHidden: true);
+          }
+        }
         await updateAppSettings(appSettings);
       }
 

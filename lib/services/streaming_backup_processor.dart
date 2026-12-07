@@ -100,6 +100,33 @@ class StreamingBackupProcessor {
     return map;
   }
 
+  /// 仅解压 ZIP 备份中的受管媒体文件（用于完成前置鉴权与结构校验后再落盘媒体）。
+  static Future<void> extractZipMediaStreaming(
+    String filePath, {
+    Function(int current, int total)? onProgress,
+    bool Function()? shouldCancel,
+  }) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      throw Exception('备份文件不存在: $filePath');
+    }
+
+    if (shouldCancel?.call() == true) {
+      throw Exception('操作已取消');
+    }
+    onProgress?.call(0, 100);
+
+    final appDirectoryPath = (await getApplicationDocumentsDirectory()).path;
+    await Isolate.run(
+      () => _extractZipMediaOnly(filePath, appDirectoryPath),
+    );
+
+    if (shouldCancel?.call() == true) {
+      throw Exception('操作已取消');
+    }
+    onProgress?.call(100, 100);
+  }
+
   static Map<String, dynamic> _decodeZipBackup(
     String filePath,
     String appDirectoryPath,
@@ -109,75 +136,101 @@ class StreamingBackupProcessor {
     final inputStream = InputFileStream(filePath);
     try {
       final archive = _readZipFiles(inputStream);
-      ZipFile? dataFile;
-      for (final file in archive) {
-        final posixName = PathSecurityUtils.sanitizeZipEntryName(file.filename);
-        if (posixName == 'backup_data.json' ||
-            posixName == 'data.json' ||
-            posixName.endsWith('/backup_data.json') ||
-            posixName.endsWith('/data.json')) {
-          dataFile = file;
-          break;
-        }
-      }
+      final dataFile = _findBackupDataFile(archive);
       if (dataFile == null) {
         throw Exception('备份文件中未找到数据文件 (backup_data.json 或 data.json)');
       }
 
       final map = _decodeZipJson(dataFile);
       if (validateRestoreSections) {
-        AssistantDataSyncService.validateRestorePayload(map);
+        AssistantDataSyncService.validateRestorePayload(
+          map,
+          requireNotesSection: true,
+        );
       }
 
       if (extractMediaFiles) {
-        for (final file in archive) {
-          if (file.filename == dataFile.filename) {
-            continue;
-          }
-
-          try {
-            final posixName =
-                PathSecurityUtils.sanitizeZipEntryName(file.filename);
-            final platformRelativePath = posixName.replaceAll('/', p.separator);
-            final safeRelativePath =
-                _normalizeSafeMediaPath(platformRelativePath);
-            if (safeRelativePath == null) continue;
-
-            final targetPath = p.join(appDirectoryPath, safeRelativePath);
-            PathSecurityUtils.validateExtractionPath(
-              targetPath,
-              appDirectoryPath,
-            );
-            // Lexical containment alone cannot prevent writes through links.
-            var currentPath = appDirectoryPath;
-            for (final segment in p.split(safeRelativePath)) {
-              currentPath = p.join(currentPath, segment);
-              if (FileSystemEntity.isLinkSync(currentPath)) {
-                throw FileSystemException(
-                  'Symbolic links are not allowed in backup media paths',
-                  currentPath,
-                );
-              }
-            }
-            Directory(p.dirname(targetPath)).createSync(recursive: true);
-            final outputStream = OutputFileStream(targetPath);
-            try {
-              file.decompress(outputStream);
-            } finally {
-              outputStream.closeSync();
-            }
-          } catch (e) {
-            // 单个媒体文件损坏不应阻断结构化数据还原，但必须记录日志以便排查
-            logWarning(
-              '媒体文件解压失败 [${file.filename}]: $e',
-              source: 'StreamingBackupProcessor',
-            );
-          }
-        }
+        _extractArchiveMediaFiles(archive, dataFile.filename, appDirectoryPath);
       }
       return map;
     } finally {
       inputStream.closeSync();
+    }
+  }
+
+  static void _extractZipMediaOnly(String filePath, String appDirectoryPath) {
+    final inputStream = InputFileStream(filePath);
+    try {
+      final archive = _readZipFiles(inputStream);
+      final dataFile = _findBackupDataFile(archive);
+      if (dataFile == null) {
+        throw Exception('备份文件中未找到数据文件 (backup_data.json 或 data.json)');
+      }
+      _extractArchiveMediaFiles(archive, dataFile.filename, appDirectoryPath);
+    } finally {
+      inputStream.closeSync();
+    }
+  }
+
+  static ZipFile? _findBackupDataFile(List<ZipFile> archive) {
+    for (final file in archive) {
+      final posixName = PathSecurityUtils.sanitizeZipEntryName(file.filename);
+      if (posixName == 'backup_data.json' ||
+          posixName == 'data.json' ||
+          posixName.endsWith('/backup_data.json') ||
+          posixName.endsWith('/data.json')) {
+        return file;
+      }
+    }
+    return null;
+  }
+
+  static void _extractArchiveMediaFiles(
+    List<ZipFile> archive,
+    String dataFilename,
+    String appDirectoryPath,
+  ) {
+    for (final file in archive) {
+      if (file.filename == dataFilename) {
+        continue;
+      }
+
+      try {
+        final posixName = PathSecurityUtils.sanitizeZipEntryName(file.filename);
+        final platformRelativePath = posixName.replaceAll('/', p.separator);
+        final safeRelativePath = _normalizeSafeMediaPath(platformRelativePath);
+        if (safeRelativePath == null) continue;
+
+        final targetPath = p.join(appDirectoryPath, safeRelativePath);
+        PathSecurityUtils.validateExtractionPath(
+          targetPath,
+          appDirectoryPath,
+        );
+        // Lexical containment alone cannot prevent writes through links.
+        var currentPath = appDirectoryPath;
+        for (final segment in p.split(safeRelativePath)) {
+          currentPath = p.join(currentPath, segment);
+          if (FileSystemEntity.isLinkSync(currentPath)) {
+            throw FileSystemException(
+              'Symbolic links are not allowed in backup media paths',
+              currentPath,
+            );
+          }
+        }
+        Directory(p.dirname(targetPath)).createSync(recursive: true);
+        final outputStream = OutputFileStream(targetPath);
+        try {
+          file.decompress(outputStream);
+        } finally {
+          outputStream.closeSync();
+        }
+      } catch (e) {
+        // 单个媒体文件损坏不应阻断结构化数据还原，但必须记录日志以便排查
+        logWarning(
+          '媒体文件解压失败 [${file.filename}]: $e',
+          source: 'StreamingBackupProcessor',
+        );
+      }
     }
   }
 

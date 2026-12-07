@@ -37,6 +37,9 @@ class _FakeSettingsService extends Fake implements SettingsService {
   Map<String, dynamic>? restoredSettings;
 
   @override
+  bool get requireBiometricForHidden => false;
+
+  @override
   Future<void> restoreAllSettingsFromBackup(Map<String, dynamic> data) async {
     restoredSettings = data;
   }
@@ -152,6 +155,7 @@ void main() {
 
     test('calls deleteAllAnalyses when clearExisting is true', () async {
       final backupData = <String, dynamic>{
+        'notes': <String, dynamic>{'quotes': <dynamic>[]},
         'ai_analysis': [
           {'title': 'T', 'content': 'C'}
         ],

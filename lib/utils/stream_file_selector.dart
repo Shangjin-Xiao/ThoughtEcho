@@ -255,10 +255,7 @@ class StreamFileSelector {
 
       FilePickerResult? result;
 
-      if (kIsWeb ||
-          Platform.isWindows ||
-          Platform.isLinux ||
-          Platform.isMacOS) {
+      if (_isDesktopPlatform) {
         // 桌面端使用 file_selector
         final typeGroups = <desktop_selector.XTypeGroup>[];
         if (extensions != null && extensions.isNotEmpty) {
@@ -272,9 +269,12 @@ class StreamFileSelector {
           typeGroups.add(const desktop_selector.XTypeGroup(label: 'All Files'));
         }
 
-        final file = await desktop_selector.openFile(
-          acceptedTypeGroups: typeGroups,
-        );
+        final desktopOpener = debugOpenDesktopFile;
+        final file = desktopOpener != null
+            ? await desktopOpener(acceptedTypeGroups: typeGroups)
+            : await desktop_selector.openFile(
+                acceptedTypeGroups: typeGroups,
+              );
 
         if (file != null) {
           // 创建兼容的 FilePickerResult
