@@ -910,5 +910,84 @@ void main() {
         await db.close();
       }
     });
+
+    test(
+        'chat.db v3 persists rowid watermark metadata and getRecentAgentSessions honors limit with activity order',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('chat_v3_watermark_');
+      final chatPath = path.join(tempDir.path, 'chat.db');
+      final mainDb = await openDatabase(inMemoryDatabasePath);
+      try {
+        final first = ChatSessionService(databasePath: chatPath);
+        for (var i = 0; i < 5; i++) {
+          final session = await first.createSession(
+            sessionType: 'agent',
+            title: 'Agent-$i',
+          );
+          if (i == 3) {
+            await first.togglePin(session.id);
+          }
+          await first.addMessage(
+            session.id,
+            ChatMessage(
+              id: 'm-$i',
+              content: 'hello $i',
+              isUser: true,
+              role: 'user',
+              timestamp: DateTime.utc(2026, 3, 1, 10, i),
+            ),
+          );
+        }
+        await first.migrateFromMainDatabase(mainDb);
+        await first.close();
+
+        // Re-open on steady-state v3 database and verify persisted watermark + bounded query
+        final reopened = ChatSessionService(databasePath: chatPath);
+        final limited = await ChatSessionService.getRecentAgentSessions(
+          reopened,
+          limit: 2,
+        );
+        expect(limited, hasLength(2));
+        expect(
+          limited.map((s) => s.title).toList(),
+          equals(['Agent-4', 'Agent-3']),
+        );
+        final allPaged = await reopened.getAllSessions(limit: 2);
+        expect(allPaged.first.isPinned, isTrue);
+        expect(allPaged.first.title, equals('Agent-3'));
+
+        // Append a raw offsetless legacy row directly and verify incremental rowid > watermark detects it on next open
+        final rawDb = await openDatabase(chatPath);
+        final metaBefore = await rawDb.query(
+          'chat_metadata',
+          where: 'key = ?',
+          whereArgs: const ['chat_schema_v3_state'],
+        );
+        expect(metaBefore, hasLength(1));
+        await rawDb.insert('chat_sessions', {
+          'id': 'legacy-appended',
+          'session_type': 'agent',
+          'title': 'Legacy Offsetless',
+          'created_at': '2026-03-02T12:00:00.000',
+          'last_active_at': '2026-03-02T12:00:00.000',
+          'updated_at': '',
+          'is_pinned': 0,
+        });
+        await rawDb.close();
+        await reopened.close();
+
+        final third = ChatSessionService(databasePath: chatPath);
+        final all = await third.getAgentSessions();
+        expect(all.any((s) => s.id == 'legacy-appended'), isTrue);
+        await third.close();
+      } finally {
+        await mainDb.close();
+        await deleteDatabase(chatPath);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
   });
 }

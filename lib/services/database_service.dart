@@ -531,6 +531,7 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
   }
 
   Future<void> _checkAndFixDatabaseStructure();
+  Future<void> _ensureStartupSystemTagsAndPublishStream();
   void _scheduleCacheCleanup();
   void _clearAllCache();
   void _safeNotifyQuotesStream();
@@ -940,15 +941,9 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
       // 优化：在初始化阶段执行所有数据迁移，避免运行时重复检查
       await _performAllDataMigrations();
 
-      // 初始化默认分类/标签
-      await initDefaultHitokotoTags();
-      logDebug('默认分类初始化检查完成');
-
-      // 隐藏标签：系统标签，始终确保存在
-      await getOrCreateHiddenTag();
-
-      // 更新分类流数据
-      await _updateTagsStream();
+      // 优化：单次读取核验默认一言标签与隐藏标签并发布标签流
+      await _ensureStartupSystemTagsAndPublishStream();
+      logDebug('默认分类与隐藏标签初始化检查完成');
 
       // 修复：确保笔记流控制器在预加载前被正确初始化
       if (_quotesController == null || _quotesController!.isClosed) {
@@ -1102,14 +1097,8 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
         await _schemaLifecycle.upgradeDatabase(db, oldVersion, newVersion);
       },
       onOpen: (db) async {
-        // 关键：确保外键约束已启用（必须在事务外执行）
-        await db.rawQuery('PRAGMA foreign_keys = ON');
-
-        // 每次打开数据库时配置PRAGMA参数
+        // 每次打开数据库时单次配置并校验外键与 WAL 等 PRAGMA 参数
         await _configureDatabasePragmas(db);
-
-        // 验证外键约束状态
-        await _verifyForeignKeysEnabled(db);
       },
     );
     return SentryDatabaseTracing.wrapMainDatabase(database);
@@ -1127,11 +1116,6 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
       },
     );
     return SentryDatabaseTracing.wrapMainDatabase(database);
-  }
-
-  /// 验证外键约束是否已启用
-  Future<void> _verifyForeignKeysEnabled(Database db) async {
-    await _schemaLifecycle.verifyForeignKeysEnabled(db);
   }
 
   /// 配置数据库安全和性能PRAGMA参数
@@ -1185,6 +1169,7 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
       _isInitialized = true;
 
       // 修复：延迟通知，避免在build期间调用setState
+      _bumpDataMutationEpoch();
       SchedulerBinding.instance.addPostFrameCallback((_) {
         if (!_isDisposed) notifyListeners();
       });
@@ -1524,6 +1509,12 @@ class DatabaseService extends _DatabaseServiceBase
     } else {
       return const Duration(seconds: 8);
     }
+  }
+
+  /// 读取真实 DatabaseService 实例的数据写入纪元；对测试中的 `implements DatabaseService`
+  /// 替身返回 null，使调用方在无纪元替身下保守视每次通知为数据变更。
+  static int? tryGetDataMutationEpoch(DatabaseService service) {
+    return _paginationCoordinatorExpando[service]?.dataMutationEpoch;
   }
 
   /// 判断指定数据库服务实例是否仍有在途的分页/列表查询。

@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:thoughtecho/services/database_health_service.dart';
 import 'package:thoughtecho/services/database_schema_manager.dart';
 
 void main() {
@@ -645,6 +646,24 @@ void main() {
         await adapterV21.apply(txn);
       });
       await assertV21Applied();
+    });
+
+    test(
+        'SchemaRepairAdapter fast path, backfill, and bounded planner optimize respect PRAGMA query_only = ON on steady-state databases',
+        () async {
+      final lifecycle = DatabaseSchemaLifecycle.standard();
+      await lifecycle.createCurrentSchema(database);
+
+      // Steady-state repair, backfill, and bounded planner optimize must not write when query_only = ON
+      await database.execute('PRAGMA query_only = ON');
+      try {
+        await lifecycle.repair(database);
+        await lifecycle.backfill(database);
+        final healthService = DatabaseHealthService();
+        await healthService.runBoundedQueryPlannerOptimize(database);
+      } finally {
+        await database.execute('PRAGMA query_only = OFF');
+      }
     });
   });
 }

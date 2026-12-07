@@ -681,8 +681,6 @@ mixin _DatabasePaginationMixin on _DatabaseServiceBase, _DatabaseQueryMixin {
         _watchHasMore = quotes.length >= requestLimit;
       }
 
-      notifyListeners();
-
       if (suppressNotify) return;
 
       _safeNotifyQuotesStream();

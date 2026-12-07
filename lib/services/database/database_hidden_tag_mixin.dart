@@ -64,6 +64,7 @@ mixin _DatabaseHiddenTagMixin on _DatabaseServiceBase {
         );
         _tagStore.add(hiddenTag);
         _tagsController.add(_tagStore);
+        _bumpDataMutationEpoch();
         notifyListeners();
         return hiddenTag;
       }
@@ -83,6 +84,7 @@ mixin _DatabaseHiddenTagMixin on _DatabaseServiceBase {
         conflictAlgorithm: ConflictAlgorithm.ignore,
       );
       await updateTagsStreamForParts();
+      _bumpDataMutationEpoch();
       notifyListeners();
 
       return NoteTag(
@@ -112,6 +114,7 @@ mixin _DatabaseHiddenTagMixin on _DatabaseServiceBase {
             iconName: _DatabaseServiceBase.hiddenTagIconName,
           );
           _tagsController.add(_tagStore);
+          _bumpDataMutationEpoch();
           notifyListeners();
         }
         return;
@@ -129,6 +132,7 @@ mixin _DatabaseHiddenTagMixin on _DatabaseServiceBase {
         whereArgs: [_DatabaseServiceBase.hiddenTagId],
       );
       await updateTagsStreamForParts();
+      _bumpDataMutationEpoch();
       notifyListeners();
     } catch (e) {
       logDebug('更新隐藏标签格式错误: $e');
@@ -150,6 +154,7 @@ mixin _DatabaseHiddenTagMixin on _DatabaseServiceBase {
           (c) => c.id == _DatabaseServiceBase.hiddenTagId,
         );
         _tagsController.add(_tagStore);
+        _bumpDataMutationEpoch();
         notifyListeners();
         return;
       }
@@ -168,6 +173,7 @@ mixin _DatabaseHiddenTagMixin on _DatabaseServiceBase {
         whereArgs: [_DatabaseServiceBase.hiddenTagId],
       );
       await updateTagsStreamForParts();
+      _bumpDataMutationEpoch();
       notifyListeners();
     } catch (e) {
       logDebug('删除隐藏标签错误: $e');

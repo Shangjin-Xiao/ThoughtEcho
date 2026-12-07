@@ -26,6 +26,7 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
 
     if (kIsWeb) {
       _memoryStore.add(quote);
+      _bumpDataMutationEpoch();
       notifyListeners();
       notifyLocalDataChangedForParts();
       _trackSaveNoteEvent(quote);
@@ -433,6 +434,7 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
         }
       }
       if (count > 0) {
+        _bumpDataMutationEpoch();
         notifyListeners();
         notifyLocalDataChangedForParts();
       }
@@ -1191,6 +1193,7 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
         if (_quotesController != null && !_quotesController!.isClosed) {
           _quotesController!.add(List.from(_currentQuotes));
         }
+        _bumpDataMutationEpoch();
         notifyListeners(); // 通知其他监听者
         _trackSaveNoteEvent(quote);
         return QuoteUpdateResult.updated;

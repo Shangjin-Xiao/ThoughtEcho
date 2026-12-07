@@ -471,7 +471,9 @@ extension ChatSessionSyncExtension on ChatSessionService {
     if (db == null) {
       throw StateError('ChatSessionService 数据库未就绪');
     }
-    await _ensureChatSchema(db);
+    if (ChatSessionService._schemaVerifiedConnections[db] != true) {
+      await _ensureChatSchema(db);
+    }
     return db;
   }
 
@@ -1921,6 +1923,7 @@ extension ChatSessionSyncExtension on ChatSessionService {
         }
       }
       await _refreshOffsetlessTimestampFlag(txn);
+      await _persistChatSchemaV3State(txn);
     });
 
     final stats = ChatMergeStats(
@@ -2089,6 +2092,7 @@ extension ChatSessionSyncExtension on ChatSessionService {
         await batch.commit(noResult: true);
       }
       await _refreshOffsetlessTimestampFlag(txn);
+      await _persistChatSchemaV3State(txn);
     });
 
     _notifySyncListeners();
