@@ -1011,6 +1011,7 @@ class BackupService {
     String? sourceDevice,
   }) async {
     logDebug('开始LWW导入备份文件: $filePath');
+    cancelToken?.throwIfCancelled();
 
     // 检查内存状态
     final memoryManager = DeviceMemoryManager();
@@ -1077,12 +1078,14 @@ class BackupService {
           rawTrashSettings is Map<String, dynamic> ? rawTrashSettings : null;
 
       // 使用LWW策略合并数据（固定顺序：笔记 → 对话 → 记忆）
+      cancelToken?.throwIfCancelled();
       onProgress?.call(60, 100);
       var report = await _databaseService.importDataWithLWWMerge(
         backupData.containsKey('notes') ? backupData['notes'] : backupData,
         sourceDevice: sourceDevice,
       );
 
+      cancelToken?.throwIfCancelled();
       if (_assistantDataSyncService != null) {
         final assistantStats = await _assistantDataSyncService.mergeSections(
           backupData,

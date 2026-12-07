@@ -209,8 +209,10 @@ class LocalSendProvider {
       final summarized = _summarizeBody(response.body);
       final status = response.statusCode;
       final isExplicitRejection = response.body.contains('接收端已拒绝');
-      final isNonRetriableStatus =
-          status < 500 && status != 408 && status != 429;
+      final isNonRetriableStatus = status < 500 &&
+          status != HttpStatus.requestTimeout &&
+          status != HttpStatus.conflict &&
+          status != HttpStatus.tooManyRequests;
       if (isExplicitRejection || isNonRetriableStatus) {
         throw _NonRetriableUploadException(
           'Failed to prepare upload: $status - $summarized',
@@ -347,7 +349,7 @@ class LocalSendProvider {
         if (attempt > 0) {
           final previousRemoteId = activeRemoteSessionId;
           if (previousRemoteId != null) {
-            unawaited(_notifyCancellation(activeSession, previousRemoteId));
+            await _notifyCancellation(activeSession, previousRemoteId);
           }
           final remainingFiles = <String, File>{
             for (int j = fileIndex; j < activeSession.files.length; j++)

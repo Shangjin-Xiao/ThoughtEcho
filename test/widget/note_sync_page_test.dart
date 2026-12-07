@@ -28,6 +28,8 @@ void main() {
       when(mockSyncService.syncProgress).thenReturn(0.0);
       when(mockSyncService.awaitingPeerApproval).thenReturn(false);
       when(mockSyncService.awaitingUserApproval).thenReturn(false);
+      when(mockSyncService.currentReceiveSessionId).thenReturn(null);
+      when(mockSyncService.pendingApprovalSnapshot).thenReturn(null);
       when(mockSyncService.receiveSenderAlias).thenReturn(null);
       when(mockSyncService.receiveSenderIp).thenReturn(null);
       when(mockSyncService.receiveSenderPort).thenReturn(null);
@@ -506,16 +508,29 @@ void main() {
     });
 
     testWidgets(
-      '等待用户确认对话框展示发送方别名、IP:端口与短指纹且支持接受与拒绝',
+      '等待用户确认对话框展示发送方别名、IP:端口与短指纹且支持绑定sessionId接受与拒绝',
       (WidgetTester tester) async {
+        const snapshot = ReceiveApprovalSnapshot(
+          sessionId: 'session-trusted-001',
+          senderAlias: 'Sender Phone',
+          senderIp: '192.168.1.50',
+          senderPort: 53320,
+          senderFingerprint: 'sender-device-abcdef',
+          totalBytes: 2048,
+        );
         when(mockSyncService.syncStatus).thenReturn(SyncStatus.receiving);
         when(mockSyncService.awaitingUserApproval).thenReturn(true);
-        when(mockSyncService.receiveSenderAlias).thenReturn('Sender Phone');
-        when(mockSyncService.receiveSenderIp).thenReturn('192.168.1.50');
-        when(mockSyncService.receiveSenderPort).thenReturn(53320);
+        when(
+          mockSyncService.currentReceiveSessionId,
+        ).thenReturn('session-trusted-001');
+        when(mockSyncService.pendingApprovalSnapshot).thenReturn(snapshot);
+        // 即使底层可变 getter 被改成不同值，弹窗也应优先展示不可变快照并绑定其 sessionId
+        when(mockSyncService.receiveSenderAlias).thenReturn('Mutated Alias');
+        when(mockSyncService.receiveSenderIp).thenReturn('192.168.1.99');
+        when(mockSyncService.receiveSenderPort).thenReturn(59999);
         when(
           mockSyncService.receiveSenderFingerprint,
-        ).thenReturn('sender-device-abcdef');
+        ).thenReturn('mutated-fp-999999');
         when(mockSyncService.skipSyncConfirmation).thenReturn(false);
 
         await tester.pumpWidget(createTestWidget());
@@ -524,22 +539,79 @@ void main() {
         expect(find.byType(AlertDialog), findsOneWidget);
         expect(find.text('接收同步请求'), findsOneWidget);
         expect(find.text('设备 "Sender Phone" 想同步笔记'), findsOneWidget);
+        expect(find.textContaining('Mutated Alias'), findsNothing);
         expect(find.byIcon(Icons.lan_outlined), findsOneWidget);
         expect(find.text('192.168.1.50:53320'), findsOneWidget);
         expect(find.text('#ABCDEF'), findsOneWidget);
 
         await tester.tap(find.text('接受'));
         await tester.pump();
-        verify(mockSyncService.approveIncoming()).called(1);
+        verify(
+          mockSyncService.approveIncoming('session-trusted-001'),
+        ).called(1);
         expect(find.byType(AlertDialog), findsOneWidget);
 
         await tester.tap(find.text('拒绝'));
         await tester.pump();
         verify(
-          mockSyncService.rejectIncoming(),
+          mockSyncService.rejectIncoming('session-trusted-001'),
         ).called(greaterThanOrEqualTo(1));
         await tester.pump(const Duration(milliseconds: 300));
         expect(find.byType(AlertDialog), findsNothing);
+      },
+    );
+
+    testWidgets(
+      '等待用户确认时按返回会携带展示的sessionId调用rejectIncoming，且缺失sessionId时禁用接受按钮',
+      (WidgetTester tester) async {
+        when(mockSyncService.syncStatus).thenReturn(SyncStatus.receiving);
+        when(mockSyncService.awaitingUserApproval).thenReturn(true);
+        when(mockSyncService.currentReceiveSessionId).thenReturn(null);
+        when(mockSyncService.pendingApprovalSnapshot).thenReturn(null);
+        when(mockSyncService.receiveSenderAlias).thenReturn('Missing Sid Peer');
+        when(mockSyncService.skipSyncConfirmation).thenReturn(false);
+
+        await tester.pumpWidget(createTestWidget());
+        await pumpUi(tester);
+
+        final acceptButton = tester.widget<FilledButton>(
+          find.widgetWithText(FilledButton, '接受'),
+        );
+        expect(acceptButton.onPressed, isNull);
+
+        await tester.binding.handlePopRoute();
+        await tester.pump(const Duration(milliseconds: 500));
+        verify(mockSyncService.rejectIncoming(null)).called(1);
+      },
+    );
+
+    testWidgets(
+      '等待用户确认时按返回会将快照sessionId传给rejectIncoming',
+      (WidgetTester tester) async {
+        const snapshot = ReceiveApprovalSnapshot(
+          sessionId: 'session-back-cancel',
+          senderAlias: 'Peer Back',
+          senderIp: '192.168.1.77',
+          senderPort: 53317,
+          senderFingerprint: 'peer-back-123456',
+          totalBytes: 512,
+        );
+        when(mockSyncService.syncStatus).thenReturn(SyncStatus.receiving);
+        when(mockSyncService.awaitingUserApproval).thenReturn(true);
+        when(
+          mockSyncService.currentReceiveSessionId,
+        ).thenReturn('session-back-cancel');
+        when(mockSyncService.pendingApprovalSnapshot).thenReturn(snapshot);
+        when(mockSyncService.skipSyncConfirmation).thenReturn(false);
+
+        await tester.pumpWidget(createTestWidget());
+        await pumpUi(tester);
+
+        await tester.binding.handlePopRoute();
+        await tester.pump(const Duration(milliseconds: 500));
+        verify(
+          mockSyncService.rejectIncoming('session-back-cancel'),
+        ).called(1);
       },
     );
 

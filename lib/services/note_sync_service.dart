@@ -16,6 +16,7 @@ import 'package:thoughtecho/services/localsend/constants.dart';
 import 'package:thoughtecho/services/localsend/localsend_server.dart';
 import 'package:thoughtecho/services/localsend/localsend_send_provider.dart';
 import 'package:thoughtecho/services/localsend/models/device.dart';
+import 'package:thoughtecho/services/localsend/models/session_status.dart';
 import 'package:thoughtecho/services/media_sync_manifest.dart';
 import 'package:thoughtecho/services/settings_service.dart';
 import 'package:thoughtecho/services/thoughtecho_discovery_service.dart';
@@ -39,6 +40,38 @@ class SyncIntentApproval {
   final MediaSyncManifest? mediaManifest;
 
   const SyncIntentApproval({required this.approved, this.mediaManifest});
+}
+
+/// 目标设备当前正在处理其他同步请求（HTTP 409 Conflict），属于繁忙可重试状态而非协议不支持。
+class SyncPeerBusyException implements Exception {
+  final String message;
+
+  const SyncPeerBusyException([
+    this.message = '目标设备正在处理其他同步请求，请稍后重试',
+  ]);
+
+  @override
+  String toString() => message;
+}
+
+/// 不可变的待审批接收会话快照，用于在确认弹窗同一帧内原子绑定展示元数据与会话标识。
+@immutable
+class ReceiveApprovalSnapshot {
+  final String sessionId;
+  final String? senderAlias;
+  final String? senderIp;
+  final int? senderPort;
+  final String? senderFingerprint;
+  final int? totalBytes;
+
+  const ReceiveApprovalSnapshot({
+    required this.sessionId,
+    this.senderAlias,
+    this.senderIp,
+    this.senderPort,
+    this.senderFingerprint,
+    this.totalBytes,
+  });
 }
 
 /// 笔记同步服务 - 基于LocalSend的P2P同步功能
@@ -84,6 +117,10 @@ class NoteSyncService extends ChangeNotifier {
   int? _receiveSenderPort;
   String? _receiveSenderFingerprint;
   int? _pendingReceiveTotalBytes; // 等待审批大小
+  ReceiveApprovalSnapshot? _pendingApprovalSnapshot;
+  String? _authorizedReceiveSessionId;
+  bool _mergeInFlight = false;
+  lfm.CancelToken? _mergeCancelToken;
   bool _awaitingUserApproval = false; // 是否处于接收审批阶段
   bool _awaitingPeerApproval = false; // 发送端等待对方审批
   CancelToken? _approvalCancelToken;
@@ -106,6 +143,9 @@ class NoteSyncService extends ChangeNotifier {
   String get syncStatusMessage => _syncStatusMessage;
   double get syncProgress => _syncProgress;
   MergeReport? get lastMergeReport => _lastMergeReport;
+  String? get currentReceiveSessionId => _currentReceiveSessionId;
+  ReceiveApprovalSnapshot? get pendingApprovalSnapshot =>
+      _pendingApprovalSnapshot;
   String? get receiveSenderAlias => _receiveSenderAlias;
   String? get receiveSenderIp => _receiveSenderIp;
   int? get receiveSenderPort => _receiveSenderPort;
@@ -251,23 +291,60 @@ class NoteSyncService extends ChangeNotifier {
       await _localSendServer!.start(
         port: defaultPort, // 明确指定端口
         bindAddress: InternetAddress.anyIPv4,
-        onFileReceived: (filePath) async {
-          // 文件接收完毕后开始处理合并
-          await processSyncPackage(filePath);
+        onSessionFileReceived: (sessionId, filePath) async {
+          try {
+            // 文件接收完毕后校验授权会话并开始处理合并
+            await processSyncPackage(filePath, sessionId: sessionId);
+          } catch (e, stack) {
+            AppLogger.e(
+              '处理局域网接收同步包失败: $e',
+              error: e,
+              stackTrace: stack,
+              source: 'NoteSyncService',
+            );
+          }
         },
+        onSessionFailed: _handleReceiveSessionFailed,
+        onIntentSuperseded: _supersedeIncomingIntent,
+        isReceiverBusy: _hasActiveReceiveSession,
         onReceiveProgress: _handleReceiveProgress,
         onReceiveSessionCreated: _handleReceiveSessionCreated,
         onSenderInfoReceived: _handleReceiveSenderInfo,
         onApprovalNeeded: (sid, totalBytes, alias) async {
-          // 如果设置了跳过确认,直接批准
+          if (_hasConflictingActiveReceiveSession(sid)) {
+            AppLogger.w(
+              '拒绝并发同步审批请求: incoming=$sid active=$_currentReceiveSessionId',
+              source: 'NoteSyncService',
+            );
+            return false;
+          }
+          final isTransferSession =
+              _localSendServer?.receiveController.getSession(sid) != null;
+          // 如果设置了跳过确认,在当前空闲无并发会话时直接批准并登记授权会话
           if (skipSyncConfirmation) {
+            _currentReceiveSessionId = sid;
+            _receiveSenderAlias = alias;
+            _pendingReceiveTotalBytes = totalBytes > 0 ? totalBytes : null;
+            _pendingApprovalSnapshot = null;
+            _awaitingUserApproval = false;
+            if (isTransferSession) {
+              _authorizedReceiveSessionId = sid;
+            }
             return true;
           }
           // 进入审批阶段，暂停进度显示（保持接收状态初始progress）
-          _awaitingUserApproval = true;
-          _pendingReceiveTotalBytes = totalBytes;
           _currentReceiveSessionId = sid;
           _receiveSenderAlias = alias;
+          _pendingReceiveTotalBytes = totalBytes > 0 ? totalBytes : null;
+          _pendingApprovalSnapshot = ReceiveApprovalSnapshot(
+            sessionId: sid,
+            senderAlias: alias,
+            senderIp: _receiveSenderIp,
+            senderPort: _receiveSenderPort,
+            senderFingerprint: _receiveSenderFingerprint,
+            totalBytes: _pendingReceiveTotalBytes,
+          );
+          _awaitingUserApproval = true;
           notifyListeners();
           // 等待 UI 调用 approve 或 reject
           final completer = Completer<bool>();
@@ -280,6 +357,12 @@ class NoteSyncService extends ChangeNotifier {
               }
               if (_currentReceiveSessionId == sid) {
                 _awaitingUserApproval = false;
+                _pendingApprovalSnapshot = null;
+                _authorizedReceiveSessionId = null;
+                _currentReceiveSessionId = null;
+                _receiveSenderAlias = null;
+                _pendingReceiveTotalBytes = null;
+                _localSendServer?.clearPeerReservation();
                 _clearReceiveSenderInfo();
                 _updateSyncStatus(SyncStatus.failed, '同步接收请求已超时', 0.0);
               }
@@ -323,29 +406,74 @@ class NoteSyncService extends ChangeNotifier {
   // ===== 接收审批机制 =====
   final Map<String, Completer<bool>> _approvalWaiters = {};
 
-  /// 用户批准接收
-  void approveIncoming() {
-    if (_currentReceiveSessionId != null) {
-      final c = _approvalWaiters.remove(_currentReceiveSessionId!);
-      c?.complete(true);
-      _awaitingUserApproval = false;
-      notifyListeners();
+  /// 用户批准指定会话的接收请求（显式绑定 UI 核验的 [sessionId]）
+  void approveIncoming(String sessionId) {
+    final trimmedId = sessionId.trim();
+    if (trimmedId.isEmpty ||
+        !_awaitingUserApproval ||
+        _currentReceiveSessionId != trimmedId) {
+      AppLogger.w(
+        '忽略无效或不匹配的审批批准请求: sessionId=$trimmedId current=$_currentReceiveSessionId awaiting=$_awaitingUserApproval',
+        source: 'NoteSyncService',
+      );
+      return;
     }
+    final waiter = _approvalWaiters[trimmedId];
+    if (waiter == null || waiter.isCompleted) {
+      return;
+    }
+    _approvalWaiters.remove(trimmedId);
+    final isTransferSession =
+        _localSendServer?.receiveController.getSession(trimmedId) != null;
+    if (isTransferSession) {
+      _authorizedReceiveSessionId = trimmedId;
+    } else {
+      _authorizedReceiveSessionId = null;
+    }
+    _awaitingUserApproval = false;
+    _pendingApprovalSnapshot = null;
+    waiter.complete(true);
+    notifyListeners();
   }
 
-  /// 用户拒绝接收
-  void rejectIncoming() {
+  /// 用户拒绝接收（传入 [sessionId] 时强制核验与当前待批会话一致）
+  void rejectIncoming([String? sessionId]) {
+    if (sessionId != null) {
+      final trimmedId = sessionId.trim();
+      if (trimmedId.isEmpty || _currentReceiveSessionId != trimmedId) {
+        AppLogger.w(
+          '忽略不匹配的审批拒绝请求: sessionId=$trimmedId current=$_currentReceiveSessionId',
+          source: 'NoteSyncService',
+        );
+        return;
+      }
+    }
     if (_currentReceiveSessionId != null) {
-      final c = _approvalWaiters.remove(_currentReceiveSessionId!);
-      c?.complete(false);
+      final targetSid = _currentReceiveSessionId!;
+      final rejectedAlias =
+          _pendingApprovalSnapshot?.senderAlias ?? _receiveSenderAlias;
+      final c = _approvalWaiters.remove(targetSid);
+      if (c != null && !c.isCompleted) {
+        c.complete(false);
+      }
+      _localSendServer?.receiveController.cancelSession(targetSid);
+      _localSendServer?.clearPeerReservation();
       _awaitingUserApproval = false;
+      _pendingApprovalSnapshot = null;
+      _authorizedReceiveSessionId = null;
+      _currentReceiveSessionId = null;
+      _receiveSenderAlias = null;
+      _pendingReceiveTotalBytes = null;
       _clearReceiveSenderInfo();
       _updateSyncStatus(
         SyncStatus.failed,
-        '已拒绝来自$_receiveSenderAlias 的同步',
+        '已拒绝来自$rejectedAlias 的同步',
         0.0,
       );
     } else {
+      _pendingApprovalSnapshot = null;
+      _authorizedReceiveSessionId = null;
+      _localSendServer?.clearPeerReservation();
       _clearReceiveSenderInfo();
     }
   }
@@ -355,11 +483,18 @@ class NoteSyncService extends ChangeNotifier {
     AppLogger.i('开始停止同步服务器...', source: 'NoteSyncService');
 
     cancelOngoingSend();
+    _mergeCancelToken?.cancel();
+    _mergeCancelToken = null;
     for (final waiter in _approvalWaiters.values) {
       if (!waiter.isCompleted) waiter.complete(false);
     }
     _approvalWaiters.clear();
     _awaitingUserApproval = false;
+    _pendingApprovalSnapshot = null;
+    _authorizedReceiveSessionId = null;
+    _currentReceiveSessionId = null;
+    _receiveSenderAlias = null;
+    _pendingReceiveTotalBytes = null;
     _clearReceiveSenderInfo();
 
     try {
@@ -580,7 +715,19 @@ class NoteSyncService extends ChangeNotifier {
     } catch (e) {
       _setAwaitingPeerApproval(false);
       if (!_sendCancelled) {
-        _updateSyncStatus(SyncStatus.failed, '发送失败: $e', 0.0);
+        if (e is SyncPeerBusyException) {
+          _updateSyncStatus(SyncStatus.failed, e.message, 0.0);
+        } else if (e
+            .toString()
+            .contains('Failed to prepare upload: ${HttpStatus.conflict}')) {
+          _updateSyncStatus(
+            SyncStatus.failed,
+            '目标设备正在处理其他同步请求，请稍后重试',
+            0.0,
+          );
+        } else {
+          _updateSyncStatus(SyncStatus.failed, '发送失败: $e', 0.0);
+        }
       }
       rethrow;
     } finally {
@@ -674,6 +821,9 @@ class NoteSyncService extends ChangeNotifier {
         options: Options(contentType: Headers.jsonContentType),
         cancelToken: cancelToken,
       );
+      if (response.statusCode == HttpStatus.conflict) {
+        throw const SyncPeerBusyException();
+      }
       if (response.statusCode != HttpStatus.ok) {
         throw Exception('目标设备不支持同步审批 (${response.statusCode})');
       }
@@ -786,11 +936,63 @@ class NoteSyncService extends ChangeNotifier {
 
   void _cancelIncomingApproval(String sessionId) {
     final waiter = _approvalWaiters.remove(sessionId);
-    if (waiter != null && !waiter.isCompleted) waiter.complete(false);
-    if (_currentReceiveSessionId == sessionId) {
+    final hadPendingWaiter = waiter != null && !waiter.isCompleted;
+    if (hadPendingWaiter) {
+      waiter.complete(false);
+    }
+    if (_authorizedReceiveSessionId == sessionId) {
+      _authorizedReceiveSessionId = null;
+    }
+    if (_pendingApprovalSnapshot?.sessionId == sessionId) {
+      _pendingApprovalSnapshot = null;
+    }
+    final isActiveIntentAwaitingPrepare =
+        _currentReceiveSessionId == sessionId &&
+            _localSendServer?.receiveController.getSession(sessionId) == null &&
+            !_mergeInFlight &&
+            _syncStatus != SyncStatus.merging;
+    if ((_awaitingUserApproval &&
+            (_currentReceiveSessionId == sessionId || hadPendingWaiter)) ||
+        isActiveIntentAwaitingPrepare) {
       _awaitingUserApproval = false;
-      _clearReceiveSenderInfo();
+      _pendingApprovalSnapshot = null;
+      _authorizedReceiveSessionId = null;
+      if (_currentReceiveSessionId == sessionId) {
+        _currentReceiveSessionId = null;
+        _receiveSenderAlias = null;
+        _pendingReceiveTotalBytes = null;
+        _clearReceiveSenderInfo();
+      }
+      _localSendServer?.clearPeerReservation();
       _updateSyncStatus(SyncStatus.failed, '对方已取消同步请求', 0.0);
+    }
+  }
+
+  void _supersedeIncomingIntent(String intentId) {
+    final waiter = _approvalWaiters.remove(intentId);
+    if (waiter != null && !waiter.isCompleted) {
+      waiter.complete(false);
+    }
+    if (_currentReceiveSessionId == intentId &&
+        !_mergeInFlight &&
+        _syncStatus != SyncStatus.merging &&
+        _localSendServer?.receiveController.getSession(intentId) == null) {
+      _awaitingUserApproval = false;
+      _pendingApprovalSnapshot = null;
+      _authorizedReceiveSessionId = null;
+      _currentReceiveSessionId = null;
+      _receiveSenderAlias = null;
+      _pendingReceiveTotalBytes = null;
+      _clearReceiveSenderInfo();
+    }
+  }
+
+  void _handleReceiveSessionFailed(String sessionId) {
+    if (_authorizedReceiveSessionId == sessionId) {
+      _authorizedReceiveSessionId = null;
+    }
+    if (_pendingApprovalSnapshot?.sessionId == sessionId) {
+      _pendingApprovalSnapshot = null;
     }
   }
 
@@ -801,8 +1003,15 @@ class NoteSyncService extends ChangeNotifier {
       return;
     }
     try {
+      final targetSid = _currentReceiveSessionId!;
       final rc = _localSendServer?.receiveController;
-      rc?.cancelSession(_currentReceiveSessionId!);
+      rc?.cancelSession(targetSid);
+      _localSendServer?.clearPeerReservation();
+      _authorizedReceiveSessionId = null;
+      _pendingApprovalSnapshot = null;
+      _currentReceiveSessionId = null;
+      _receiveSenderAlias = null;
+      _pendingReceiveTotalBytes = null;
       _clearReceiveSenderInfo();
       _updateSyncStatus(SyncStatus.failed, '接收已取消', 0.0);
     } catch (e) {
@@ -854,7 +1063,37 @@ class NoteSyncService extends ChangeNotifier {
 
   /// 处理接收到的同步包
   /// 处理接收到的同步包 (使用LWW策略)
-  Future<void> processSyncPackage(String backupFilePath) async {
+  Future<void> processSyncPackage(
+    String backupFilePath, {
+    String? sessionId,
+  }) async {
+    if (_mergeInFlight) {
+      throw StateError('已有同步合并任务正在进行');
+    }
+
+    final requiresSessionAuthorization = sessionId != null ||
+        _localSendServer?.isRunning == true ||
+        _awaitingUserApproval ||
+        _authorizedReceiveSessionId != null;
+    if (requiresSessionAuthorization) {
+      final normalizedSid = sessionId?.trim() ?? '';
+      if (normalizedSid.isEmpty ||
+          _authorizedReceiveSessionId == null ||
+          _authorizedReceiveSessionId != normalizedSid) {
+        AppLogger.e(
+          '拒绝未授权的同步包合并请求: sessionId=${sessionId ?? 'null'}',
+          source: 'NoteSyncService',
+        );
+        throw StateError('未授权或已失效的同步接收会话');
+      }
+      // 原子消费已授权会话，确保单次批准仅允许执行一次三库合并
+      _authorizedReceiveSessionId = null;
+    }
+
+    _mergeInFlight = true;
+    final mergeCancelToken = lfm.CancelToken();
+    _mergeCancelToken = mergeCancelToken;
+
     try {
       // 1. 更新状态：开始合并
       // 文案简化：去掉专业术语 LWW，避免用户困惑
@@ -865,6 +1104,7 @@ class NoteSyncService extends ChangeNotifier {
         backupFilePath,
         merge: true,
         clearExisting: false,
+        cancelToken: mergeCancelToken,
         sourceDevice: 'P2P同步',
         onProgress: (current, total) {
           final progress = 0.1 + (current / total) * 0.8;
@@ -899,6 +1139,18 @@ class NoteSyncService extends ChangeNotifier {
         source: 'NoteSyncService',
       );
       rethrow;
+    } finally {
+      if (identical(_mergeCancelToken, mergeCancelToken)) {
+        _mergeCancelToken = null;
+      }
+      _mergeInFlight = false;
+      if (sessionId != null && _currentReceiveSessionId == sessionId) {
+        _currentReceiveSessionId = null;
+        _receiveSenderAlias = null;
+        _pendingReceiveTotalBytes = null;
+        _pendingApprovalSnapshot = null;
+        _clearReceiveSenderInfo();
+      }
     }
   }
 
@@ -1123,6 +1375,75 @@ class NoteSyncService extends ChangeNotifier {
     _lastProgressBytes = null;
   }
 
+  bool _isControllerSessionActive(String sessionId) {
+    final rc = _localSendServer?.receiveController;
+    if (rc == null) return false;
+    final session = rc.getSession(sessionId);
+    if (session == null || rc.isSessionExpired(session)) {
+      return false;
+    }
+    if (rc.activeUploadCount(sessionId) > 0) {
+      return true;
+    }
+    if (session.status == SessionStatus.waiting) {
+      return true;
+    }
+    if (session.status == SessionStatus.sending) {
+      return session.failedFileIds.isEmpty;
+    }
+    return false;
+  }
+
+  bool _hasActiveReceiveSession() {
+    if (_awaitingUserApproval ||
+        _mergeInFlight ||
+        _syncStatus == SyncStatus.merging) {
+      return true;
+    }
+    if (_authorizedReceiveSessionId != null) {
+      if (_localSendServer == null ||
+          _isControllerSessionActive(_authorizedReceiveSessionId!)) {
+        return true;
+      }
+      _authorizedReceiveSessionId = null;
+    }
+    if (_syncStatus == SyncStatus.receiving &&
+        _currentReceiveSessionId != null) {
+      if (_localSendServer == null ||
+          _isControllerSessionActive(_currentReceiveSessionId!)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _hasConflictingActiveReceiveSession(String incomingSessionId) {
+    if (_awaitingUserApproval &&
+        _currentReceiveSessionId != incomingSessionId) {
+      return true;
+    }
+    if (_mergeInFlight || _syncStatus == SyncStatus.merging) {
+      return true;
+    }
+    if (_authorizedReceiveSessionId != null &&
+        _authorizedReceiveSessionId != incomingSessionId) {
+      if (_localSendServer == null ||
+          _isControllerSessionActive(_authorizedReceiveSessionId!)) {
+        return true;
+      }
+      _authorizedReceiveSessionId = null;
+    }
+    if (_syncStatus == SyncStatus.receiving &&
+        _currentReceiveSessionId != null &&
+        _currentReceiveSessionId != incomingSessionId) {
+      if (_localSendServer == null ||
+          _isControllerSessionActive(_currentReceiveSessionId!)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   bool _isReceiveEligibleState() {
     return _syncStatus == SyncStatus.idle ||
         _syncStatus == SyncStatus.receiving ||
@@ -1153,12 +1474,32 @@ class NoteSyncService extends ChangeNotifier {
     int? senderPort,
     String? senderFingerprint,
   ) {
+    if (_hasConflictingActiveReceiveSession(sessionId)) {
+      return;
+    }
+    final isExistingActiveSession = _currentReceiveSessionId == sessionId;
+    if (!isExistingActiveSession) {
+      _currentReceiveSessionId = sessionId;
+      _receiveSenderAlias = null;
+      _pendingReceiveTotalBytes = null;
+      _pendingApprovalSnapshot = null;
+    }
     _applyReceiveSenderInfo(
       senderIp: senderIp,
       senderPort: senderPort,
       senderFingerprint: senderFingerprint,
     );
-    if (_currentReceiveSessionId == sessionId || _awaitingUserApproval) {
+    if (_pendingApprovalSnapshot?.sessionId == sessionId) {
+      _pendingApprovalSnapshot = ReceiveApprovalSnapshot(
+        sessionId: sessionId,
+        senderAlias: _pendingApprovalSnapshot!.senderAlias,
+        senderIp: _receiveSenderIp,
+        senderPort: _receiveSenderPort,
+        senderFingerprint: _receiveSenderFingerprint,
+        totalBytes: _pendingApprovalSnapshot!.totalBytes,
+      );
+    }
+    if (isExistingActiveSession) {
       notifyListeners();
     }
   }
@@ -1174,6 +1515,13 @@ class NoteSyncService extends ChangeNotifier {
     int totalBytes,
     String senderAlias,
   ) {
+    if (_hasConflictingActiveReceiveSession(sessionId)) {
+      return;
+    }
+    if (_currentReceiveSessionId != sessionId) {
+      _clearReceiveSenderInfo();
+      _pendingApprovalSnapshot = null;
+    }
     _currentReceiveSessionId = sessionId;
     _receiveSenderAlias = senderAlias;
     _pendingReceiveTotalBytes = totalBytes > 0 ? totalBytes : null;
