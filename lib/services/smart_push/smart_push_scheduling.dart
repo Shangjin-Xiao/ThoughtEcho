@@ -2060,6 +2060,10 @@ extension SmartPushScheduling on SmartPushService {
         currentLocation: currentLocation,
         currentWeather: currentWeather,
         weatherFilters: weatherFilters,
+        indexLocation:
+            isSmartMode || enabledTypes.contains(PastNoteType.sameLocation),
+        indexWeather:
+            isSmartMode || enabledTypes.contains(PastNoteType.sameWeather),
       );
 
       final currentNow = tz.TZDateTime.from(_now(), tz.local);

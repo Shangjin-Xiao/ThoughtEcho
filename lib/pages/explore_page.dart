@@ -211,6 +211,19 @@ class _ExplorePageState extends State<ExplorePage> {
     _computeExtrasAndInsight(++_loadToken);
   }
 
+  void _pauseOffscreenWork() {
+    if (_reloadDebounce?.isActive ?? false) {
+      _reloadDebounce?.cancel();
+      _pendingDataReload = true;
+    }
+    if (_insightLoading ||
+        _insightSub != null ||
+        (_insightFlushTimer?.isActive ?? false)) {
+      _invalidateActiveInsight();
+      _pendingPeriodicInsightRefresh = true;
+    }
+  }
+
   void _flushDeferredVisibleWork() {
     if (_pendingDataReload) {
       _pendingDataReload = false;
@@ -231,8 +244,11 @@ class _ExplorePageState extends State<ExplorePage> {
     super.didChangeDependencies();
     final isVisible = _computeIsPageVisible();
     final becameVisible = !_isPageVisible && isVisible;
+    final becameInvisible = _isPageVisible && !isVisible;
     _isPageVisible = isVisible;
-    if (becameVisible) {
+    if (becameInvisible) {
+      _pauseOffscreenWork();
+    } else if (becameVisible) {
       _flushDeferredVisibleWork();
     }
   }
@@ -242,7 +258,7 @@ class _ExplorePageState extends State<ExplorePage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isActive != widget.isActive) {
       if (!widget.isActive) {
-        _reloadDebounce?.cancel();
+        _pauseOffscreenWork();
       }
       final isVisible = _computeIsPageVisible();
       final becameVisible = !_isPageVisible && isVisible;
@@ -255,7 +271,7 @@ class _ExplorePageState extends State<ExplorePage> {
 
   void _onDatabaseChanged() {
     if (!mounted) return;
-    if (!widget.isActive) {
+    if (!_computeIsPageVisible()) {
       _reloadDebounce?.cancel();
       _pendingDataReload = true;
       return;
@@ -264,7 +280,7 @@ class _ExplorePageState extends State<ExplorePage> {
     _reloadDebounce?.cancel();
     _reloadDebounce = Timer(_reloadDebounceInterval, () {
       if (!mounted) return;
-      if (!widget.isActive) {
+      if (!_computeIsPageVisible()) {
         _pendingDataReload = true;
         return;
       }
@@ -276,6 +292,7 @@ class _ExplorePageState extends State<ExplorePage> {
   @override
   void initState() {
     super.initState();
+    _isPageVisible = widget.isActive;
     try {
       final settings = context.read<SettingsService>();
       _settingsService = settings;

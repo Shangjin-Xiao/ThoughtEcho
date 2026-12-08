@@ -276,6 +276,63 @@ void main() {
             tagIds: i.isEven ? const ['tag-a'] : const ['tag-b'],
             favoriteCount: i % 7,
           ),
+        // Explicit historical fixtures for yearAgoToday (March 13-15 in 2024/2025)
+        Quote(
+          id: 'year-ago-13',
+          content: '去年今日 3 月 13 日历史笔记',
+          date: DateTime(2024, 3, 13, 8, 15).toIso8601String(),
+          location: '中国,示例省,示例市,示例区',
+          weather: '小雨',
+          tagIds: const ['tag-a'],
+        ),
+        Quote(
+          id: 'year-ago-14',
+          content: '去年今日 3 月 14 日历史笔记',
+          date: DateTime(2025, 3, 14, 14, 15).toIso8601String(),
+          location: '中国,示例省,示例市,示例区',
+          weather: '小雨',
+          tagIds: const ['tag-a'],
+        ),
+        Quote(
+          id: 'year-ago-15',
+          content: '去年今日 3 月 15 日历史笔记',
+          date: DateTime(2024, 3, 15, 20, 15).toIso8601String(),
+          location: '中国,示例省,示例市,示例区',
+          weather: '小雨',
+          tagIds: const ['tag-a'],
+        ),
+        // Explicit historical fixtures for sameTimeOfDay (within 30 min of 08:15, 14:15, 20:15)
+        // plus same-day & out-of-window exclusion controls
+        Quote(
+          id: 'same-time-0815',
+          content: '同时间段 08:10 历史笔记',
+          date: DateTime(2025, 5, 1, 8, 10).toIso8601String(),
+          tagIds: const ['tag-a'],
+        ),
+        Quote(
+          id: 'same-time-1415',
+          content: '同时间段 14:20 历史笔记',
+          date: DateTime(2025, 5, 2, 14, 20).toIso8601String(),
+          tagIds: const ['tag-a'],
+        ),
+        Quote(
+          id: 'same-time-2015',
+          content: '同时间段 20:05 历史笔记',
+          date: DateTime(2025, 5, 3, 20, 5).toIso8601String(),
+          tagIds: const ['tag-a'],
+        ),
+        Quote(
+          id: 'same-day-0815',
+          content: '当天同时刻排除对照笔记',
+          date: DateTime(2026, 3, 13, 8, 15).toIso8601String(),
+          tagIds: const ['tag-a'],
+        ),
+        Quote(
+          id: 'out-of-window-0930',
+          content: '超窗排除对照笔记',
+          date: DateTime(2025, 5, 4, 9, 30).toIso8601String(),
+          tagIds: const ['tag-a'],
+        ),
       ];
 
       const weatherFilters = <WeatherFilterType>{WeatherFilterType.rain};
@@ -302,6 +359,9 @@ void main() {
         currentWeather: currentWeather,
         weatherFilters: weatherFilters,
       );
+
+      var matchedYearAgoSlots = 0;
+      var matchedSameTimeSlots = 0;
 
       for (var slotOffset = 0; slotOffset < 9; slotOffset++) {
         final slotTime = DateTime(
@@ -368,12 +428,94 @@ void main() {
                 .toList(),
           ),
         );
+        final yearAgoIds =
+            index.yearAgoToday(slotTime).map((n) => n.id).toList();
         expect(
-          index.sameTimeOfDay(slotTime).map((n) => n.id).toList(),
+          yearAgoIds,
+          equals(filterYearAgoToday(notes, slotTime).map((n) => n.id).toList()),
+        );
+        if (yearAgoIds.contains('year-ago-${slotTime.day}')) {
+          matchedYearAgoSlots++;
+        }
+
+        final sameTimeIds =
+            index.sameTimeOfDay(slotTime).map((n) => n.id).toList();
+        expect(
+          sameTimeIds,
           equals(
               filterSameTimeOfDay(notes, slotTime).map((n) => n.id).toList()),
         );
+        final expectedTimeId = switch (slotTime.hour) {
+          8 => 'same-time-0815',
+          14 => 'same-time-1415',
+          _ => 'same-time-2015',
+        };
+        expect(sameTimeIds, contains(expectedTimeId));
+        expect(sameTimeIds, isNot(contains('out-of-window-0930')));
+        if (slotTime.year == 2026 &&
+            slotTime.month == 3 &&
+            slotTime.day == 13) {
+          expect(sameTimeIds, isNot(contains('same-day-0815')));
+        }
+        matchedSameTimeSlots++;
       }
+
+      expect(matchedYearAgoSlots, equals(9));
+      expect(matchedSameTimeSlots, equals(9));
+    });
+
+    test(
+        'SmartPushCandidateIndex skips eager location/weather indexing when disabled and lazily builds if queried',
+        () {
+      final notes = <Quote>[
+        Quote(
+          id: 'loc-1',
+          content: '同地点同天气',
+          date: DateTime(2025, 3, 13, 9).toIso8601String(),
+          location: '中国,示例省,示例市,示例区',
+          weather: '小雨',
+          tagIds: const ['tag-a'],
+        ),
+        Quote(
+          id: 'year-1',
+          content: '去年今日',
+          date: DateTime(2025, 3, 13, 10).toIso8601String(),
+          location: '中国,示例省,示例市,其他区',
+          weather: '晴',
+          tagIds: const ['tag-a'],
+        ),
+      ];
+      final now = DateTime(2026, 3, 13, 8);
+      final index = SmartPushCandidateIndex(
+        notes: notes,
+        currentLocation: '中国,示例省,示例市,示例区',
+        currentWeather: '小雨',
+        weatherFilters: const {WeatherFilterType.rain},
+        indexLocation: false,
+        indexWeather: false,
+      );
+
+      final dateOnly = index.buildTypedCandidates(
+        now: now,
+        enabledPastNoteTypes: const {PastNoteType.yearAgoToday},
+        recentPushedIds: const {},
+        random: Random(42),
+      );
+      expect(
+        index.yearAgoToday(now).map((n) => n.id),
+        equals(['loc-1', 'year-1']),
+      );
+      expect(dateOnly.single.note.id, anyOf('loc-1', 'year-1'));
+
+      expect(index.countSameLocationNotes(now), equals(1));
+      expect(
+        index.sameLocationNotes(now).map((n) => n.id),
+        equals(['loc-1']),
+      );
+      expect(
+        index.sameWeatherNotes(now).map((n) => n.id),
+        equals(['loc-1']),
+      );
     });
   });
 }

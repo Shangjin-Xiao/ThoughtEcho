@@ -362,6 +362,12 @@ class NoteListViewState extends State<NoteListView>
   Timer? _idleWarmupTimer;
   bool _pendingIdleWarmupOnActive = false;
   bool _pendingResumeRefreshOnActive = false;
+  bool _scrollListenerAttached = false;
+  VoidCallback? _pendingInactiveStreamApply;
+  bool _pendingStreamResubscribeOnActive = false;
+  bool _pendingResubscribePreserveScroll = false;
+  bool _pendingResubscribeIsSearchUpdate = false;
+  bool _pendingResubscribeResetScrollToTop = false;
 
   /// 这一轮从视口所在那条向两边扩散地暖，而不是从索引 0 一路往下。
   /// 2026-08-23 的日志里用户停在第 45~72 条，预热的进度却是 `23/121` ——
@@ -699,8 +705,10 @@ class NoteListViewState extends State<NoteListView>
     // 添加焦点节点监听器，用于Web平台的焦点管理
     _searchFocusNode.addListener(_onFocusChanged);
 
-    // 添加滚动控制器监听器，用于检测用户滑动状态
-    _scrollController.addListener(_onScroll);
+    // 添加滚动控制器监听器，用于检测用户滑动状态（仅在前台可见标签页附加）
+    if (widget.isActive) {
+      _attachScrollListener();
+    }
 
     _selectionController.isSelectionModeListenable
         .addListener(_handleSelectionModeChanged);
@@ -771,9 +779,21 @@ class NoteListViewState extends State<NoteListView>
     _searchFocusNode.unfocus(disposition: UnfocusDisposition.scope);
   }
 
+  void _attachScrollListener() {
+    if (_scrollListenerAttached) return;
+    _scrollController.addListener(_onScroll);
+    _scrollListenerAttached = true;
+  }
+
+  void _detachScrollListener() {
+    if (!_scrollListenerAttached) return;
+    _scrollController.removeListener(_onScroll);
+    _scrollListenerAttached = false;
+  }
+
   /// 滚动监听器，用于检测用户滑动状态
   void _onScroll() {
-    if (!mounted || !_scrollController.hasClients) return;
+    if (!mounted || !widget.isActive || !_scrollController.hasClients) return;
 
     // 性能优化：增加阈值判断，避免微小滚动触发逻辑
     final currentOffset = _safeScrollOffset;
@@ -958,18 +978,31 @@ class NoteListViewState extends State<NoteListView>
                 widget.selectedDayPeriods,
               );
 
-      // 更新流订阅，传入是否仅为排序变化
-      _updateStreamSubscription(
-        preserveScrollPosition:
-            _initialDataLoaded && (isOnlySortChange || isSearchChange),
-        isSearchUpdate: isSearchChange,
-        resetScrollToTop: isFilterChange && !isSearchChange,
-      );
+      final preserveScroll =
+          _initialDataLoaded && (isOnlySortChange || isSearchChange);
+      final resetToTop = isFilterChange && !isSearchChange;
+      if (!widget.isActive) {
+        _pendingStreamResubscribeOnActive = true;
+        _pendingResubscribePreserveScroll =
+            _pendingResubscribePreserveScroll || preserveScroll;
+        _pendingResubscribeIsSearchUpdate =
+            _pendingResubscribeIsSearchUpdate || isSearchChange;
+        _pendingResubscribeResetScrollToTop =
+            _pendingResubscribeResetScrollToTop || resetToTop;
+      } else {
+        // 更新流订阅，传入是否仅为排序变化
+        _updateStreamSubscription(
+          preserveScrollPosition: preserveScroll,
+          isSearchUpdate: isSearchChange,
+          resetScrollToTop: resetToTop,
+        );
+      }
     } else if (shouldUpdate) {
       logDebug('跳过更新：数据库服务尚未完成初始化', source: 'NoteListView');
     }
 
     if (oldWidget.isActive && !widget.isActive) {
+      _detachScrollListener();
       if (_idlePrefetchTimer?.isActive ?? false) {
         _idlePrefetchTimer?.cancel();
         _pendingIdlePrefetchOnActive = true;
@@ -979,6 +1012,26 @@ class NoteListViewState extends State<NoteListView>
         _pendingIdleWarmupOnActive = true;
       }
     } else if (!oldWidget.isActive && widget.isActive) {
+      _attachScrollListener();
+      if (_pendingStreamResubscribeOnActive) {
+        final preserveScroll = _pendingResubscribePreserveScroll;
+        final isSearchUpdate = _pendingResubscribeIsSearchUpdate;
+        final resetToTop = _pendingResubscribeResetScrollToTop;
+        _pendingStreamResubscribeOnActive = false;
+        _pendingResubscribePreserveScroll = false;
+        _pendingResubscribeIsSearchUpdate = false;
+        _pendingResubscribeResetScrollToTop = false;
+        _pendingInactiveStreamApply = null;
+        _updateStreamSubscription(
+          preserveScrollPosition: preserveScroll,
+          isSearchUpdate: isSearchUpdate,
+          resetScrollToTop: resetToTop,
+        );
+      } else if (_pendingInactiveStreamApply != null) {
+        final apply = _pendingInactiveStreamApply!;
+        _pendingInactiveStreamApply = null;
+        apply();
+      }
       if (_pendingResumeRefreshOnActive) {
         _pendingResumeRefreshOnActive = false;
         _performResumeDatabaseRecovery();
@@ -1117,7 +1170,7 @@ class NoteListViewState extends State<NoteListView>
 
     // 清理滚动控制器和监听器
     try {
-      _scrollController.removeListener(_onScroll);
+      _detachScrollListener();
       _scrollController.dispose();
     } catch (e) {
       logDebug('清理滚动控制器时出错: $e');

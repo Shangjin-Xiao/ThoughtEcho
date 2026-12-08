@@ -805,9 +805,10 @@ void main() {
     testWidgets(
         'lazily mounts offscreen tabs on first frame, activates Notes tab immediately on targetNoteId deep link, and keeps visited tabs alive',
         (WidgetTester tester) async {
-      await pumpHomePage(tester);
+      await tester.pumpWidget(createWidgetUnderTest());
+      await tester.pump();
 
-      // Default tab 0 mounts only DailyQuoteView; Notes, Explore, and Settings stay unmounted on first frame
+      // Default tab 0 mounts only DailyQuoteView on the very first frame
       expect(
         find.byType(DailyQuoteView, skipOffstage: false),
         findsOneWidget,
@@ -816,10 +817,19 @@ void main() {
       expect(find.byType(ExplorePage, skipOffstage: false), findsNothing);
       expect(find.byType(SettingsPage, skipOffstage: false), findsNothing);
 
-      // Visiting Notes tab mounts NoteListView(isActive: true) and keeps it alive after switching to Explore
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 1500));
+      await tester.pumpAndSettle();
+
+      // Visiting Notes tab mounts NoteListView(isActive: true) and keeps its State alive after switching to Explore
       await tester.tap(find.byIcon(Icons.book_outlined));
       await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 1500));
+      await tester.pumpAndSettle();
       expect(find.byType(NoteListView, skipOffstage: false), findsOneWidget);
+      final noteListState = tester.state<NoteListViewState>(
+        find.byType(NoteListView, skipOffstage: false),
+      );
       expect(
         tester
             .widget<NoteListView>(
@@ -834,6 +844,15 @@ void main() {
       expect(find.byType(ExplorePage, skipOffstage: false), findsOneWidget);
       expect(find.byType(NoteListView, skipOffstage: false), findsOneWidget);
       expect(
+        identical(
+          tester.state<NoteListViewState>(
+            find.byType(NoteListView, skipOffstage: false),
+          ),
+          noteListState,
+        ),
+        isTrue,
+      );
+      expect(
         tester
             .widget<NoteListView>(
               find.byType(NoteListView, skipOffstage: false),
@@ -846,11 +865,15 @@ void main() {
     testWidgets(
         'activates Notes tab immediately on cold start when initialTargetNoteId deep link is present',
         (WidgetTester tester) async {
-      await pumpHomePage(
-        tester,
-        home: const HomePage(initialTargetNoteId: 'deep-link-note-1'),
+      await tester.pumpWidget(
+        createWidgetUnderTest(
+          home: const HomePage(initialTargetNoteId: 'deep-link-note-1'),
+        ),
       );
+      await tester.pump();
 
+      // Notes tab must already be mounted and active on the very first frame
+      expect(find.byType(DailyQuoteView, skipOffstage: false), findsNothing);
       expect(find.byType(NoteListView, skipOffstage: false), findsOneWidget);
       expect(
         tester
@@ -860,6 +883,42 @@ void main() {
             .isActive,
         isTrue,
       );
+
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 1500));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets(
+        'loads daily prompt on first Home visit after cold start on Notes tab',
+        (WidgetTester tester) async {
+      await pumpHomePage(
+        tester,
+        home: const HomePage(initialPage: 1),
+      );
+      // Let real-async draft check + HomeRefreshCoordinator 300ms delay settle while still on Notes
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      // Home panel has not been mounted yet while startup coordinator completed on Notes
+      expect(
+        find.byType(HomeDailyPromptPanel, skipOffstage: false),
+        findsNothing,
+      );
+
+      // Switching to Home tab mounts the panel and triggers the deferred initial prompt load
+      await tester.tap(find.byIcon(Icons.home_outlined));
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(HomeDailyPromptPanel), findsOneWidget);
+      final homeContext = tester.element(find.byType(HomeDailyPromptPanel));
+      final l10n = AppLocalizations.of(homeContext);
+      expect(find.text(l10n.noTodayThoughts), findsNothing);
+      expect(find.text(l10n.waitingForTodayThoughts), findsNothing);
     });
   });
 }

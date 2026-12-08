@@ -764,6 +764,67 @@ void main() {
         await databaseService.disposeStream();
       },
     );
+
+    testWidgets(
+      '非活动标签页期间门控数据流事件不重建列表，重新激活后立即应用最新数据',
+      (tester) async {
+        final databaseService = _StreamingFakeDatabaseService();
+        final settingsService = _FakeSettingsService();
+        final initialQuotes = _makeQuotes(3);
+
+        await tester.pumpWidget(
+          _TestApp(
+            databaseService: databaseService,
+            settingsService: settingsService,
+            isActive: true,
+          ),
+        );
+        await tester.pump();
+        databaseService.emit(initialQuotes, hasMore: false);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 1500));
+
+        expect(find.text('数据事件测试笔记 0'), findsOneWidget);
+        expect(find.text('数据事件测试笔记 3'), findsNothing);
+        final motionBeforeDeactivate = _firstItemMotion(tester);
+
+        // 切出笔记页（isActive: false）
+        await tester.pumpWidget(
+          _TestApp(
+            databaseService: databaseService,
+            settingsService: settingsService,
+            isActive: false,
+          ),
+        );
+        await tester.pump();
+
+        // 离屏期间数据库推送新增笔记，列表不应重建或更新 UI
+        final updatedQuotes = _makeQuotes(4);
+        databaseService.emit(updatedQuotes, hasMore: false);
+        await tester.pump();
+
+        expect(find.text('数据事件测试笔记 3'), findsNothing);
+        expect(
+          identical(_firstItemMotion(tester), motionBeforeDeactivate),
+          isTrue,
+        );
+
+        // 重新切回笔记页（isActive: true），应立即应用挂起的最新数据
+        await tester.pumpWidget(
+          _TestApp(
+            databaseService: databaseService,
+            settingsService: settingsService,
+            isActive: true,
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('数据事件测试笔记 3'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await databaseService.disposeStream();
+      },
+    );
   });
 }
 
@@ -772,11 +833,13 @@ class _TestApp extends StatelessWidget {
     required this.databaseService,
     required this.settingsService,
     this.searchQuery = '',
+    this.isActive = true,
   });
 
   final DatabaseService databaseService;
   final SettingsService settingsService;
   final String searchQuery;
+  final bool isActive;
 
   @override
   Widget build(BuildContext context) {
@@ -799,6 +862,7 @@ class _TestApp extends StatelessWidget {
         locale: const Locale('zh'),
         home: Scaffold(
           body: NoteListView(
+            isActive: isActive,
             tags: const <NoteTag>[],
             selectedTagIds: const [],
             onTagSelectionChanged: (_) {},

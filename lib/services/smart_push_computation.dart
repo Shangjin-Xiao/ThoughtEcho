@@ -251,35 +251,40 @@ class _DatedQuote {
 class SmartPushCandidateIndex {
   final int totalCount;
   final bool hasNullIdNote;
+  final String? _currentLocation;
+  final String? _currentWeather;
+  final Set<WeatherFilterType> _weatherFilters;
   final List<_DatedQuote> _allDated = <_DatedQuote>[];
   final Map<int, List<_DatedQuote>> _byMonthDay = <int, List<_DatedQuote>>{};
   final Map<int, List<_DatedQuote>> _byDayOfMonth = <int, List<_DatedQuote>>{};
   final List<_DatedQuote> _matchingLocationDated = <_DatedQuote>[];
   final List<_DatedQuote> _matchingWeatherDated = <_DatedQuote>[];
+  bool _locationIndexed = false;
+  bool _weatherIndexed = false;
 
   SmartPushCandidateIndex({
     required List<Quote> notes,
     String? currentLocation,
     String? currentWeather,
     Set<WeatherFilterType> weatherFilters = const {},
+    bool indexLocation = true,
+    bool indexWeather = true,
   })  : totalCount = notes.length,
-        hasNullIdNote = notes.any((n) => n.id == null) {
+        hasNullIdNote = notes.any((n) => n.id == null),
+        _currentLocation = currentLocation,
+        _currentWeather = currentWeather,
+        _weatherFilters = weatherFilters {
     final targetDistrictLower =
-        (currentLocation != null && currentLocation.trim().isNotEmpty)
-            ? extractNormalizedDistrict(currentLocation)
-            : null;
+        indexLocation ? _resolveTargetDistrictLower(currentLocation) : null;
     final hasTargetDistrict =
         targetDistrictLower != null && targetDistrictLower.isNotEmpty;
 
-    final hasWeatherTypeFilters = weatherFilters.isNotEmpty;
-    final List<String> loweredWeatherKeywords = hasWeatherTypeFilters
-        ? <String>[
-            for (final weatherType in weatherFilters)
-              for (final keyword in getWeatherKeywords(weatherType))
-                keyword.toLowerCase(),
-          ]
+    final hasWeatherTypeFilters = indexWeather && weatherFilters.isNotEmpty;
+    final loweredWeatherKeywords = hasWeatherTypeFilters
+        ? _buildLoweredWeatherKeywords(weatherFilters)
         : const <String>[];
-    final currentWeatherLower = (!hasWeatherTypeFilters &&
+    final currentWeatherLower = (indexWeather &&
+            !hasWeatherTypeFilters &&
             currentWeather != null &&
             currentWeather.isNotEmpty)
         ? currentWeather.toLowerCase()
@@ -303,18 +308,88 @@ class SmartPushCandidateIndex {
         }
       }
 
-      final rawWeather = note.weather;
-      if (rawWeather != null && rawWeather.isNotEmpty) {
-        final lowerWeather = rawWeather.toLowerCase();
-        if (hasWeatherTypeFilters) {
-          if (loweredWeatherKeywords.any(lowerWeather.contains)) {
-            _matchingWeatherDated.add(dated);
-          }
-        } else if (currentWeatherLower != null &&
-            weatherMatches(currentWeatherLower, lowerWeather)) {
-          _matchingWeatherDated.add(dated);
-        }
+      if (indexWeather) {
+        _matchAndRecordWeather(
+          dated,
+          hasWeatherTypeFilters: hasWeatherTypeFilters,
+          loweredWeatherKeywords: loweredWeatherKeywords,
+          currentWeatherLower: currentWeatherLower,
+        );
       }
+    }
+    _locationIndexed = indexLocation;
+    _weatherIndexed = indexWeather;
+  }
+
+  static String? _resolveTargetDistrictLower(String? currentLocation) =>
+      (currentLocation != null && currentLocation.trim().isNotEmpty)
+          ? extractNormalizedDistrict(currentLocation)
+          : null;
+
+  static List<String> _buildLoweredWeatherKeywords(
+    Set<WeatherFilterType> weatherFilters,
+  ) =>
+      <String>[
+        for (final weatherType in weatherFilters)
+          for (final keyword in getWeatherKeywords(weatherType))
+            keyword.toLowerCase(),
+      ];
+
+  void _matchAndRecordWeather(
+    _DatedQuote dated, {
+    required bool hasWeatherTypeFilters,
+    required List<String> loweredWeatherKeywords,
+    required String? currentWeatherLower,
+  }) {
+    final rawWeather = dated.note.weather;
+    if (rawWeather == null || rawWeather.isEmpty) return;
+    final lowerWeather = rawWeather.toLowerCase();
+    if (hasWeatherTypeFilters) {
+      if (loweredWeatherKeywords.any(lowerWeather.contains)) {
+        _matchingWeatherDated.add(dated);
+      }
+    } else if (currentWeatherLower != null &&
+        weatherMatches(currentWeatherLower, lowerWeather)) {
+      _matchingWeatherDated.add(dated);
+    }
+  }
+
+  void _ensureLocationIndexed() {
+    if (_locationIndexed) return;
+    _locationIndexed = true;
+    final targetDistrictLower = _resolveTargetDistrictLower(_currentLocation);
+    if (targetDistrictLower == null || targetDistrictLower.isEmpty) return;
+    for (final dated in _allDated) {
+      final location = dated.note.location;
+      if (location != null &&
+          location.isNotEmpty &&
+          extractNormalizedDistrict(location) == targetDistrictLower) {
+        _matchingLocationDated.add(dated);
+      }
+    }
+  }
+
+  void _ensureWeatherIndexed() {
+    if (_weatherIndexed) return;
+    _weatherIndexed = true;
+    final hasWeatherTypeFilters = _weatherFilters.isNotEmpty;
+    final loweredWeatherKeywords = hasWeatherTypeFilters
+        ? _buildLoweredWeatherKeywords(_weatherFilters)
+        : const <String>[];
+    final currentWeather = _currentWeather;
+    final currentWeatherLower = (!hasWeatherTypeFilters &&
+            currentWeather != null &&
+            currentWeather.isNotEmpty)
+        ? currentWeather.toLowerCase()
+        : null;
+    if (!hasWeatherTypeFilters && currentWeatherLower == null) return;
+    for (final dated in _allDated) {
+      _matchAndRecordWeather(
+        dated,
+        hasWeatherTypeFilters: hasWeatherTypeFilters,
+        loweredWeatherKeywords: loweredWeatherKeywords,
+        currentWeatherLower: currentWeatherLower,
+      );
     }
   }
 
@@ -349,6 +424,7 @@ class SmartPushCandidateIndex {
   }
 
   int countSameLocationNotes(DateTime now) {
+    _ensureLocationIndexed();
     if (_matchingLocationDated.isEmpty) return 0;
     var count = 0;
     for (final d in _matchingLocationDated) {
@@ -358,6 +434,7 @@ class SmartPushCandidateIndex {
   }
 
   List<Quote> sameLocationNotes(DateTime now) {
+    _ensureLocationIndexed();
     if (_matchingLocationDated.isEmpty) return const <Quote>[];
     return <Quote>[
       for (final d in _matchingLocationDated)
@@ -366,6 +443,7 @@ class SmartPushCandidateIndex {
   }
 
   List<Quote> sameWeatherNotes(DateTime now) {
+    _ensureWeatherIndexed();
     if (_matchingWeatherDated.isEmpty) return const <Quote>[];
     return <Quote>[
       for (final d in _matchingWeatherDated)

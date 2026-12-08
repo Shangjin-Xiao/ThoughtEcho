@@ -173,6 +173,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // 网络恢复监听
   ConnectivityService? _connectivityService;
+  bool _pendingInitialDailyPromptLoad = false;
   Timer? _initialGuideTimer;
   Timer? _resumeClipboardTimer;
 
@@ -236,9 +237,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         await _dailyQuoteViewKey.currentState?.refreshQuote();
       },
       refreshPrompt: ({bool initialLoad = false}) async {
-        await _dailyPromptPanelKey.currentState?.refreshPrompt(
-          initialLoad: initialLoad,
-        );
+        final promptState = _dailyPromptPanelKey.currentState;
+        if (promptState == null) {
+          if (initialLoad) {
+            _pendingInitialDailyPromptLoad = true;
+          }
+          return;
+        }
+        _pendingInitialDailyPromptLoad = false;
+        await promptState.refreshPrompt(initialLoad: initialLoad);
       },
     );
     _targetNavigation = HomeTargetNavigation(
@@ -370,6 +377,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _activatedTabs.add(_pageController.currentIndex);
     _trackTab(_pageController.currentIndex);
     if (mounted) setState(() {});
+    if (_pageController.currentIndex == 0 && _pendingInitialDailyPromptLoad) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_pendingInitialDailyPromptLoad) return;
+        final promptState = _dailyPromptPanelKey.currentState;
+        if (promptState == null) return;
+        _pendingInitialDailyPromptLoad = false;
+        unawaited(promptState.refreshPrompt(initialLoad: true));
+      });
+    }
   }
 
   /// 响应 SmartPushService 的通知定位请求（暖启动路径，无页面重建）
