@@ -27,7 +27,7 @@ class HomeRefreshCoordinator {
   final Future<void> Function() refreshQuote;
   final HomePromptRefresh refreshPrompt;
 
-  static const Duration _refreshWeatherTimeout = Duration(seconds: 6);
+  static const Duration _initWeatherTimeout = Duration(seconds: 10);
   static const Duration _initEnvironmentPromptBudget =
       Duration(milliseconds: 150);
 
@@ -103,8 +103,7 @@ class HomeRefreshCoordinator {
         return;
       }
 
-      final acquired = await LocationService.acquirePositionWithParallelAddress(
-        locationService,
+      final acquired = await locationService.acquirePositionWithParallelAddress(
         skipPermissionRequest: true,
       );
       final position = acquired.position;
@@ -123,7 +122,6 @@ class HomeRefreshCoordinator {
         position.latitude,
         position.longitude,
         forceRefresh: isConnected,
-        timeout: _refreshWeatherTimeout,
       );
 
       await Future.wait<void>([addressAndOfflineTask, weatherTask]);
@@ -138,7 +136,6 @@ class HomeRefreshCoordinator {
     try {
       final locationService = context.read<LocationService>();
       final weatherService = context.read<WeatherService>();
-      final isConnected = context.read<ConnectivityService>().isConnected;
       await locationService.init();
       if (!_active) return;
 
@@ -148,11 +145,12 @@ class HomeRefreshCoordinator {
         return;
       }
 
-      final acquired = await LocationService.acquirePositionWithParallelAddress(
-        locationService,
+      final acquired = await locationService
+          .acquirePositionWithParallelAddress(
         highAccuracy: false,
         skipPermissionRequest: true,
-      ).timeout(
+      )
+          .timeout(
         const Duration(seconds: 8),
         onTimeout: () {
           logDebug('位置获取超时');
@@ -162,24 +160,42 @@ class HomeRefreshCoordinator {
       final position = acquired.position;
       if (!isMounted() || !context.mounted || position == null) return;
 
+      final isConnected = context.read<ConnectivityService>().isConnected;
       final weatherFuture = weatherService
           .getWeatherData(
             position.latitude,
             position.longitude,
             forceRefresh: isConnected,
-            timeout: _refreshWeatherTimeout,
+            timeout: _initWeatherTimeout,
           )
           .then((_) => logDebug('天气数据更新完成: ${weatherService.currentWeather}'))
           .catchError((error) => logDebug('天气数据更新失败: $error'));
 
-      // 给并行逆地理编码与天气查询留出短预算窗口，快网下让首次提示直接拿到最新上下文，慢网下不阻塞冷启动完成
-      await Future.any<void>([
+      // 为并行逆地理编码与天气查询留出短预算窗口（替代原固定 300ms 延时）：
+      // 命中缓存或极快响应时可立即携带环境上下文进入首次提示；慢网下最多等待 150ms 后先行返回，后台继续完成
+      await _waitWithBudget(
         Future.wait<void>([acquired.addressResolution, weatherFuture]),
-        Future<void>.delayed(_initEnvironmentPromptBudget),
-      ]);
+        _initEnvironmentPromptBudget,
+      );
     } catch (error) {
       logDebug('初始化位置和天气服务时发生错误: $error');
     }
+  }
+
+  Future<void> _waitWithBudget(Future<void> work, Duration budget) {
+    final completer = Completer<void>();
+    final timer = Timer(budget, () {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    });
+    work.whenComplete(() {
+      timer.cancel();
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    });
+    return completer.future;
   }
 
   void _retroUpdateOfflineNotes(LocationService locationService) {

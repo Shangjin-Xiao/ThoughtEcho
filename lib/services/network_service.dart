@@ -19,7 +19,9 @@ class NetworkService {
   @visibleForTesting
   static set instanceForTesting(NetworkService? value) => _instance = value;
 
-  NetworkService._();
+  NetworkService._() {
+    _realNetworkServiceExpando[this] = true;
+  }
 
   // 不同用途的Dio实例
   late final Dio _generalDio; // 通用HTTP请求
@@ -567,23 +569,73 @@ class RetryInterceptor extends Interceptor {
     err.requestOptions.extra['retryCount'] = retryCount;
 
     if (retryCount < retries && _shouldRetry(err)) {
+      final cancelToken = err.requestOptions.cancelToken;
+      if (cancelToken?.isCancelled == true) {
+        handler.next(
+          cancelToken!.cancelError ??
+              DioException.requestCancelled(
+                requestOptions: err.requestOptions,
+                reason: 'Request cancelled',
+              ),
+        );
+        return;
+      }
+
       err.requestOptions.extra['retryCount'] = retryCount + 1;
       logPrint?.call(
         '重试请求 ${retryCount + 1}/$retries: ${err.requestOptions.uri}',
       );
 
+      final cancelledError = await _waitBackoffOrCancel(
+        Duration(seconds: retryCount + 1),
+        cancelToken,
+      );
+      if (cancelledError != null) {
+        handler.next(cancelledError);
+        return;
+      }
+
       try {
-        await Future.delayed(Duration(seconds: retryCount + 1));
         final response = await dio.fetch(err.requestOptions);
         handler.resolve(response);
         return;
       } catch (e) {
+        if (e is DioException && e.type == DioExceptionType.cancel) {
+          handler.next(e);
+          return;
+        }
         logPrint?.call('重试请求失败: ${err.requestOptions.uri} ($e)');
         // 继续到下一个重试或交由外层统一记录一次错误日志
       }
     }
 
     handler.next(err);
+  }
+
+  Future<DioException?> _waitBackoffOrCancel(
+    Duration delay,
+    CancelToken? cancelToken,
+  ) {
+    if (cancelToken == null) {
+      return Future<void>.delayed(delay).then((_) => null);
+    }
+    if (cancelToken.isCancelled) {
+      return Future<DioException?>.value(cancelToken.cancelError);
+    }
+    final completer = Completer<DioException?>();
+    late final Timer timer;
+    timer = Timer(delay, () {
+      if (!completer.isCompleted) {
+        completer.complete(null);
+      }
+    });
+    cancelToken.whenCancel.then((cancelError) {
+      timer.cancel();
+      if (!completer.isCompleted) {
+        completer.complete(cancelError);
+      }
+    });
+    return completer.future;
   }
 
   bool _shouldRetry(DioException err) {
@@ -609,8 +661,7 @@ extension NetworkServiceRequestControl on NetworkService {
     int? timeoutSeconds,
     CancelToken? cancelToken,
   }) {
-    if (identical(this, NetworkService._instance) ||
-        _realNetworkServiceExpando[this] == true) {
+    if (_realNetworkServiceExpando[this] == true) {
       return _getInternal(
         url,
         headers: headers,
@@ -629,8 +680,7 @@ extension NetworkServiceRequestControl on NetworkService {
     int? timeoutSeconds,
     CancelToken? cancelToken,
   }) {
-    if (identical(this, NetworkService._instance) ||
-        _realNetworkServiceExpando[this] == true) {
+    if (_realNetworkServiceExpando[this] == true) {
       return _postInternal(
         url,
         headers: headers,

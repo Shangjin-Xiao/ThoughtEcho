@@ -84,13 +84,6 @@ class CityInfo {
 }
 
 class LocationService extends ChangeNotifier {
-  static final Expando<bool> _realInstanceExpando =
-      Expando<bool>('realLocationService');
-
-  LocationService() {
-    _realInstanceExpando[this] = true;
-  }
-
   static const String kAddressPending = '__address_pending__';
   static const String kAddressFailed = '__address_failed__';
   static const String _legacyPending = '位置待解析';
@@ -343,26 +336,16 @@ class LocationService extends ChangeNotifier {
     }
   }
 
-  /// 获取设备坐标并启动非阻塞地址反查，使天气刷新可与逆地理编码并行执行，
-  /// 同时对测试中的 `implements LocationService` 替身自动回退到 [getCurrentLocation]。
-  static Future<({Position? position, Future<void> addressResolution})>
-      acquirePositionWithParallelAddress(
-    LocationService service, {
+  /// 获取设备坐标并启动非阻塞地址反查，使天气刷新可与逆地理编码并行执行。
+  Future<({Position? position, Future<void> addressResolution})>
+      acquirePositionWithParallelAddress({
     bool highAccuracy = false,
     bool skipPermissionRequest = false,
-  }) async {
-    if (_realInstanceExpando[service] == true) {
-      return service._acquireCoordinatesAndStartAddress(
-        highAccuracy: highAccuracy,
-        skipPermissionRequest: skipPermissionRequest,
-      );
-    }
-    final pos = await service.getCurrentLocation(
-      highAccuracy: highAccuracy,
-      skipPermissionRequest: skipPermissionRequest,
-    );
-    return (position: pos, addressResolution: Future<void>.value());
-  }
+  }) =>
+          _acquireCoordinatesAndStartAddress(
+            highAccuracy: highAccuracy,
+            skipPermissionRequest: skipPermissionRequest,
+          );
 
   Future<Position?> _fetchPositionDedup({required bool highAccuracy}) {
     Future<Position?> runFetch() => LocalGeocodingService.getCurrentPosition(
@@ -414,9 +397,9 @@ class LocationService extends ChangeNotifier {
         if (identical(_inFlightAddressOp, op)) {
           _inFlightAddressOp = null;
           _inFlightAddressCoordKey = null;
+          _isLoading = false;
+          notifyListeners();
         }
-        _isLoading = false;
-        notifyListeners();
       }
     }();
     _inFlightAddressOp = op;

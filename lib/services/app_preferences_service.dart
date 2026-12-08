@@ -454,7 +454,14 @@ class AppPreferencesService {
               }
             }
           }
-        } catch (_) {}
+        } catch (e, stackTrace) {
+          logError(
+            '解析 MMKV 备份指纹缓存失败，已回退为全量校验: $e',
+            error: e,
+            stackTrace: stackTrace,
+            source: 'AppPreferencesService',
+          );
+        }
       }
       verifiedFingerprints = parsed;
       return parsed;

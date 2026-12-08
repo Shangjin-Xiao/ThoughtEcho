@@ -217,14 +217,20 @@ class PlatformHelper {
       final FileStat stat = Platform.environment.containsKey('FLUTTER_TEST')
           ? file.statSync()
           : await file.stat();
-      if (stat.type == FileSystemEntityType.notFound) {
+      if (stat.type != FileSystemEntityType.file) {
         return null;
       }
       return (
         size: stat.size,
         modifiedMicroseconds: stat.modified.microsecondsSinceEpoch,
       );
-    } catch (_) {
+    } catch (e, stack) {
+      AppLogger.w(
+        'statFileIfExists failed for $filePath',
+        error: e,
+        stackTrace: stack,
+        source: 'PlatformHelper',
+      );
       return null;
     }
   }

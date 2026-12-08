@@ -1,7 +1,11 @@
 // ignore_for_file: depend_on_referenced_packages
 
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geocoding_platform_interface/geocoding_platform_interface.dart';
+import 'package:geolocator_platform_interface/geolocator_platform_interface.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:thoughtecho/services/local_geocoding_service.dart';
 import 'package:thoughtecho/services/location_service.dart';
@@ -261,4 +265,128 @@ void main() {
       expect(notifyCount, countAfterEmpty);
     });
   });
+
+  group('LocationService Parallel Address Loading Guard', () {
+    test(
+        'stale address resolution completion does not clear isLoading while a newer resolution is in flight',
+        () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+
+      final originalGeolocator = GeolocatorPlatform.instance;
+      GeocodingPlatform? originalGeocoding;
+      try {
+        originalGeocoding = GeocodingPlatform.instance;
+      } catch (_) {
+        originalGeocoding = null;
+      }
+
+      final gateA = Completer<void>();
+      final gateB = Completer<void>();
+      var positionCall = 0;
+
+      GeolocatorPlatform.instance = _SequenceMockGeolocatorPlatform(() {
+        positionCall++;
+        final lat = positionCall == 1 ? 30.12345 : 31.54321;
+        final lon = positionCall == 1 ? 120.12345 : 121.54321;
+        return Position(
+          latitude: lat,
+          longitude: lon,
+          timestamp: DateTime.utc(2026, 3, 1),
+          accuracy: 5.0,
+          altitude: 0.0,
+          altitudeAccuracy: 0.0,
+          heading: 0.0,
+          headingAccuracy: 0.0,
+          speed: 0.0,
+          speedAccuracy: 0.0,
+        );
+      });
+      GeocodingPlatform.instance = _GatedMockGeocodingPlatform([gateA, gateB]);
+
+      try {
+        final service = LocationService();
+        final first = await service.acquirePositionWithParallelAddress(
+          highAccuracy: false,
+          skipPermissionRequest: false,
+        );
+        expect(first.position, isNotNull);
+        expect(service.isLoading, isTrue);
+
+        final second = await service.acquirePositionWithParallelAddress(
+          highAccuracy: true,
+          skipPermissionRequest: false,
+        );
+        expect(second.position, isNotNull);
+        expect(service.isLoading, isTrue);
+
+        // Complete the older address task while the newer task is still pending.
+        gateA.complete();
+        await first.addressResolution;
+        expect(service.isLoading, isTrue);
+
+        // Completing the current address task clears isLoading.
+        gateB.complete();
+        await second.addressResolution;
+        expect(service.isLoading, isFalse);
+      } finally {
+        GeolocatorPlatform.instance = originalGeolocator;
+        if (originalGeocoding != null) {
+          GeocodingPlatform.instance = originalGeocoding;
+        }
+      }
+    });
+  });
+}
+
+class _SequenceMockGeolocatorPlatform extends GeolocatorPlatform
+    with MockPlatformInterfaceMixin {
+  _SequenceMockGeolocatorPlatform(this.nextPosition);
+
+  final Position Function() nextPosition;
+
+  @override
+  Future<bool> isLocationServiceEnabled() async => true;
+
+  @override
+  Future<LocationPermission> checkPermission() async =>
+      LocationPermission.whileInUse;
+
+  @override
+  Future<Position> getCurrentPosition({
+    LocationSettings? locationSettings,
+  }) async =>
+      nextPosition();
+}
+
+class _GatedMockGeocodingPlatform extends GeocodingPlatform
+    with MockPlatformInterfaceMixin {
+  _GatedMockGeocodingPlatform(this.gates);
+
+  final List<Completer<void>> gates;
+  int _index = 0;
+
+  @override
+  Future<void> setLocaleIdentifier(String localeIdentifier) async {}
+
+  @override
+  Future<List<Placemark>> placemarkFromCoordinates(
+    double latitude,
+    double longitude, {
+    String? localeIdentifier,
+  }) async {
+    final gate = _index < gates.length ? gates[_index++] : null;
+    if (gate != null) {
+      await gate.future;
+    }
+    return [
+      Placemark(
+        country: '示例国',
+        administrativeArea: '示例省',
+        locality: '示例市',
+        subLocality: '示例区',
+        name: 'MockPOI',
+      ),
+    ];
+  }
 }

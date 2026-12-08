@@ -1363,5 +1363,38 @@ void main() {
         reason: 'Changed .migrated.bak with credentials must be wiped',
       );
     });
+
+    test(
+        'statFileIfExists returns null for directory/missing paths and corrupted fingerprint JSON falls back cleanly',
+        () async {
+      final dirPath = '${tempDir.path}/not_a_file_dir';
+      await Directory(dirPath).create(recursive: true);
+      expect(await PlatformHelper.statFileIfExists(dirPath), isNull);
+      expect(
+        await PlatformHelper.statFileIfExists('${tempDir.path}/missing.bak'),
+        isNull,
+      );
+
+      final mmkvPath = '${tempDir.path}/corrupt_fp.default';
+      final bakPath = '$mmkvPath.migrated.bak';
+      final secretEncoder = MmkvBinaryEncoder()
+        ..writeString('ai_api_key', 'sk-test-corrupt-fp-fallback');
+      await File(bakPath)
+          .writeAsBytes(secretEncoder.toFileBytes(minTotalSize: 4096));
+      await File('$bakPath.crc').writeAsBytes(secretEncoder.toCrcBytes());
+
+      SharedPreferences.setMockInitialValues({
+        kKvEngineMigratedKey: true,
+        'kv_engine_safe_bak_fingerprints_v1': '{invalid-json',
+      });
+
+      final service = AppPreferencesService()
+        ..configureForTesting(
+          candidateMmkvFiles: [mmkvPath],
+          candidateDbPaths: const [],
+        );
+      await service.init();
+      expect(File(bakPath).existsSync(), isFalse);
+    });
   });
 }
