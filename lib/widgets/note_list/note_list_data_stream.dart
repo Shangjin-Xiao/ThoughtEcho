@@ -192,6 +192,15 @@ extension _NoteListDataStreamExtension on NoteListViewState {
     _scheduleIdleLayoutWarmup();
   }
 
+  void _recordSubscribedQueryParams() {
+    _subscribedSearchQuery = widget.searchQuery;
+    _subscribedTagIds = List<String>.from(widget.selectedTagIds);
+    _subscribedWeathers = List<String>.from(widget.selectedWeathers);
+    _subscribedDayPeriods = List<String>.from(widget.selectedDayPeriods);
+    _subscribedSortType = widget.sortType;
+    _subscribedSortAscending = widget.sortAscending;
+  }
+
   /// 修复：将数据流初始化分离到独立方法
   void _initializeDataStream() {
     if (!mounted) return;
@@ -206,6 +215,7 @@ extension _NoteListDataStreamExtension on NoteListViewState {
       return;
     }
 
+    _recordSubscribedQueryParams();
     bool isFirstLoad = !_initialDataLoaded;
 
     void handleInitialData(List<Quote> rawList) {
@@ -448,11 +458,11 @@ extension _NoteListDataStreamExtension on NoteListViewState {
         handleInitialError(error, stackTrace);
       },
     );
-    // 安全超时：仅在前台活跃态下启动有界退避恢复；若挂载即处于非活跃态则挂起待恢复。
+    // 安全超时：仅在前台活跃态且标签页可见时启动有界退避恢复；若处于非活跃态则挂起待恢复。
     if (isFirstLoad) {
-      if (_isLifecycleActive) {
+      if (_isLifecycleActive && widget.isActive) {
         _scheduleInitialLoadSafetyTimer();
-      } else {
+      } else if (!_isLifecycleActive) {
         _initialLoadSuspendedByLifecycle = true;
       }
     }
@@ -615,6 +625,7 @@ extension _NoteListDataStreamExtension on NoteListViewState {
     final db = _readDatabaseService();
 
     _quotesSub?.cancel();
+    _recordSubscribedQueryParams();
 
     void handleUpdatedData(List<Quote> rawList) {
       if (mounted) {
@@ -864,9 +875,9 @@ extension _NoteListDataStreamExtension on NoteListViewState {
     );
 
     if (!_initialDataLoaded) {
-      if (_isLifecycleActive) {
+      if (_isLifecycleActive && widget.isActive) {
         _scheduleInitialLoadSafetyTimer();
-      } else {
+      } else if (!_isLifecycleActive) {
         _initialLoadSuspendedByLifecycle = true;
       }
     }

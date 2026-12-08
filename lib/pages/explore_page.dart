@@ -216,6 +216,12 @@ class _ExplorePageState extends State<ExplorePage> {
       _reloadDebounce?.cancel();
       _pendingDataReload = true;
     }
+    if (_isFetchingQuotes) {
+      ++_loadToken;
+      _isFetchingQuotes = false;
+      _isLoadingData = false;
+      _pendingDataReload = true;
+    }
     if (_insightLoading ||
         _insightSub != null ||
         (_insightFlushTimer?.isActive ?? false)) {

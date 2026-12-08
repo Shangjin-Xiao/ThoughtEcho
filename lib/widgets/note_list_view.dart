@@ -365,9 +365,12 @@ class NoteListViewState extends State<NoteListView>
   bool _scrollListenerAttached = false;
   VoidCallback? _pendingInactiveStreamApply;
   bool _pendingStreamResubscribeOnActive = false;
-  bool _pendingResubscribePreserveScroll = false;
-  bool _pendingResubscribeIsSearchUpdate = false;
-  bool _pendingResubscribeResetScrollToTop = false;
+  String? _subscribedSearchQuery;
+  List<String>? _subscribedTagIds;
+  List<String>? _subscribedWeathers;
+  List<String>? _subscribedDayPeriods;
+  String? _subscribedSortType;
+  bool? _subscribedSortAscending;
 
   /// 这一轮从视口所在那条向两边扩散地暖，而不是从索引 0 一路往下。
   /// 2026-08-23 的日志里用户停在第 45~72 条，预热的进度却是 `23/121` ——
@@ -978,23 +981,15 @@ class NoteListViewState extends State<NoteListView>
                 widget.selectedDayPeriods,
               );
 
-      final preserveScroll =
-          _initialDataLoaded && (isOnlySortChange || isSearchChange);
-      final resetToTop = isFilterChange && !isSearchChange;
       if (!widget.isActive) {
         _pendingStreamResubscribeOnActive = true;
-        _pendingResubscribePreserveScroll =
-            _pendingResubscribePreserveScroll || preserveScroll;
-        _pendingResubscribeIsSearchUpdate =
-            _pendingResubscribeIsSearchUpdate || isSearchChange;
-        _pendingResubscribeResetScrollToTop =
-            _pendingResubscribeResetScrollToTop || resetToTop;
       } else {
         // 更新流订阅，传入是否仅为排序变化
         _updateStreamSubscription(
-          preserveScrollPosition: preserveScroll,
+          preserveScrollPosition:
+              _initialDataLoaded && (isOnlySortChange || isSearchChange),
           isSearchUpdate: isSearchChange,
-          resetScrollToTop: resetToTop,
+          resetScrollToTop: isFilterChange && !isSearchChange,
         );
       }
     } else if (shouldUpdate) {
@@ -1003,6 +998,8 @@ class NoteListViewState extends State<NoteListView>
 
     if (oldWidget.isActive && !widget.isActive) {
       _detachScrollListener();
+      _initialLoadSafetyTimer?.cancel();
+      _initialLoadSafetyTimer = null;
       if (_idlePrefetchTimer?.isActive ?? false) {
         _idlePrefetchTimer?.cancel();
         _pendingIdlePrefetchOnActive = true;
@@ -1014,23 +1011,58 @@ class NoteListViewState extends State<NoteListView>
     } else if (!oldWidget.isActive && widget.isActive) {
       _attachScrollListener();
       if (_pendingStreamResubscribeOnActive) {
-        final preserveScroll = _pendingResubscribePreserveScroll;
-        final isSearchUpdate = _pendingResubscribeIsSearchUpdate;
-        final resetToTop = _pendingResubscribeResetScrollToTop;
         _pendingStreamResubscribeOnActive = false;
-        _pendingResubscribePreserveScroll = false;
-        _pendingResubscribeIsSearchUpdate = false;
-        _pendingResubscribeResetScrollToTop = false;
         _pendingInactiveStreamApply = null;
-        _updateStreamSubscription(
-          preserveScrollPosition: preserveScroll,
-          isSearchUpdate: isSearchUpdate,
-          resetScrollToTop: resetToTop,
+        final prevSearch = NoteListViewState._normalizeSearchQuery(
+          _subscribedSearchQuery ?? oldWidget.searchQuery,
         );
+        final nextSearch = NoteListViewState._normalizeSearchQuery(
+          widget.searchQuery,
+        );
+        final prevTags = _subscribedTagIds ?? oldWidget.selectedTagIds;
+        final prevWeathers = _subscribedWeathers ?? oldWidget.selectedWeathers;
+        final prevDayPeriods =
+            _subscribedDayPeriods ?? oldWidget.selectedDayPeriods;
+        final prevSortType = _subscribedSortType ?? oldWidget.sortType;
+        final prevSortAsc = _subscribedSortAscending ?? oldWidget.sortAscending;
+
+        final isSearchChange = prevSearch != nextSearch;
+        final isFilterChange =
+            !_areListsEqual(prevTags, widget.selectedTagIds) ||
+                !_areListsEqual(prevWeathers, widget.selectedWeathers) ||
+                !_areListsEqual(prevDayPeriods, widget.selectedDayPeriods);
+        final isOnlySortChange = !isSearchChange &&
+            !isFilterChange &&
+            (prevSortType != widget.sortType ||
+                prevSortAsc != widget.sortAscending);
+        final stillNeedsResubscribe = isSearchChange ||
+            isFilterChange ||
+            prevSortType != widget.sortType ||
+            prevSortAsc != widget.sortAscending;
+
+        if (stillNeedsResubscribe) {
+          _updateStreamSubscription(
+            preserveScrollPosition:
+                _initialDataLoaded && (isOnlySortChange || isSearchChange),
+            isSearchUpdate: isSearchChange,
+            resetScrollToTop: isFilterChange && !isSearchChange,
+          );
+        } else if (_pendingInactiveStreamApply != null) {
+          final apply = _pendingInactiveStreamApply!;
+          _pendingInactiveStreamApply = null;
+          apply();
+        }
       } else if (_pendingInactiveStreamApply != null) {
         final apply = _pendingInactiveStreamApply!;
         _pendingInactiveStreamApply = null;
         apply();
+      }
+      if (!_initialDataLoaded &&
+          !_waitingForServices &&
+          _quotesSub != null &&
+          _isLifecycleActive &&
+          _initialLoadSafetyTimer == null) {
+        _scheduleInitialLoadSafetyTimer();
       }
       if (_pendingResumeRefreshOnActive) {
         _pendingResumeRefreshOnActive = false;
