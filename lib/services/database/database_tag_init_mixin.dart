@@ -237,38 +237,49 @@ mixin _DatabaseTagInitMixin on _DatabaseServiceBase {
       return;
     }
 
-    final db = database;
-    final existingRows = await db.query('categories');
-    final idToRow = <String, Map<String, dynamic>>{
-      for (final row in existingRows)
-        if (row['id'] is String) row['id'] as String: row,
-    };
-    final defaultCategories = _getDefaultHitokotoTags();
-    final hiddenRow = idToRow[_DatabaseServiceBase.hiddenTagId];
-    final hiddenCompliant = hiddenRow != null &&
-        (hiddenRow['is_default'] == 1 || hiddenRow['is_default'] == true) &&
-        hiddenRow['icon_name'] == _DatabaseServiceBase.hiddenTagIconName;
+    try {
+      final db = database;
+      final existingRows = await db.query('categories');
+      final idToRow = <String, Map<String, dynamic>>{
+        for (final row in existingRows)
+          if (row['id'] is String) row['id'] as String: row,
+      };
+      final defaultCategories = _getDefaultHitokotoTags();
+      final hiddenRow = idToRow[_DatabaseServiceBase.hiddenTagId];
+      final hiddenCompliant = hiddenRow != null &&
+          (hiddenRow['is_default'] == 1 || hiddenRow['is_default'] == true) &&
+          hiddenRow['icon_name'] == _DatabaseServiceBase.hiddenTagIconName;
 
-    if (hiddenCompliant &&
-        !_needsDefaultTagMutation(
-          idToRow: idToRow,
-          defaultCategories: defaultCategories,
-        )) {
-      if (!_tagsController.isClosed) {
-        final parsed = existingRows.map((map) => NoteTag.fromMap(map)).toList();
-        final hiddenTags = parsed
-            .where((c) => c.id == _DatabaseServiceBase.hiddenTagId)
-            .toList();
-        final normalTags = parsed
-            .where((c) => c.id != _DatabaseServiceBase.hiddenTagId)
-            .toList();
-        _tagsController.add([...normalTags, ...hiddenTags]);
+      if (hiddenCompliant &&
+          !_needsDefaultTagMutation(
+            idToRow: idToRow,
+            defaultCategories: defaultCategories,
+          )) {
+        if (!_tagsController.isClosed) {
+          final parsed =
+              existingRows.map((map) => NoteTag.fromMap(map)).toList();
+          final hiddenTags = parsed
+              .where((c) => c.id == _DatabaseServiceBase.hiddenTagId)
+              .toList();
+          final normalTags = parsed
+              .where((c) => c.id != _DatabaseServiceBase.hiddenTagId)
+              .toList();
+          _tagsController.add([...normalTags, ...hiddenTags]);
+        }
+        return;
       }
-      return;
+    } catch (e, stack) {
+      logError(
+        '启动期系统标签快速核验失败，回退到容错初始化流程: $e',
+        error: e,
+        stackTrace: stack,
+        source: 'DatabaseService',
+      );
     }
 
     await initDefaultHitokotoTags();
     await getOrCreateHiddenTag();
+    await _updateTagsStream();
   }
 
   /// 把占用了系统标签名称的普通标签收编为系统标签。

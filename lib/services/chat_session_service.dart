@@ -478,8 +478,11 @@ class ChatSessionService extends ChangeNotifier {
         SELECT
           (SELECT value FROM chat_metadata WHERE key = ? LIMIT 1) AS raw_state,
           (SELECT COALESCE(MAX(rowid), 0) FROM chat_sessions) AS s_max,
+          (SELECT id || char(31) || COALESCE(created_at, '') FROM chat_sessions ORDER BY rowid DESC LIMIT 1) AS s_tail,
           (SELECT COALESCE(MAX(rowid), 0) FROM chat_messages) AS m_max,
-          (SELECT COALESCE(MAX(rowid), 0) FROM chat_tombstones) AS t_max
+          (SELECT id || char(31) || COALESCE(created_at, '') FROM chat_messages ORDER BY rowid DESC LIMIT 1) AS m_tail,
+          (SELECT COALESCE(MAX(rowid), 0) FROM chat_tombstones) AS t_max,
+          (SELECT entity_type || char(31) || entity_id || char(31) || COALESCE(deleted_at, '') FROM chat_tombstones ORDER BY rowid DESC LIMIT 1) AS t_tail
         ''',
         <Object?>[_chatSchemaV3StateKey],
       );
@@ -502,6 +505,47 @@ class ChatSessionService extends ChangeNotifier {
 
       if (curSMax < savedSMax || curMMax < savedMMax || curTMax < savedTMax) {
         return false;
+      }
+
+      final savedSTail = decoded['sTail'] as String?;
+      final savedMTail = decoded['mTail'] as String?;
+      final savedTTail = decoded['tTail'] as String?;
+      if ((savedSMax > 0 && savedSTail == null) ||
+          (savedMMax > 0 && savedMTail == null) ||
+          (savedTMax > 0 && savedTTail == null)) {
+        return false;
+      }
+
+      final curSTail = row['s_tail'] as String?;
+      final curMTail = row['m_tail'] as String?;
+      final curTTail = row['t_tail'] as String?;
+
+      // 检测最大 rowid 被删除后由新插入行复用的情况（无论 curMax 是否继续增长）
+      if ((curSMax == savedSMax && savedSMax > 0 && curSTail != savedSTail) ||
+          (curMMax == savedMMax && savedMMax > 0 && curMTail != savedMTail) ||
+          (curTMax == savedTMax && savedTMax > 0 && curTTail != savedTTail)) {
+        return false;
+      }
+
+      if ((curSMax > savedSMax && savedSMax > 0) ||
+          (curMMax > savedMMax && savedMMax > 0) ||
+          (curTMax > savedTMax && savedTMax > 0)) {
+        final anchorRows = await db.rawQuery(
+          '''
+          SELECT
+            (SELECT id || char(31) || COALESCE(created_at, '') FROM chat_sessions WHERE rowid = ? LIMIT 1) AS s_anchor,
+            (SELECT id || char(31) || COALESCE(created_at, '') FROM chat_messages WHERE rowid = ? LIMIT 1) AS m_anchor,
+            (SELECT entity_type || char(31) || entity_id || char(31) || COALESCE(deleted_at, '') FROM chat_tombstones WHERE rowid = ? LIMIT 1) AS t_anchor
+          ''',
+          <Object?>[savedSMax, savedMMax, savedTMax],
+        );
+        if (anchorRows.isEmpty) return false;
+        final anchor = anchorRows.first;
+        if ((savedSMax > 0 && anchor['s_anchor'] != savedSTail) ||
+            (savedMMax > 0 && anchor['m_anchor'] != savedMTail) ||
+            (savedTMax > 0 && anchor['t_anchor'] != savedTTail)) {
+          return false;
+        }
       }
 
       final savedSOff = safeParseInt(decoded['sOff'], 0) != 0;
@@ -593,9 +637,18 @@ class ChatSessionService extends ChangeNotifier {
         sMax: curSMax,
         mMax: curMMax,
         tMax: curTMax,
+        sTail: curSTail ?? '',
+        mTail: curMTail ?? '',
+        tTail: curTTail ?? '',
       );
       return true;
-    } catch (_) {
+    } catch (e, stack) {
+      logError(
+        'ChatSessionService 快速校验 chat schema 失败，回退到全量校验',
+        error: e,
+        stackTrace: stack,
+        source: 'ChatSessionService',
+      );
       return false;
     }
   }
@@ -605,30 +658,50 @@ class ChatSessionService extends ChangeNotifier {
     int? sMax,
     int? mMax,
     int? tMax,
+    String? sTail,
+    String? mTail,
+    String? tTail,
   }) async {
     var resolvedSMax = sMax;
     var resolvedMMax = mMax;
     var resolvedTMax = tMax;
-    if (resolvedSMax == null || resolvedMMax == null || resolvedTMax == null) {
+    var resolvedSTail = sTail;
+    var resolvedMTail = mTail;
+    var resolvedTTail = tTail;
+    if (resolvedSMax == null ||
+        resolvedMMax == null ||
+        resolvedTMax == null ||
+        resolvedSTail == null ||
+        resolvedMTail == null ||
+        resolvedTTail == null) {
       final rows = await db.rawQuery('''
         SELECT
           (SELECT COALESCE(MAX(rowid), 0) FROM chat_sessions) AS s_max,
+          (SELECT id || char(31) || COALESCE(created_at, '') FROM chat_sessions ORDER BY rowid DESC LIMIT 1) AS s_tail,
           (SELECT COALESCE(MAX(rowid), 0) FROM chat_messages) AS m_max,
-          (SELECT COALESCE(MAX(rowid), 0) FROM chat_tombstones) AS t_max
+          (SELECT id || char(31) || COALESCE(created_at, '') FROM chat_messages ORDER BY rowid DESC LIMIT 1) AS m_tail,
+          (SELECT COALESCE(MAX(rowid), 0) FROM chat_tombstones) AS t_max,
+          (SELECT entity_type || char(31) || entity_id || char(31) || COALESCE(deleted_at, '') FROM chat_tombstones ORDER BY rowid DESC LIMIT 1) AS t_tail
       ''');
       final first = rows.firstOrNull;
       resolvedSMax = safeParseInt(first?['s_max'], 0);
       resolvedMMax = safeParseInt(first?['m_max'], 0);
       resolvedTMax = safeParseInt(first?['t_max'], 0);
+      resolvedSTail = first?['s_tail'] as String? ?? '';
+      resolvedMTail = first?['m_tail'] as String? ?? '';
+      resolvedTTail = first?['t_tail'] as String? ?? '';
     }
     await _setMetadataValue(
       db,
       _chatSchemaV3StateKey,
-      json.encode(<String, int>{
+      json.encode(<String, Object>{
         'v': _schemaVersion,
         'sMax': resolvedSMax,
         'mMax': resolvedMMax,
         'tMax': resolvedTMax,
+        'sTail': resolvedSTail,
+        'mTail': resolvedMTail,
+        'tTail': resolvedTTail,
         'sOff': _hasOffsetlessTimestamps ? 1 : 0,
         'mOff': _hasOffsetlessMessageTimestamps ? 1 : 0,
       }),
@@ -1320,13 +1393,46 @@ class ChatSessionService extends ChangeNotifier {
     if (db == null) return [];
     try {
       await _ensureOffsetlessTimestampFlagsLoaded(db);
-      final rows = await db.query(
-        'chat_sessions',
-        where: 'session_type = ?',
-        whereArgs: ['agent'],
-        orderBy: 'last_active_at DESC',
-        limit: (!_hasOffsetlessTimestamps && limit != null) ? limit : null,
-      );
+      final List<Map<String, dynamic>> rows;
+      if (_hasOffsetlessTimestamps && limit != null) {
+        // 混合存在 UTC 与无偏移本地时间戳时，分别按各自规范字典序有界取 top limit 再合并排序，
+        // 避免丢弃 SQL LIMIT 导致无界读取全表。
+        rows = await db.rawQuery(
+          '''
+          SELECT * FROM (
+            SELECT * FROM chat_sessions
+            WHERE session_type = ? AND last_active_at GLOB '${LWWUtils.canonicalFixedUtcGlob}'
+            ORDER BY last_active_at DESC
+            LIMIT ?
+          )
+          UNION ALL
+          SELECT * FROM (
+            SELECT * FROM chat_sessions
+            WHERE session_type = ? AND last_active_at GLOB '${LWWUtils.canonicalFixedOffsetlessGlob}'
+            ORDER BY last_active_at DESC
+            LIMIT ?
+          )
+          UNION ALL
+          SELECT * FROM (
+            SELECT * FROM chat_sessions
+            WHERE session_type = ?
+              AND last_active_at NOT GLOB '${LWWUtils.canonicalFixedUtcGlob}'
+              AND last_active_at NOT GLOB '${LWWUtils.canonicalFixedOffsetlessGlob}'
+            ORDER BY last_active_at DESC
+            LIMIT ?
+          )
+          ''',
+          <Object?>['agent', limit, 'agent', limit, 'agent', limit],
+        );
+      } else {
+        rows = await db.query(
+          'chat_sessions',
+          where: 'session_type = ?',
+          whereArgs: ['agent'],
+          orderBy: 'last_active_at DESC',
+          limit: limit,
+        );
+      }
       final sessions = _parseSessionsFromRows(rows);
       if (_hasOffsetlessTimestamps) {
         _sortSessionsByActivityDesc(sessions, includePinOrder: false);

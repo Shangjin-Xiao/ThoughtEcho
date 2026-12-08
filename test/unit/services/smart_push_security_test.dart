@@ -123,6 +123,41 @@ void main() {
       expect(deletedQuote.isDeleted, isTrue);
       expect(deletedQuote.deletedAt, '2023-01-04T00:00:00Z');
     });
+
+    test(
+        'should load tags for >900 quotes across chunk boundaries without mismatch',
+        () async {
+      await db.transaction((txn) async {
+        final batch = txn.batch();
+        for (var i = 0; i < 950; i++) {
+          final quoteId = 'bulk-$i';
+          final day = (i % 28) + 1;
+          final month = ((i ~/ 28) % 12) + 1;
+          final dateStr =
+              '2025-${month.toString().padLeft(2, '0')}-${day.toString().padLeft(2, '0')}T08:00:00Z';
+          batch.insert('quotes', <String, Object?>{
+            'id': quoteId,
+            'content': 'Bulk quote $i',
+            'date': dateStr,
+            'is_deleted': 0,
+          });
+          batch.insert('quote_tags', <String, Object?>{
+            'quote_id': quoteId,
+            'tag_id': 'tag-${i % 5}',
+          });
+        }
+        await batch.commit(noResult: true);
+      });
+
+      final results = await databaseService.getQuotesForSmartPush(limit: 5000);
+      final bulkResults =
+          results.where((q) => q.id?.startsWith('bulk-') ?? false).toList();
+      expect(bulkResults, hasLength(950));
+      for (final quote in bulkResults) {
+        final idx = int.parse(quote.id!.substring('bulk-'.length));
+        expect(quote.tagIds, equals(<String>['tag-${idx % 5}']));
+      }
+    });
   });
 
   group('Background smart push database access', () {

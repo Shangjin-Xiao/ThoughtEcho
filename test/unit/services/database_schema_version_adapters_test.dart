@@ -653,17 +653,63 @@ void main() {
         () async {
       final lifecycle = DatabaseSchemaLifecycle.standard();
       await lifecycle.createCurrentSchema(database);
+      final spyDb = _SpyDatabase(database);
+      final healthService = DatabaseHealthService();
 
       // Steady-state repair, backfill, and bounded planner optimize must not write when query_only = ON
       await database.execute('PRAGMA query_only = ON');
       try {
         await lifecycle.repair(database);
         await lifecycle.backfill(database);
-        final healthService = DatabaseHealthService();
-        await healthService.runBoundedQueryPlannerOptimize(database);
+        final ranReadOnly =
+            await healthService.runBoundedQueryPlannerOptimize(spyDb);
+        expect(ranReadOnly, isFalse);
+        expect(
+          spyDb.executedSql.any(
+            (sql) =>
+                sql.contains('PRAGMA optimize') ||
+                sql.contains('PRAGMA analysis_limit'),
+          ),
+          isFalse,
+        );
       } finally {
         await database.execute('PRAGMA query_only = OFF');
       }
+
+      // Writable connection executes bounded optimize and restores analysis_limit = 0
+      spyDb.executedSql.clear();
+      final ranWritable =
+          await healthService.runBoundedQueryPlannerOptimize(spyDb);
+      expect(ranWritable, isTrue);
+      expect(spyDb.executedSql, contains('PRAGMA analysis_limit = 400'));
+      expect(spyDb.executedSql, contains('PRAGMA optimize'));
+      expect(spyDb.executedSql, contains('PRAGMA analysis_limit = 0'));
+      final limitRows = await database.rawQuery('PRAGMA analysis_limit');
+      expect(limitRows.first.values.first, equals(0));
     });
   });
+}
+
+class _SpyDatabase implements Database {
+  _SpyDatabase(this._inner);
+
+  final Database _inner;
+  final List<String> executedSql = <String>[];
+
+  @override
+  Future<void> execute(String sql, [List<Object?>? arguments]) {
+    executedSql.add(sql);
+    return _inner.execute(sql, arguments);
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> rawQuery(
+    String sql, [
+    List<Object?>? arguments,
+  ]) {
+    return _inner.rawQuery(sql, arguments);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

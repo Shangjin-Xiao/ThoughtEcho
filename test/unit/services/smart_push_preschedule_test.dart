@@ -14,6 +14,7 @@ import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/models/smart_push_settings.dart';
 import 'package:thoughtecho/services/api_service.dart';
 import 'package:thoughtecho/services/app_preferences_service.dart';
+import 'package:thoughtecho/services/database_schema_manager.dart';
 import 'package:thoughtecho/services/database_service.dart';
 import 'package:thoughtecho/services/location_service.dart';
 import 'package:thoughtecho/services/settings_service.dart';
@@ -5819,5 +5820,108 @@ void main() {
         );
       },
     );
+
+    test(
+      'SmartPush skips rescheduling when DatabaseService notifies with unchanged dataMutationEpoch and reschedules when epoch advances',
+      () async {
+        DistributionConfig.debugChannelOverride = DistributionChannel.play;
+        exactAlarmPermitted = true;
+        currentNow = localTime(2026, 5, 10, 7, 30);
+
+        final db = await databaseFactoryFfi.openDatabase(
+          inMemoryDatabasePath,
+          options: OpenDatabaseOptions(singleInstance: false),
+        );
+        await DatabaseSchemaLifecycle.standard().createCurrentSchema(db);
+
+        await db.insert('quotes', <String, Object?>{
+          'id': 'epoch-note-1',
+          'content': '一年前今天的历史笔记，用于验证 SmartPush 对数据库变更纪元的过滤。',
+          'date': localTime(2025, 5, 11, 8, 0).toIso8601String(),
+          'is_deleted': 0,
+        });
+
+        DatabaseService.setTestDatabase(db);
+        final realDbService = _CountingEpochDatabaseService();
+        await realDbService.init();
+        addTearDown(() async {
+          realDbService.dispose();
+          if (db.isOpen) {
+            await db.close();
+          }
+          DatabaseService.clearTestDatabase();
+        });
+
+        final service = SmartPushService(
+          databaseService: realDbService,
+          locationService: LocationService(),
+          mmkvService: storage,
+          notificationsPlugin: notificationsPlugin,
+          isAndroidOverride: true,
+          isIOSOverride: false,
+          timeZoneOverride: 'Etc/GMT-8',
+          canScheduleExactAlarmsOverride: () async => true,
+          registerPreScheduleRenewalOverride: () async {},
+          cancelPreScheduleRenewalOverride: () async {},
+          nowProvider: () => currentNow,
+        );
+        addTearDown(service.dispose);
+
+        await service.initialize();
+        await service.saveSettings(
+          const SmartPushSettings(
+            enabled: true,
+            pushMode: PushMode.smart,
+            enabledPastNoteTypes: <PastNoteType>{PastNoteType.yearAgoToday},
+            dailyQuotePushEnabled: false,
+          ),
+        );
+        await service.waitForPendingScheduleForTest();
+
+        // 1. 纪元未变化时的 notifyListeners（例如只读路径或非数据变更通知）不得触发重排
+        realDbService.getQuotesForSmartPushCalls = 0;
+        notificationsPlugin.scheduledCalls.clear();
+        realDbService.emitNotifyWithoutEpochChange();
+        await service.waitForPendingScheduleForTest();
+        expect(realDbService.getQuotesForSmartPushCalls, equals(0));
+        expect(notificationsPlugin.scheduledCalls, isEmpty);
+
+        // 2. 真实写入推进 dataMutationEpoch 后，通知必须触发重排
+        await realDbService.addQuote(
+          Quote(
+            id: 'epoch-note-2',
+            content: '新增的历史回顾笔记，推进数据库写入纪元后应重新排期。',
+            date: localTime(2025, 5, 12, 8, 0).toIso8601String(),
+          ),
+        );
+        await service.waitForPendingScheduleForTest();
+        expect(realDbService.getQuotesForSmartPushCalls, greaterThan(0));
+        expect(notificationsPlugin.scheduledCalls, isNotEmpty);
+      },
+    );
   });
+}
+
+class _CountingEpochDatabaseService extends DatabaseService {
+  _CountingEpochDatabaseService() : super.forTesting();
+
+  int getQuotesForSmartPushCalls = 0;
+
+  void emitNotifyWithoutEpochChange() {
+    notifyListeners();
+  }
+
+  @override
+  Future<List<Quote>> getQuotesForSmartPush({
+    int limit = 200,
+    String orderBy = 'q.date DESC',
+    bool includeDeleted = false,
+  }) {
+    getQuotesForSmartPushCalls++;
+    return super.getQuotesForSmartPush(
+      limit: limit,
+      orderBy: orderBy,
+      includeDeleted: includeDeleted,
+    );
+  }
 }

@@ -386,26 +386,53 @@ class DatabaseHealthService {
     }
   }
 
+  static bool _supportsAnalysisLimit(String? version) {
+    if (version == null || version.isEmpty) return false;
+    final parts = version.trim().split('.');
+    if (parts.length < 2) return false;
+    final major = int.tryParse(parts[0]);
+    final minor = int.tryParse(parts[1]);
+    if (major == null || minor == null) return false;
+    if (major > 3) return true;
+    return major == 3 && minor >= 32;
+  }
+
   /// 在可写连接上执行有界 `PRAGMA analysis_limit = 400; PRAGMA optimize;`，
-  /// 严禁在只读后台连接（`isReadOnlyConnection` 或 `PRAGMA query_only == 1`）上执行。
-  Future<void> runBoundedQueryPlannerOptimize(
+  /// 严禁在只读后台连接（`isReadOnlyConnection` 或 `PRAGMA query_only == 1`）上执行；
+  /// 若当前 SQLite 版本不支持 `PRAGMA analysis_limit`（< 3.32.0），跳过优化以避免无界分析。
+  Future<bool> runBoundedQueryPlannerOptimize(
     Database db, {
     bool isReadOnlyConnection = false,
   }) async {
     if (isReadOnlyConnection) {
-      return;
+      return false;
     }
     try {
       final queryOnlyRows = await db.rawQuery('PRAGMA query_only');
       final queryOnlyValue = queryOnlyRows.firstOrNull?.values.firstOrNull;
       if (queryOnlyValue == 1 || queryOnlyValue == true) {
-        return;
+        return false;
       }
-      await db.execute('PRAGMA analysis_limit = 400');
-      await db.execute('PRAGMA optimize');
+      final versionRows = await db.rawQuery('SELECT sqlite_version() AS ver');
+      final sqliteVersion =
+          versionRows.firstOrNull?.values.firstOrNull?.toString();
+      if (!_supportsAnalysisLimit(sqliteVersion)) {
+        logDebug('SQLite ($sqliteVersion) 不支持 analysis_limit，跳过查询规划器优化');
+        return false;
+      }
+      try {
+        await db.execute('PRAGMA analysis_limit = 400');
+        await db.execute('PRAGMA optimize');
+      } finally {
+        try {
+          await db.execute('PRAGMA analysis_limit = 0');
+        } catch (_) {}
+      }
       logDebug('已完成有界 SQLite 查询规划器统计优化 (analysis_limit=400)');
+      return true;
     } catch (e) {
       logDebug('跳过有界查询规划器优化: $e');
+      return false;
     }
   }
 

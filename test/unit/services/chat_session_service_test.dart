@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -918,8 +919,13 @@ void main() {
           await Directory.systemTemp.createTemp('chat_v3_watermark_');
       final chatPath = path.join(tempDir.path, 'chat.db');
       final mainDb = await openDatabase(inMemoryDatabasePath);
+      ChatSessionService? first;
+      ChatSessionService? reopened;
+      ChatSessionService? third;
+      Database? rawDb;
+      Database? verifyDb;
       try {
-        final first = ChatSessionService(databasePath: chatPath);
+        first = ChatSessionService(databasePath: chatPath);
         for (var i = 0; i < 5; i++) {
           final session = await first.createSession(
             sessionType: 'agent',
@@ -941,9 +947,10 @@ void main() {
         }
         await first.migrateFromMainDatabase(mainDb);
         await first.close();
+        first = null;
 
         // Re-open on steady-state v3 database and verify persisted watermark + bounded query
-        final reopened = ChatSessionService(databasePath: chatPath);
+        reopened = ChatSessionService(databasePath: chatPath);
         final limited = await ChatSessionService.getRecentAgentSessions(
           reopened,
           limit: 2,
@@ -956,15 +963,26 @@ void main() {
         final allPaged = await reopened.getAllSessions(limit: 2);
         expect(allPaged.first.isPinned, isTrue);
         expect(allPaged.first.title, equals('Agent-3'));
+        await reopened.close();
+        reopened = null;
 
-        // Append a raw offsetless legacy row directly and verify incremental rowid > watermark detects it on next open
-        final rawDb = await openDatabase(chatPath);
+        // Append a raw offsetless legacy row directly and verify incremental rowid > watermark detects & normalizes it on next open
+        rawDb = await openDatabase(chatPath);
         final metaBefore = await rawDb.query(
           'chat_metadata',
           where: 'key = ?',
           whereArgs: const ['chat_schema_v3_state'],
         );
         expect(metaBefore, hasLength(1));
+        final decodedBefore = jsonDecode(metaBefore.first['value'] as String)
+            as Map<String, dynamic>;
+        expect(decodedBefore['v'], equals(ChatSessionService.schemaVersion));
+        expect(decodedBefore['sMax'], greaterThanOrEqualTo(5));
+        expect(decodedBefore['mMax'], greaterThanOrEqualTo(5));
+        expect(decodedBefore['sOff'], equals(0));
+        expect(decodedBefore['mOff'], equals(0));
+        final oldSMax = decodedBefore['sMax'] as int;
+
         await rawDb.insert('chat_sessions', {
           'id': 'legacy-appended',
           'session_type': 'agent',
@@ -975,14 +993,147 @@ void main() {
           'is_pinned': 0,
         });
         await rawDb.close();
-        await reopened.close();
+        rawDb = null;
 
-        final third = ChatSessionService(databasePath: chatPath);
+        third = ChatSessionService(databasePath: chatPath);
+        final boundedMixed = await ChatSessionService.getRecentAgentSessions(
+          third,
+          limit: 2,
+        );
+        expect(boundedMixed, hasLength(2));
         final all = await third.getAgentSessions();
         expect(all.any((s) => s.id == 'legacy-appended'), isTrue);
         await third.close();
+        third = null;
+
+        verifyDb = await openDatabase(chatPath);
+        final normalizedRows = await verifyDb.query(
+          'chat_sessions',
+          where: 'id = ?',
+          whereArgs: const ['legacy-appended'],
+        );
+        expect(normalizedRows, hasLength(1));
+        expect(
+          normalizedRows.first['created_at'],
+          equals('2026-03-02T12:00:00.000000'),
+        );
+        expect(
+          normalizedRows.first['last_active_at'],
+          equals('2026-03-02T12:00:00.000000'),
+        );
+        expect(
+          normalizedRows.first['updated_at'],
+          equals('2026-03-02T12:00:00.000000'),
+        );
+
+        final metaAfter = await verifyDb.query(
+          'chat_metadata',
+          where: 'key = ?',
+          whereArgs: const ['chat_schema_v3_state'],
+        );
+        expect(metaAfter, hasLength(1));
+        final decodedAfter = jsonDecode(metaAfter.first['value'] as String)
+            as Map<String, dynamic>;
+        expect(decodedAfter['sMax'], greaterThan(oldSMax));
+        expect(decodedAfter['sOff'], equals(1));
       } finally {
+        await first?.close();
+        await reopened?.close();
+        await third?.close();
+        if (rawDb != null && rawDb.isOpen) {
+          await rawDb.close();
+        }
+        if (verifyDb != null && verifyDb.isOpen) {
+          await verifyDb.close();
+        }
         await mainDb.close();
+        await deleteDatabase(chatPath);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+
+    test(
+        'chat.db v3 detects MAX(rowid) reuse after deleting tail session and keeps getRecentAgentSessions accurate with offsetless rows',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('chat_v3_rowid_reuse_');
+      final chatPath = path.join(tempDir.path, 'chat.db');
+      ChatSessionService? first;
+      ChatSessionService? reopened;
+      Database? rawDb;
+      Database? verifyDb;
+      try {
+        first = ChatSessionService(databasePath: chatPath);
+        final s1 = await first.createSession(sessionType: 'agent', title: 'S1');
+        final s2 = await first.createSession(sessionType: 'agent', title: 'S2');
+        expect(s1.id, isNotEmpty);
+        await first.close();
+        first = null;
+
+        // 删除最大 rowid 行后再插入新行以复用相同 MAX(rowid)
+        rawDb = await openDatabase(chatPath);
+        final maxBeforeRow = await rawDb.rawQuery(
+          'SELECT rowid, id FROM chat_sessions WHERE id = ?',
+          <Object?>[s2.id],
+        );
+        final reusedRowid = maxBeforeRow.first['rowid'] as int;
+        await rawDb.delete(
+          'chat_sessions',
+          where: 'id = ?',
+          whereArgs: <Object?>[s2.id],
+        );
+        await rawDb.insert('chat_sessions', <String, Object?>{
+          'rowid': reusedRowid,
+          'id': 'reused-offsetless-tail',
+          'session_type': 'agent',
+          'title': 'Reused Rowid',
+          'created_at': '2099-01-01T00:00:00.000',
+          'last_active_at': '2099-01-01T00:00:00.000',
+          'updated_at': '',
+          'is_pinned': 0,
+        });
+        await rawDb.close();
+        rawDb = null;
+
+        reopened = ChatSessionService(databasePath: chatPath);
+        final recent = await ChatSessionService.getRecentAgentSessions(
+          reopened,
+          limit: 1,
+        );
+        expect(recent, hasLength(1));
+        expect(recent.first.id, equals('reused-offsetless-tail'));
+        await reopened.close();
+        reopened = null;
+
+        verifyDb = await openDatabase(chatPath);
+        final normalizedRows = await verifyDb.query(
+          'chat_sessions',
+          where: 'id = ?',
+          whereArgs: const <Object?>['reused-offsetless-tail'],
+        );
+        expect(
+          normalizedRows.first['created_at'],
+          equals('2099-01-01T00:00:00.000000'),
+        );
+        final metaAfter = await verifyDb.query(
+          'chat_metadata',
+          where: 'key = ?',
+          whereArgs: const <Object?>['chat_schema_v3_state'],
+        );
+        final decodedAfter = jsonDecode(metaAfter.first['value'] as String)
+            as Map<String, dynamic>;
+        expect(decodedAfter['sOff'], equals(1));
+      } finally {
+        await first?.close();
+        await reopened?.close();
+        if (rawDb != null && rawDb.isOpen) {
+          await rawDb.close();
+        }
+        if (verifyDb != null && verifyDb.isOpen) {
+          await verifyDb.close();
+        }
         await deleteDatabase(chatPath);
         if (await tempDir.exists()) {
           await tempDir.delete(recursive: true);

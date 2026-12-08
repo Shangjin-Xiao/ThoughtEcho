@@ -438,7 +438,63 @@ void main() {
         isFalse,
       );
     });
+
+    test('runBoundedQueryPlannerOptimize 校验只读标志、SQLite 版本并复位 analysis_limit',
+        () async {
+      final spy = _FakePlannerDatabase(database, sqliteVersion: '3.22.0');
+      expect(
+        await service.runBoundedQueryPlannerOptimize(
+          spy,
+          isReadOnlyConnection: true,
+        ),
+        isFalse,
+      );
+      expect(spy.executedSql, isEmpty);
+
+      // SQLite 3.22 (Android API 28) 不支持 analysis_limit，必须跳过 PRAGMA optimize
+      expect(await service.runBoundedQueryPlannerOptimize(spy), isFalse);
+      expect(
+        spy.executedSql.any((sql) => sql.contains('PRAGMA optimize')),
+        isFalse,
+      );
+
+      // 可写且 SQLite >= 3.32.0 时执行并在 finally 中复位 analysis_limit = 0
+      final ran = await service.runBoundedQueryPlannerOptimize(database);
+      expect(ran, isTrue);
+      final limitRows = await database.rawQuery('PRAGMA analysis_limit');
+      expect(limitRows.first.values.first, equals(0));
+    });
   });
+}
+
+class _FakePlannerDatabase implements Database {
+  _FakePlannerDatabase(this._inner, {required this.sqliteVersion});
+
+  final Database _inner;
+  final String sqliteVersion;
+  final List<String> executedSql = <String>[];
+
+  @override
+  Future<void> execute(String sql, [List<Object?>? arguments]) {
+    executedSql.add(sql);
+    return _inner.execute(sql, arguments);
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> rawQuery(
+    String sql, [
+    List<Object?>? arguments,
+  ]) async {
+    if (sql.contains('sqlite_version()')) {
+      return <Map<String, Object?>>[
+        <String, Object?>{'ver': sqliteVersion},
+      ];
+    }
+    return _inner.rawQuery(sql, arguments);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _NonIntCountDatabase implements Database {

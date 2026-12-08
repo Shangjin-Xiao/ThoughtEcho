@@ -886,6 +886,7 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
       }
       _initCompleter = null;
       logInfo('Web平台使用内存模式，DatabaseService 初始化完成', source: 'DatabaseService');
+      _bumpDataMutationEpoch();
       SchedulerBinding.instance.addPostFrameCallback((_) {
         if (!_isDisposed) notifyListeners();
       });
@@ -941,9 +942,18 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
       // 优化：在初始化阶段执行所有数据迁移，避免运行时重复检查
       await _performAllDataMigrations();
 
-      // 优化：单次读取核验默认一言标签与隐藏标签并发布标签流
-      await _ensureStartupSystemTagsAndPublishStream();
-      logDebug('默认分类与隐藏标签初始化检查完成');
+      // 优化：单次读取核验默认一言标签与隐藏标签并发布标签流（标签初始化失败保持非致命）
+      try {
+        await _ensureStartupSystemTagsAndPublishStream();
+        logDebug('默认分类与隐藏标签初始化检查完成');
+      } catch (e, stackTrace) {
+        logError(
+          '启动期系统标签初始化失败',
+          error: e,
+          stackTrace: stackTrace,
+          source: 'DatabaseService',
+        );
+      }
 
       // 修复：确保笔记流控制器在预加载前被正确初始化
       if (_quotesController == null || _quotesController!.isClosed) {
@@ -969,7 +979,8 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
 
       _scheduleStartupBackgroundMaintenance();
 
-      // 延迟通知监听者，让UI知道数据库已准备好
+      // 延迟通知监听者，让UI知道数据库已准备好（同步推进数据纪元，避免下游监听误判为无变更）
+      _bumpDataMutationEpoch();
       SchedulerBinding.instance.addPostFrameCallback((_) {
         if (!_isDisposed) notifyListeners();
       });

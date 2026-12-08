@@ -1155,6 +1155,7 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
         if (updateResult != QuoteUpdateResult.updated) {
           return updateResult;
         }
+        _bumpDataMutationEpoch();
 
         logDebug('笔记已成功更新，ID: ${quote.id}');
 
@@ -1193,7 +1194,6 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
         if (_quotesController != null && !_quotesController!.isClosed) {
           _quotesController!.add(List.from(_currentQuotes));
         }
-        _bumpDataMutationEpoch();
         notifyListeners(); // 通知其他监听者
         _trackSaveNoteEvent(quote);
         return QuoteUpdateResult.updated;
