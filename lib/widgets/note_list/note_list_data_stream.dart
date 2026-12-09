@@ -625,6 +625,7 @@ extension _NoteListDataStreamExtension on NoteListViewState {
     final db = _readDatabaseService();
 
     _quotesSub?.cancel();
+    _pendingInactiveStreamApply = null;
     _recordSubscribedQueryParams();
 
     void handleUpdatedData(List<Quote> rawList) {

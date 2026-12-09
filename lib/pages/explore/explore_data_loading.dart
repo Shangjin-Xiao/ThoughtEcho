@@ -448,6 +448,7 @@ extension _ExploreDataLoading on _ExplorePageState {
           if (!mounted || insightToken != _insightToken) {
             return;
           }
+          _insightSub = null;
           _insightFlushTimer?.cancel();
           _insightFlushTimer = null;
           _insightPending = '';
@@ -479,6 +480,7 @@ extension _ExploreDataLoading on _ExplorePageState {
           if (!mounted || insightToken != _insightToken) {
             return;
           }
+          _insightSub = null;
           _insightFlushTimer?.cancel();
           _insightFlushTimer = null;
           final tail = _insightPending;
@@ -550,6 +552,7 @@ extension _ExploreDataLoading on _ExplorePageState {
     // 一个更早的空周期时，最近那条可能在它之后，那时说"距上次 N 天"是错的。
     DateTime? lastNoteDate;
     var everWroteAnything = false;
+    _isEmptyInsightLookupInFlight = true;
     try {
       final recent = await context.read<DatabaseService>().getUserQuotes(
             limit: 1,
@@ -560,6 +563,10 @@ extension _ExploreDataLoading on _ExplorePageState {
       }
     } catch (e) {
       AppLogger.d('Failed to look up last note for empty insight: $e');
+    } finally {
+      if (insightToken == _insightToken) {
+        _isEmptyInsightLookupInFlight = false;
+      }
     }
     if (!mounted || insightToken != _insightToken) return;
 
@@ -621,6 +628,7 @@ extension _ExploreDataLoading on _ExplorePageState {
         if (!mounted || insightToken != _insightToken) {
           return;
         }
+        _insightSub = null;
         _insightFlushTimer?.cancel();
         _insightFlushTimer = null;
         _insightPending = '';
@@ -635,6 +643,7 @@ extension _ExploreDataLoading on _ExplorePageState {
         if (!mounted || insightToken != _insightToken) {
           return;
         }
+        _insightSub = null;
         _insightFlushTimer?.cancel();
         _insightFlushTimer = null;
         final tail = _insightPending;

@@ -1528,5 +1528,13 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('激活后重生成的洞察'), findsOneWidget);
+
+    // Completed insight must not be invalidated when switching away and back
+    isActive.value = false;
+    await tester.pump();
+    isActive.value = true;
+    await tester.pump();
+    expect(aiService.reportInsightCalls, 2);
+    expect(find.text('激活后重生成的洞察'), findsOneWidget);
   });
 }

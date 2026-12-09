@@ -116,6 +116,7 @@ class _ExplorePageState extends State<ExplorePage> {
   String? _activeInsightScope;
   bool _hasLoadedOnce = false;
   bool _isFetchingQuotes = false;
+  bool _isEmptyInsightLookupInFlight = false;
   bool _isPageVisible = true;
   bool _pendingPeriodicInsightRefresh = false;
   bool _pendingDataReload = false;
@@ -132,6 +133,7 @@ class _ExplorePageState extends State<ExplorePage> {
 
   void _invalidateActiveInsight({bool resetDisplay = false}) {
     ++_insightToken;
+    _isEmptyInsightLookupInFlight = false;
     _insightSub?.cancel();
     _insightSub = null;
     _insightFlushTimer?.cancel();
@@ -222,7 +224,8 @@ class _ExplorePageState extends State<ExplorePage> {
       _isLoadingData = false;
       _pendingDataReload = true;
     }
-    if (_insightLoading ||
+    if (_isEmptyInsightLookupInFlight ||
+        _insightLoading ||
         _insightSub != null ||
         (_insightFlushTimer?.isActive ?? false)) {
       _invalidateActiveInsight();
