@@ -1012,6 +1012,7 @@ class NoteListViewState extends State<NoteListView>
       _attachScrollListener();
       if (_pendingStreamResubscribeOnActive) {
         _pendingStreamResubscribeOnActive = false;
+        final pendingApply = _pendingInactiveStreamApply;
         _pendingInactiveStreamApply = null;
         final prevSearch = NoteListViewState._normalizeSearchQuery(
           _subscribedSearchQuery ?? oldWidget.searchQuery,
@@ -1047,10 +1048,8 @@ class NoteListViewState extends State<NoteListView>
             isSearchUpdate: isSearchChange,
             resetScrollToTop: isFilterChange && !isSearchChange,
           );
-        } else if (_pendingInactiveStreamApply != null) {
-          final apply = _pendingInactiveStreamApply!;
-          _pendingInactiveStreamApply = null;
-          apply();
+        } else if (pendingApply != null) {
+          pendingApply();
         }
       } else if (_pendingInactiveStreamApply != null) {
         final apply = _pendingInactiveStreamApply!;
