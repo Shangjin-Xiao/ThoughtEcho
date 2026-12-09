@@ -27,17 +27,36 @@ class HomeRefreshCoordinator {
   final Future<void> Function() refreshQuote;
   final HomePromptRefresh refreshPrompt;
 
+  static const Duration _initWeatherTimeout = Duration(seconds: 10);
+  static const Duration _initEnvironmentPromptBudget =
+      Duration(milliseconds: 150);
+
   bool get _active => isMounted() && context.mounted;
 
   Future<void> refresh() async {
     try {
-      logDebug('开始刷新：先更新位置和天气信息...');
-      await refreshEnvironment();
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      if (!isMounted() || !context.mounted) return;
+      logDebug('开始刷新：并发更新环境上下文与每日一言...');
+      Future<void>? quoteFuture;
+      await _refreshEnvironmentInternal(
+        onStatusChecked: () {
+          if (_active) {
+            quoteFuture = refreshQuote();
+          }
+        },
+      );
+      if (!isMounted() || !context.mounted) {
+        if (quoteFuture != null) {
+          await quoteFuture;
+        }
+        return;
+      }
 
-      logDebug('位置和天气信息更新完成，开始刷新内容...');
-      await Future.wait([refreshQuote(), refreshPrompt(initialLoad: false)]);
+      logDebug('位置和天气信息更新完成，开始刷新提示内容...');
+      quoteFuture ??= refreshQuote();
+      await Future.wait([
+        quoteFuture!,
+        refreshPrompt(initialLoad: false),
+      ]);
       logDebug('刷新完成');
     } catch (error) {
       logDebug('刷新失败: $error');
@@ -53,7 +72,6 @@ class HomeRefreshCoordinator {
     try {
       logDebug('开始初始化位置和天气服务...');
       await _initializeEnvironment();
-      await Future<void>.delayed(const Duration(milliseconds: 300));
       if (!_active) return;
       logDebug('位置和天气服务初始化完成，开始获取每日提示...');
       await refreshPrompt(initialLoad: true);
@@ -63,7 +81,11 @@ class HomeRefreshCoordinator {
     }
   }
 
-  Future<void> refreshEnvironment() async {
+  Future<void> refreshEnvironment() => _refreshEnvironmentInternal();
+
+  Future<void> _refreshEnvironmentInternal({
+    VoidCallback? onStatusChecked,
+  }) async {
     if (!_active) return;
     try {
       final locationService = context.read<LocationService>();
@@ -72,6 +94,7 @@ class HomeRefreshCoordinator {
 
       final isConnected = await connectivityService.checkConnectionNow();
       await locationService.refreshServiceStatus();
+      onStatusChecked?.call();
       if (!_active) return;
 
       if (!locationService.hasLocationPermission ||
@@ -80,20 +103,28 @@ class HomeRefreshCoordinator {
         return;
       }
 
-      final position = await locationService.getCurrentLocation(
+      final acquired = await locationService.acquirePositionWithParallelAddress(
         skipPermissionRequest: true,
       );
+      final position = acquired.position;
       if (!isMounted() || !context.mounted || position == null) return;
 
-      if (isConnected && locationService.isOfflineLocation) {
-        final resolved = await locationService.resolveOfflineLocation();
-        if (resolved && _active) _retroUpdateOfflineNotes(locationService);
-      }
-      await weatherService.getWeatherData(
+      final addressAndOfflineTask = () async {
+        await acquired.addressResolution;
+        if (!_active) return;
+        if (isConnected && locationService.isOfflineLocation) {
+          final resolved = await locationService.resolveOfflineLocation();
+          if (resolved && _active) _retroUpdateOfflineNotes(locationService);
+        }
+      }();
+
+      final weatherTask = weatherService.getWeatherData(
         position.latitude,
         position.longitude,
         forceRefresh: isConnected,
       );
+
+      await Future.wait<void>([addressAndOfflineTask, weatherTask]);
       logDebug('天气数据刷新完成: ${weatherService.currentWeather}');
     } catch (error) {
       logDebug('刷新位置和天气信息时发生错误: $error');
@@ -114,8 +145,8 @@ class HomeRefreshCoordinator {
         return;
       }
 
-      final position = await locationService
-          .getCurrentLocation(
+      final acquired = await locationService
+          .acquirePositionWithParallelAddress(
         highAccuracy: false,
         skipPermissionRequest: true,
       )
@@ -123,26 +154,48 @@ class HomeRefreshCoordinator {
         const Duration(seconds: 8),
         onTimeout: () {
           logDebug('位置获取超时');
-          return null;
+          return (position: null, addressResolution: Future<void>.value());
         },
       );
+      final position = acquired.position;
       if (!isMounted() || !context.mounted || position == null) return;
 
       final isConnected = context.read<ConnectivityService>().isConnected;
-      unawaited(
-        weatherService
-            .getWeatherData(
-              position.latitude,
-              position.longitude,
-              forceRefresh: isConnected,
-              timeout: const Duration(seconds: 10),
-            )
-            .then((_) => logDebug('天气数据更新完成: ${weatherService.currentWeather}'))
-            .catchError((error) => logDebug('天气数据更新失败: $error')),
+      final weatherFuture = weatherService
+          .getWeatherData(
+            position.latitude,
+            position.longitude,
+            forceRefresh: isConnected,
+            timeout: _initWeatherTimeout,
+          )
+          .then((_) => logDebug('天气数据更新完成: ${weatherService.currentWeather}'))
+          .catchError((error) => logDebug('天气数据更新失败: $error'));
+
+      // 为并行逆地理编码与天气查询留出短预算窗口（替代原固定 300ms 延时）：
+      // 命中缓存或极快响应时可立即携带环境上下文进入首次提示；慢网下最多等待 150ms 后先行返回，后台继续完成
+      await _waitWithBudget(
+        Future.wait<void>([acquired.addressResolution, weatherFuture]),
+        _initEnvironmentPromptBudget,
       );
     } catch (error) {
       logDebug('初始化位置和天气服务时发生错误: $error');
     }
+  }
+
+  Future<void> _waitWithBudget(Future<void> work, Duration budget) {
+    final completer = Completer<void>();
+    final timer = Timer(budget, () {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    });
+    work.whenComplete(() {
+      timer.cancel();
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    });
+    return completer.future;
   }
 
   void _retroUpdateOfflineNotes(LocationService locationService) {

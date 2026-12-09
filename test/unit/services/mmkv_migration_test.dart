@@ -1290,5 +1290,206 @@ void main() {
       expect(guideService.hasShown('intro'), isFalse);
       expect(guideService.hasShown('existing'), isTrue);
     });
+
+    test(
+        'persists verified .migrated.bak stat fingerprint to skip redundant full-file scan on cold start, but wipes if archive changes to contain credentials',
+        () async {
+      final mmkvPath = '${tempDir.path}/fingerprint_check.default';
+      final bakPath = '$mmkvPath.migrated.bak';
+      final bakCrcPath = '$bakPath.crc';
+      final safeEncoder = MmkvBinaryEncoder()
+        ..writeString('theme_style', 'paper')
+        ..writeBool('app_installed_v2', true);
+      await File(bakPath)
+          .writeAsBytes(safeEncoder.toFileBytes(minTotalSize: 4096));
+      await File(bakCrcPath).writeAsBytes(safeEncoder.toCrcBytes());
+
+      SharedPreferences.setMockInitialValues({
+        kKvEngineMigratedKey: true,
+        'theme_style': 'paper',
+      });
+
+      final service = AppPreferencesService()
+        ..configureForTesting(
+          candidateMmkvFiles: [mmkvPath],
+          candidateDbPaths: const [],
+        );
+      await service.init();
+
+      final storedFingerprintFirst =
+          service.getString('kv_engine_safe_bak_fingerprints_v1');
+      expect(storedFingerprintFirst, isNotNull);
+      expect(File(bakPath).existsSync(), isTrue);
+
+      // Replacing bytes with credential-bearing MMKV of identical size + restored mtime
+      // proves second init() short-circuits via O(1) stat fingerprint instead of re-reading bytes.
+      final originalStat = await File(bakPath).stat();
+      final secretSameSize = MmkvBinaryEncoder()
+        ..writeString('ai_api_key', 'sk-test-plaintext-secret-value');
+      await File(bakPath).writeAsBytes(
+        secretSameSize.toFileBytes(minTotalSize: originalStat.size),
+        flush: true,
+      );
+      await File(bakPath).setLastModified(originalStat.modified);
+
+      service.resetForTesting();
+      service.configureForTesting(
+        candidateMmkvFiles: [mmkvPath],
+        candidateDbPaths: const [],
+      );
+      await service.init();
+      expect(
+        File(bakPath).existsSync(),
+        isTrue,
+        reason: 'Matching stat fingerprint must skip full-file re-parse',
+      );
+
+      // Updating size/mtime invalidates fingerprint -> must re-parse and wipe credentials.
+      await File(bakPath).writeAsBytes(
+        secretSameSize.toFileBytes(minTotalSize: 8192),
+        flush: true,
+      );
+      await File(bakCrcPath).writeAsBytes(secretSameSize.toCrcBytes());
+
+      service.resetForTesting();
+      service.configureForTesting(
+        candidateMmkvFiles: [mmkvPath],
+        candidateDbPaths: const [],
+      );
+      await service.init();
+      expect(
+        File(bakPath).existsSync(),
+        isFalse,
+        reason: 'Changed .migrated.bak with credentials must be wiped',
+      );
+    });
+
+    test(
+        'statFileIfExists returns null for directory/missing paths and corrupted fingerprint JSON falls back cleanly',
+        () async {
+      final dirPath = '${tempDir.path}/not_a_file_dir';
+      await Directory(dirPath).create(recursive: true);
+      expect(await PlatformHelper.statFileIfExists(dirPath), isNull);
+      expect(
+        await PlatformHelper.statFileIfExists('${tempDir.path}/missing.bak'),
+        isNull,
+      );
+
+      final mmkvPath = '${tempDir.path}/corrupt_fp.default';
+      final bakPath = '$mmkvPath.migrated.bak';
+      final secretEncoder = MmkvBinaryEncoder()
+        ..writeString('ai_api_key', 'sk-test-corrupt-fp-fallback');
+      await File(bakPath)
+          .writeAsBytes(secretEncoder.toFileBytes(minTotalSize: 4096));
+      await File('$bakPath.crc').writeAsBytes(secretEncoder.toCrcBytes());
+
+      SharedPreferences.setMockInitialValues({
+        kKvEngineMigratedKey: true,
+        'kv_engine_safe_bak_fingerprints_v1': '{invalid-json',
+      });
+
+      final service = AppPreferencesService()
+        ..configureForTesting(
+          candidateMmkvFiles: [mmkvPath],
+          candidateDbPaths: const [],
+        );
+      await service.init();
+      expect(File(bakPath).existsSync(), isFalse);
+    });
+
+    test(
+        'does not cache fingerprint and removes stale fingerprint when .crc exists but crcMeta fails to parse',
+        () async {
+      final mmkvPath = '${tempDir.path}/unreadable_crc.default';
+      final bakPath = '$mmkvPath.migrated.bak';
+      final bakCrcPath = '$bakPath.crc';
+      final safeEncoder = MmkvBinaryEncoder()
+        ..writeString('theme_style', 'paper');
+      await File(bakPath)
+          .writeAsBytes(safeEncoder.toFileBytes(minTotalSize: 4096));
+      // Write truncated/invalid .crc bytes so bakCrcStat != null while crcMeta == null.
+      await File(bakCrcPath).writeAsBytes(const <int>[1, 2, 3, 4]);
+
+      final bakStat = await PlatformHelper.statFileIfExists(bakPath);
+      final crcStat = await PlatformHelper.statFileIfExists(bakCrcPath);
+      expect(bakStat, isNotNull);
+      expect(crcStat, isNotNull);
+      final staleFingerprint =
+          '${bakStat!.size}:${bakStat.modifiedMicroseconds}|${crcStat!.size}:${crcStat.modifiedMicroseconds}';
+      final crcKeyBytes = utf8.encode(bakPath);
+      final slotKey =
+          '${bakPath.length}:${MmkvBinaryReader.computeCrc32(Uint8List.fromList(crcKeyBytes)).toRadixString(16)}';
+
+      SharedPreferences.setMockInitialValues({
+        kKvEngineMigratedKey: true,
+        'kv_engine_safe_bak_fingerprints_v1':
+            json.encode({slotKey: staleFingerprint}),
+      });
+
+      // Touch active file once so activeStat != null forces re-parse of .migrated.bak.
+      await File(mmkvPath).writeAsBytes(const <int>[0, 0, 0, 0]);
+      final service = AppPreferencesService()
+        ..configureForTesting(
+          candidateMmkvFiles: [mmkvPath],
+          candidateDbPaths: const [],
+        );
+      await service.init();
+
+      expect(
+        service.getString('kv_engine_safe_bak_fingerprints_v1'),
+        isNull,
+        reason:
+            'Stale fingerprint must be removed when .crc exists without crcMeta',
+      );
+    });
+
+    test(
+        'does not cache fingerprint and removes stale fingerprint when .crc parses but crcMatched is false',
+        () async {
+      final mmkvPath = '${tempDir.path}/crc_mismatch.default';
+      final bakPath = '$mmkvPath.migrated.bak';
+      final bakCrcPath = '$bakPath.crc';
+      final safeEncoder = MmkvBinaryEncoder()
+        ..writeString('theme_style', 'paper');
+      await File(bakPath)
+          .writeAsBytes(safeEncoder.toFileBytes(minTotalSize: 4096));
+
+      // Write a valid-format .crc generated from different content so crcMeta != null while crcMatched == false.
+      final mismatchedEncoder = MmkvBinaryEncoder()
+        ..writeString('theme_style', 'material_different_payload');
+      await File(bakCrcPath).writeAsBytes(mismatchedEncoder.toCrcBytes());
+
+      final bakStat = await PlatformHelper.statFileIfExists(bakPath);
+      final crcStat = await PlatformHelper.statFileIfExists(bakCrcPath);
+      expect(bakStat, isNotNull);
+      expect(crcStat, isNotNull);
+      final staleFingerprint =
+          '${bakStat!.size}:${bakStat.modifiedMicroseconds}|${crcStat!.size}:${crcStat.modifiedMicroseconds}';
+      final crcKeyBytes = utf8.encode(bakPath);
+      final slotKey =
+          '${bakPath.length}:${MmkvBinaryReader.computeCrc32(Uint8List.fromList(crcKeyBytes)).toRadixString(16)}';
+
+      SharedPreferences.setMockInitialValues({
+        kKvEngineMigratedKey: true,
+        'kv_engine_safe_bak_fingerprints_v1':
+            json.encode({slotKey: staleFingerprint}),
+      });
+
+      // Touch active file once so activeStat != null forces re-parse of .migrated.bak.
+      await File(mmkvPath).writeAsBytes(const <int>[0, 0, 0, 0]);
+      final service = AppPreferencesService()
+        ..configureForTesting(
+          candidateMmkvFiles: [mmkvPath],
+          candidateDbPaths: const [],
+        );
+      await service.init();
+
+      expect(
+        service.getString('kv_engine_safe_bak_fingerprints_v1'),
+        isNull,
+        reason:
+            'Stale fingerprint must be removed when CRC check fails (crcMatched != true)',
+      );
+    });
   });
 }

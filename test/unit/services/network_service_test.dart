@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:thoughtecho/services/network_service.dart';
+import 'package:thoughtecho/utils/http_response.dart';
 import 'package:thoughtecho/models/ai_provider_settings.dart';
 import 'package:thoughtecho/models/ai_settings.dart';
 
@@ -750,4 +752,267 @@ void main() {
       );
     });
   });
+
+  group('NetworkService Per-Request Timeout, CancelToken, and Retry Bounds',
+      () {
+    late NetworkService networkService;
+
+    setUp(() async {
+      NetworkService.instanceForTesting = null;
+      networkService = NetworkService.instance;
+      await networkService.init();
+    });
+
+    test(
+        'get and getCancelable propagate timeoutSeconds to connectTimeout, sendTimeout, and receiveTimeout and do not retry connectionTimeout',
+        () async {
+      var attempts = 0;
+      Duration? observedConnectTimeout;
+      Duration? observedSendTimeout;
+      Duration? observedReceiveTimeout;
+
+      networkService.generalDioForTesting.httpClientAdapter =
+          TestHttpClientAdapter((options) async {
+        attempts++;
+        observedConnectTimeout = options.connectTimeout;
+        observedSendTimeout = options.sendTimeout;
+        observedReceiveTimeout = options.receiveTimeout;
+        throw DioException.connectionTimeout(
+          timeout: options.connectTimeout ?? const Duration(seconds: 4),
+          requestOptions: options,
+        );
+      });
+
+      await expectLater(
+        () => networkService.get('https://example.com/weather',
+            timeoutSeconds: 4),
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.type,
+            'type',
+            DioExceptionType.connectionTimeout,
+          ),
+        ),
+      );
+
+      expect(attempts, equals(1));
+      expect(observedConnectTimeout, equals(const Duration(seconds: 4)));
+      expect(observedSendTimeout, equals(const Duration(seconds: 4)));
+      expect(observedReceiveTimeout, equals(const Duration(seconds: 4)));
+
+      attempts = 0;
+      observedConnectTimeout = null;
+      observedSendTimeout = null;
+      observedReceiveTimeout = null;
+
+      await expectLater(
+        () => networkService.getCancelable(
+            'https://example.com/weather-cancelable',
+            timeoutSeconds: 7),
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.type,
+            'type',
+            DioExceptionType.connectionTimeout,
+          ),
+        ),
+      );
+
+      expect(attempts, equals(1));
+      expect(observedConnectTimeout, equals(const Duration(seconds: 7)));
+      expect(observedSendTimeout, equals(const Duration(seconds: 7)));
+      expect(observedReceiveTimeout, equals(const Duration(seconds: 7)));
+    });
+
+    test(
+        'getCancelable aborts retry backoff immediately when cancelled mid-delay',
+        () async {
+      var attempts = 0;
+      final cancelToken = CancelToken();
+
+      networkService.generalDioForTesting.httpClientAdapter =
+          TestHttpClientAdapter((options) async {
+        attempts++;
+        return ResponseBody.fromString('Service Unavailable', 503);
+      });
+
+      final stopwatch = Stopwatch()..start();
+      final future = networkService.getCancelable(
+        'https://example.com/backoff-cancel',
+        timeoutSeconds: 5,
+        cancelToken: cancelToken,
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      cancelToken.cancel('cancelled-during-backoff');
+
+      await expectLater(
+        future,
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.type,
+            'type',
+            DioExceptionType.cancel,
+          ),
+        ),
+      );
+      stopwatch.stop();
+
+      expect(attempts, equals(1));
+      expect(stopwatch.elapsedMilliseconds, lessThan(500));
+    });
+
+    test(
+        'RetryInterceptor.onError completes handler immediately when cancelled mid-backoff',
+        () async {
+      final dio = Dio();
+      final interceptor = RetryInterceptor(dio: dio, retries: 1);
+      final cancelToken = CancelToken();
+      final requestOptions = RequestOptions(
+        path: 'https://example.com/retry-handler-cancel',
+        cancelToken: cancelToken,
+      );
+      final err = DioException(
+        requestOptions: requestOptions,
+        response: Response(requestOptions: requestOptions, statusCode: 503),
+        type: DioExceptionType.badResponse,
+      );
+      final handler = _AsyncErrorInterceptorHandler();
+
+      final stopwatch = Stopwatch()..start();
+      interceptor.onError(err, handler);
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(handler.completer.isCompleted, isFalse);
+
+      cancelToken.cancel('abort-backoff');
+      final propagated = await handler.completer.future
+          .timeout(const Duration(milliseconds: 200));
+      stopwatch.stop();
+
+      expect(propagated.type, equals(DioExceptionType.cancel));
+      expect(stopwatch.elapsedMilliseconds, lessThan(400));
+    });
+
+    test(
+        'getCancelable and postCancelable fall back to mock get/post when instanceForTesting is set',
+        () async {
+      final fake = _FakeCancelableFallbackNetworkService();
+      NetworkService.instanceForTesting = fake;
+      addTearDown(() => NetworkService.instanceForTesting = null);
+
+      final getRes = await NetworkService.instance.getCancelable(
+        'https://example.com/mock-get',
+        timeoutSeconds: 6,
+        cancelToken: CancelToken(),
+      );
+      final postRes = await NetworkService.instance.postCancelable(
+        'https://example.com/mock-post',
+        body: const {'k': 'v'},
+        timeoutSeconds: 6,
+        cancelToken: CancelToken(),
+      );
+
+      expect(getRes.body, equals('mock-get'));
+      expect(fake.lastGetTimeoutSeconds, equals(6));
+      expect(postRes.body, equals('mock-post'));
+      expect(fake.postCalled, isTrue);
+    });
+
+    test('getCancelable forwards CancelToken and aborts without retry',
+        () async {
+      var attempts = 0;
+      final cancelToken = CancelToken();
+
+      networkService.generalDioForTesting.httpClientAdapter =
+          TestHttpClientAdapter((options) async {
+        attempts++;
+        final completer = Completer<ResponseBody>();
+        options.cancelToken?.whenCancel.then((err) {
+          if (!completer.isCompleted) {
+            completer.completeError(err);
+          }
+        });
+        return completer.future;
+      });
+
+      final future = networkService.getCancelable(
+        'https://example.com/slow',
+        timeoutSeconds: 5,
+        cancelToken: cancelToken,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      cancelToken.cancel('user-cancelled');
+
+      await expectLater(
+        future,
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.type,
+            'type',
+            DioExceptionType.cancel,
+          ),
+        ),
+      );
+      expect(attempts, equals(1));
+    });
+
+    test('general get still retries transient 503 response once', () async {
+      var attempts = 0;
+      networkService.generalDioForTesting.httpClientAdapter =
+          TestHttpClientAdapter((options) async {
+        attempts++;
+        if (attempts == 1) {
+          return ResponseBody.fromString('Service Unavailable', 503);
+        }
+        return ResponseBody.fromString('{"ok":true}', 200);
+      });
+
+      final response = await networkService.get(
+        'https://example.com/transient',
+        timeoutSeconds: 4,
+      );
+      expect(response.statusCode, equals(200));
+      expect(attempts, equals(2));
+    });
+  });
+}
+
+class _FakeCancelableFallbackNetworkService implements NetworkService {
+  int? lastGetTimeoutSeconds;
+  bool postCalled = false;
+
+  @override
+  Future<HttpResponse> get(
+    String url, {
+    Map<String, String>? headers,
+    int? timeoutSeconds,
+  }) async {
+    lastGetTimeoutSeconds = timeoutSeconds;
+    return HttpResponse('mock-get', 200);
+  }
+
+  @override
+  Future<HttpResponse> post(
+    String url, {
+    Map<String, String>? headers,
+    Object? body,
+  }) async {
+    postCalled = true;
+    return HttpResponse('mock-post', 200);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _AsyncErrorInterceptorHandler extends ErrorInterceptorHandler {
+  final Completer<DioException> completer = Completer<DioException>();
+
+  @override
+  void next(DioException err) {
+    if (!completer.isCompleted) {
+      completer.complete(err);
+    }
+  }
 }

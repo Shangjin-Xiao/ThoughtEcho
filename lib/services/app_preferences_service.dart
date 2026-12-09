@@ -25,6 +25,10 @@ const String kKvEngineMigratedKey = 'kv_engine_migrated_v1';
 /// 记录在部分失败的冷升级迁移中已成功落盘的键集合，避免重试时覆盖用户在降级期间更新的值。
 const String _kKvPartialMigratedKeysKey = 'kv_engine_migrated_keys_v1';
 
+/// 记录已通过无凭据校验的 `.migrated.bak` 文件元数据指纹，避免后续冷启动全量重读与 CRC32 计算。
+const String _kVerifiedSafeMmkvBackupsKey =
+    'kv_engine_safe_bak_fingerprints_v1';
+
 /// 兼容旧版 SettingsService 的迁移完成标记键。
 const String kLegacyMmkvMigrationCompleteKey = 'mmkv_migration_complete';
 
@@ -423,38 +427,100 @@ class AppPreferencesService {
   }
 
   /// 对已迁移安装，幂等擦除仍滞留磁盘且包含明文或历史凭据的遗留 `mmkv.default` / `.migrated.bak`。
+  ///
+  /// 对已校验无凭据且 `size + mtime`（含 `.crc`）未变化的 `.migrated.bak` 直接短路，
+  /// 避免每次冷启动全量重读数百 KB 归档文件并计算 CRC32。
   Future<List<String>> _wipeResidualCredentialMmkvFiles(
     List<String> candidateFiles,
   ) async {
     final warnings = <String>[];
-    for (final path in candidateFiles) {
-      final activeRes = await MmkvBinaryReader.parseFile(
-        path,
-        allowMigratedBackupFallback: false,
-      );
-      if (activeRes.fileExists &&
-          activeRes.crcMatched != false &&
-          _shouldWipeMmkvFile(activeRes)) {
-        final ok = await PlatformHelper.archiveOrWipeMmkvFile(
-          activeRes.filePath,
-          wipePlaintext: true,
-        );
-        if (!ok &&
-            await PlatformHelper.readFileBytesIfExists(activeRes.filePath) !=
-                null) {
-          warnings.add(
-            'Failed to wipe credential-bearing legacy MMKV file at ${activeRes.filePath}.',
+    final storage = _storage;
+    Map<String, String>? verifiedFingerprints;
+    var fingerprintsMutated = false;
+
+    Map<String, String> loadVerifiedFingerprints() {
+      if (verifiedFingerprints != null) {
+        return verifiedFingerprints!;
+      }
+      final parsed = <String, String>{};
+      final raw = storage?.getString(_kVerifiedSafeMmkvBackupsKey);
+      if (raw != null && raw.isNotEmpty) {
+        try {
+          final decoded = json.decode(raw);
+          if (decoded is Map) {
+            for (final entry in decoded.entries) {
+              if (entry.value is String) {
+                parsed[entry.key.toString()] = entry.value as String;
+              }
+            }
+          }
+        } catch (e, stackTrace) {
+          logError(
+            '解析 MMKV 备份指纹缓存失败，已回退为全量校验: $e',
+            error: e,
+            stackTrace: stackTrace,
+            source: 'AppPreferencesService',
           );
+        }
+      }
+      verifiedFingerprints = parsed;
+      return parsed;
+    }
+
+    for (final path in candidateFiles) {
+      final activeStat = await PlatformHelper.statFileIfExists(path);
+      if (activeStat != null) {
+        final activeRes = await MmkvBinaryReader.parseFile(
+          path,
+          allowMigratedBackupFallback: false,
+        );
+        if (activeRes.fileExists &&
+            activeRes.crcMatched != false &&
+            _shouldWipeMmkvFile(activeRes)) {
+          final ok = await PlatformHelper.archiveOrWipeMmkvFile(
+            activeRes.filePath,
+            wipePlaintext: true,
+          );
+          if (!ok &&
+              await PlatformHelper.readFileBytesIfExists(activeRes.filePath) !=
+                  null) {
+            warnings.add(
+              'Failed to wipe credential-bearing legacy MMKV file at ${activeRes.filePath}.',
+            );
+          }
         }
       }
 
       if (!path.endsWith('.migrated.bak')) {
         final bakPath = '$path.migrated.bak';
+        final bakStat = await PlatformHelper.statFileIfExists(bakPath);
+        if (bakStat == null) {
+          continue;
+        }
+        final bakCrcStat =
+            await PlatformHelper.statFileIfExists('$bakPath.crc');
+        final pathKey = _backupFingerprintSlotKey(bakPath);
+        final currentFingerprint = _formatBackupStatFingerprint(
+          bakStat,
+          bakCrcStat,
+        );
+        final knownFingerprints = loadVerifiedFingerprints();
+        if (activeStat == null &&
+            knownFingerprints[pathKey] == currentFingerprint) {
+          continue;
+        }
+
         final bakRes = await MmkvBinaryReader.parseFile(
           bakPath,
           allowMigratedBackupFallback: false,
         );
-        if (bakRes.fileExists && _shouldWipeMmkvFile(bakRes)) {
+        if (!bakRes.fileExists) {
+          continue;
+        }
+        if (_shouldWipeMmkvFile(bakRes)) {
+          if (knownFingerprints.remove(pathKey) != null) {
+            fingerprintsMutated = true;
+          }
           final ok = await PlatformHelper.archiveOrWipeMmkvFile(
             bakPath,
             wipePlaintext: true,
@@ -465,10 +531,46 @@ class AppPreferencesService {
               'Failed to wipe credential-bearing backup file at $bakPath.',
             );
           }
+        } else if (bakCrcStat != null && bakRes.crcMatched != true) {
+          if (knownFingerprints.remove(pathKey) != null) {
+            fingerprintsMutated = true;
+          }
+        } else if (knownFingerprints[pathKey] != currentFingerprint) {
+          knownFingerprints[pathKey] = currentFingerprint;
+          fingerprintsMutated = true;
         }
       }
     }
+
+    if (fingerprintsMutated && storage != null) {
+      final mapToSave = verifiedFingerprints ?? const <String, String>{};
+      if (mapToSave.isEmpty) {
+        await storage.remove(_kVerifiedSafeMmkvBackupsKey);
+      } else {
+        await storage.setString(
+          _kVerifiedSafeMmkvBackupsKey,
+          json.encode(mapToSave),
+        );
+      }
+    }
     return warnings;
+  }
+
+  static String _backupFingerprintSlotKey(String bakPath) {
+    final crc = MmkvBinaryReader.computeCrc32(
+      Uint8List.fromList(utf8.encode(bakPath)),
+    );
+    return '${bakPath.length}:${crc.toRadixString(16)}';
+  }
+
+  static String _formatBackupStatFingerprint(
+    ({int size, int modifiedMicroseconds}) bakStat,
+    ({int size, int modifiedMicroseconds})? crcStat,
+  ) {
+    final crcPart = crcStat == null
+        ? 'none'
+        : '${crcStat.size}:${crcStat.modifiedMicroseconds}';
+    return '${bakStat.size}:${bakStat.modifiedMicroseconds}|$crcPart';
   }
 
   /// 按优先级扫描候选 `mmkv.default` 文件，选择首个通过 CRC 校验且含有效数据的文件作为主二进制源。
@@ -1031,7 +1133,7 @@ class AppPreferencesService {
     final allKeys = <String>{
       ...binaryEntries.keys,
       ...spKeys,
-    }.where((k) => k.isNotEmpty).toList();
+    }.where((k) => k.isNotEmpty && k != _kVerifiedSafeMmkvBackupsKey).toList();
     allKeys.sort();
 
     final comparisons = <MmkvKeyComparisonEntry>[];

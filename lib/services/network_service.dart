@@ -19,7 +19,9 @@ class NetworkService {
   @visibleForTesting
   static set instanceForTesting(NetworkService? value) => _instance = value;
 
-  NetworkService._();
+  NetworkService._() {
+    _realNetworkServiceExpando[this] = true;
+  }
 
   // 不同用途的Dio实例
   late final Dio _generalDio; // 通用HTTP请求
@@ -58,6 +60,18 @@ class NetworkService {
     _generalDio.options.connectTimeout = const Duration(seconds: 15);
     _generalDio.options.receiveTimeout = const Duration(seconds: 15);
     _generalDio.options.sendTimeout = const Duration(seconds: 15);
+
+    _generalDio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          final perRequestConnectTimeout = options.extra['_connectTimeout'];
+          if (perRequestConnectTimeout is Duration) {
+            options.connectTimeout = perRequestConnectTimeout;
+          }
+          handler.next(options);
+        },
+      ),
+    );
 
     // 添加日志拦截器
     if (kDebugMode) {
@@ -110,6 +124,19 @@ class NetworkService {
     String url, {
     Map<String, String>? headers,
     int? timeoutSeconds,
+  }) {
+    return _getInternal(
+      url,
+      headers: headers,
+      timeoutSeconds: timeoutSeconds,
+    );
+  }
+
+  Future<HttpResponse> _getInternal(
+    String url, {
+    Map<String, String>? headers,
+    int? timeoutSeconds,
+    CancelToken? cancelToken,
   }) async {
     _ensureInitialized();
 
@@ -119,12 +146,18 @@ class NetworkService {
         logDebug('警告: 使用非HTTPS URL: $url');
       }
 
+      final timeoutDuration =
+          timeoutSeconds != null ? Duration(seconds: timeoutSeconds) : null;
       final response = await _generalDio.get(
         url,
+        cancelToken: cancelToken,
         options: Options(
           headers: headers,
-          receiveTimeout:
-              timeoutSeconds != null ? Duration(seconds: timeoutSeconds) : null,
+          sendTimeout: timeoutDuration,
+          receiveTimeout: timeoutDuration,
+          extra: timeoutDuration != null
+              ? <String, Object>{'_connectTimeout': timeoutDuration}
+              : null,
           responseType: url.contains('hitokoto.cn')
               ? ResponseType.json
               : ResponseType.plain,
@@ -133,6 +166,17 @@ class NetworkService {
 
       return _convertDioResponseToHttpResponse(response);
     } on DioException catch (e, stack) {
+      if (e.type == DioExceptionType.cancel) {
+        logDebug('GET请求已取消: $url');
+        rethrow;
+      }
+      if (e.response == null) {
+        logWarning(
+          'GET请求传输异常: $url (${e.type.name})',
+          source: 'NetworkService',
+        );
+        rethrow;
+      }
       AppLogger.e(
         'GET请求失败: $url',
         error: e,
@@ -141,7 +185,7 @@ class NetworkService {
       );
       return HttpResponse(
         '{"error": "${e.message}"}',
-        e.response?.statusCode ?? 500,
+        e.response!.statusCode ?? 500,
         headers: {'content-type': 'application/json'},
       );
     }
@@ -152,6 +196,20 @@ class NetworkService {
     String url, {
     Map<String, String>? headers,
     Object? body,
+  }) {
+    return _postInternal(
+      url,
+      headers: headers,
+      body: body,
+    );
+  }
+
+  Future<HttpResponse> _postInternal(
+    String url, {
+    Map<String, String>? headers,
+    Object? body,
+    int? timeoutSeconds,
+    CancelToken? cancelToken,
   }) async {
     _ensureInitialized();
 
@@ -161,14 +219,35 @@ class NetworkService {
         throw Exception('非安全URL: 所有请求必须使用HTTPS');
       }
 
+      final timeoutDuration =
+          timeoutSeconds != null ? Duration(seconds: timeoutSeconds) : null;
       final response = await _generalDio.post(
         url,
         data: body,
-        options: Options(headers: headers),
+        cancelToken: cancelToken,
+        options: Options(
+          headers: headers,
+          sendTimeout: timeoutDuration,
+          receiveTimeout: timeoutDuration,
+          extra: timeoutDuration != null
+              ? <String, Object>{'_connectTimeout': timeoutDuration}
+              : null,
+        ),
       );
 
       return _convertDioResponseToHttpResponse(response);
     } on DioException catch (e, stack) {
+      if (e.type == DioExceptionType.cancel) {
+        logDebug('POST请求已取消: $url');
+        rethrow;
+      }
+      if (e.response == null) {
+        logWarning(
+          'POST请求传输异常: $url (${e.type.name})',
+          source: 'NetworkService',
+        );
+        rethrow;
+      }
       AppLogger.e(
         'POST请求失败: $url',
         error: e,
@@ -177,7 +256,7 @@ class NetworkService {
       );
       return HttpResponse(
         '{"error": "${e.message}"}',
-        e.response?.statusCode ?? 500,
+        e.response!.statusCode ?? 500,
         headers: {'content-type': 'application/json'},
       );
     }
@@ -490,34 +569,126 @@ class RetryInterceptor extends Interceptor {
     err.requestOptions.extra['retryCount'] = retryCount;
 
     if (retryCount < retries && _shouldRetry(err)) {
+      final cancelToken = err.requestOptions.cancelToken;
+      if (cancelToken?.isCancelled == true) {
+        handler.next(
+          cancelToken!.cancelError ??
+              DioException.requestCancelled(
+                requestOptions: err.requestOptions,
+                reason: 'Request cancelled',
+              ),
+        );
+        return;
+      }
+
       err.requestOptions.extra['retryCount'] = retryCount + 1;
       logPrint?.call(
         '重试请求 ${retryCount + 1}/$retries: ${err.requestOptions.uri}',
       );
 
+      final cancelledError = await _waitBackoffOrCancel(
+        Duration(seconds: retryCount + 1),
+        cancelToken,
+      );
+      if (cancelledError != null) {
+        handler.next(cancelledError);
+        return;
+      }
+
       try {
-        await Future.delayed(Duration(seconds: retryCount + 1));
         final response = await dio.fetch(err.requestOptions);
         handler.resolve(response);
         return;
-      } catch (e, stack) {
-        AppLogger.e(
-          '重试请求失败: ${err.requestOptions.uri}',
-          error: e,
-          stackTrace: stack,
-          source: 'NetworkService_Retry',
-        );
-        // 继续到下一个重试或失败
+      } catch (e) {
+        if (e is DioException && e.type == DioExceptionType.cancel) {
+          handler.next(e);
+          return;
+        }
+        logPrint?.call('重试请求失败: ${err.requestOptions.uri} ($e)');
+        // 继续到下一个重试或交由外层统一记录一次错误日志
       }
     }
 
     handler.next(err);
   }
 
+  Future<DioException?> _waitBackoffOrCancel(
+    Duration delay,
+    CancelToken? cancelToken,
+  ) {
+    if (cancelToken == null) {
+      return Future<void>.delayed(delay).then((_) => null);
+    }
+    if (cancelToken.isCancelled) {
+      return Future<DioException?>.value(cancelToken.cancelError);
+    }
+    final completer = Completer<DioException?>();
+    late final Timer timer;
+    timer = Timer(delay, () {
+      if (!completer.isCompleted) {
+        completer.complete(null);
+      }
+    });
+    cancelToken.whenCancel.then((cancelError) {
+      timer.cancel();
+      if (!completer.isCompleted) {
+        completer.complete(cancelError);
+      }
+    });
+    return completer.future;
+  }
+
   bool _shouldRetry(DioException err) {
-    return err.type == DioExceptionType.connectionTimeout ||
-        err.type == DioExceptionType.receiveTimeout ||
+    if (err.type == DioExceptionType.cancel ||
+        err.type == DioExceptionType.connectionTimeout) {
+      return false;
+    }
+    return err.type == DioExceptionType.receiveTimeout ||
         err.type == DioExceptionType.connectionError ||
         (err.response?.statusCode != null && err.response!.statusCode! >= 500);
+  }
+}
+
+final Expando<bool> _realNetworkServiceExpando =
+    Expando<bool>('realNetworkService');
+
+extension NetworkServiceRequestControl on NetworkService {
+  /// 带可选 [CancelToken] 与连接/发送/接收统一超时的 GET 请求扩展，
+  /// 不破坏现有测试中 `implements NetworkService` 替身的接口签名。
+  Future<HttpResponse> getCancelable(
+    String url, {
+    Map<String, String>? headers,
+    int? timeoutSeconds,
+    CancelToken? cancelToken,
+  }) {
+    if (_realNetworkServiceExpando[this] == true) {
+      return _getInternal(
+        url,
+        headers: headers,
+        timeoutSeconds: timeoutSeconds,
+        cancelToken: cancelToken,
+      );
+    }
+    return get(url, headers: headers, timeoutSeconds: timeoutSeconds);
+  }
+
+  /// 带可选 [CancelToken] 与连接/发送/接收统一超时的 POST 请求扩展。
+  Future<HttpResponse> postCancelable(
+    String url, {
+    Map<String, String>? headers,
+    Object? body,
+    int? timeoutSeconds,
+    CancelToken? cancelToken,
+  }) {
+    if (_realNetworkServiceExpando[this] == true) {
+      return _postInternal(
+        url,
+        headers: headers,
+        body: body,
+        timeoutSeconds: timeoutSeconds,
+        cancelToken: cancelToken,
+      );
+    }
+    return post(url, headers: headers, body: body);
   }
 }

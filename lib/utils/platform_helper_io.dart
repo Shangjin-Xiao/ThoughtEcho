@@ -207,6 +207,34 @@ class PlatformHelper {
     }
   }
 
+  /// Returns file size and modification timestamp (in microseconds since epoch)
+  /// if [filePath] exists as a regular file, or `null` when absent.
+  static Future<({int size, int modifiedMicroseconds})?> statFileIfExists(
+    String filePath,
+  ) async {
+    try {
+      final file = File(filePath);
+      final FileStat stat = Platform.environment.containsKey('FLUTTER_TEST')
+          ? file.statSync()
+          : await file.stat();
+      if (stat.type != FileSystemEntityType.file) {
+        return null;
+      }
+      return (
+        size: stat.size,
+        modifiedMicroseconds: stat.modified.microsecondsSinceEpoch,
+      );
+    } catch (e, stack) {
+      AppLogger.w(
+        'statFileIfExists failed for $filePath',
+        error: e,
+        stackTrace: stack,
+        source: 'PlatformHelper',
+      );
+      return null;
+    }
+  }
+
   /// Reads raw bytes from [filePath] if the file exists on disk, or returns `null`.
   static Future<Uint8List?> readFileBytesIfExists(String filePath) async {
     try {

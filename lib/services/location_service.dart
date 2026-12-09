@@ -106,6 +106,9 @@ class LocationService extends ChangeNotifier {
   int _geocodeToken = 0;
   int _searchToken = 0;
   Completer<void>? _initCompleter;
+  Future<Position?>? _inFlightLowAccuracyPositionOp;
+  Future<void>? _inFlightAddressOp;
+  String? _inFlightAddressCoordKey;
 
   // 城市搜索结果
   List<CityInfo> _searchResults = [];
@@ -333,35 +336,103 @@ class LocationService extends ChangeNotifier {
     }
   }
 
-  // 获取当前位置
-  Future<Position?> getCurrentLocation({
+  /// 获取设备坐标并启动非阻塞地址反查，使天气刷新可与逆地理编码并行执行。
+  Future<({Position? position, Future<void> addressResolution})>
+      acquirePositionWithParallelAddress({
     bool highAccuracy = false,
-    bool skipPermissionRequest = false, // 添加跳过权限请求的参数
+    bool skipPermissionRequest = false,
+  }) =>
+          _acquireCoordinatesAndStartAddress(
+            highAccuracy: highAccuracy,
+            skipPermissionRequest: skipPermissionRequest,
+          );
+
+  Future<Position?> _fetchPositionDedup({required bool highAccuracy}) {
+    Future<Position?> runFetch() => LocalGeocodingService.getCurrentPosition(
+          highAccuracy: highAccuracy,
+        ).timeout(
+          const Duration(seconds: 15),
+          onTimeout: () {
+            logDebug('位置获取超时');
+            throw Exception('位置获取超时，请重试');
+          },
+        );
+
+    if (highAccuracy) {
+      return runFetch();
+    }
+    final existing = _inFlightLowAccuracyPositionOp;
+    if (existing != null) {
+      return existing;
+    }
+    late final Future<Position?> op;
+    op = runFetch().whenComplete(() {
+      if (identical(_inFlightLowAccuracyPositionOp, op)) {
+        _inFlightLowAccuracyPositionOp = null;
+      }
+    });
+    _inFlightLowAccuracyPositionOp = op;
+    return op;
+  }
+
+  Future<void> _startOrReuseAddressResolution(Position position) {
+    final coordKey =
+        '${position.latitude.toStringAsFixed(5)},${position.longitude.toStringAsFixed(5)}|$_apiLanguageParam';
+    if (_inFlightAddressOp != null && _inFlightAddressCoordKey == coordKey) {
+      return _inFlightAddressOp!;
+    }
+    late final Future<void> op;
+    _inFlightAddressCoordKey = coordKey;
+    op = () async {
+      try {
+        await getAddressFromLatLng().timeout(
+          const Duration(seconds: 10),
+          onTimeout: () {
+            logDebug('地址解析超时，但位置信息仍然可用');
+          },
+        );
+      } catch (e) {
+        logDebug('地址解析失败: $e，但位置信息仍然可用');
+      } finally {
+        if (identical(_inFlightAddressOp, op)) {
+          _inFlightAddressOp = null;
+          _inFlightAddressCoordKey = null;
+          _isLoading = false;
+          notifyListeners();
+        }
+      }
+    }();
+    _inFlightAddressOp = op;
+    return op;
+  }
+
+  Future<({Position? position, Future<void> addressResolution})>
+      _acquireCoordinatesAndStartAddress({
+    bool highAccuracy = false,
+    bool skipPermissionRequest = false,
   }) async {
     // 检查位置服务是否启用
     if (!_isLocationServiceEnabled) {
       _isLocationServiceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!_isLocationServiceEnabled) {
         logDebug('位置服务未启用');
-        return null;
+        return (position: null, addressResolution: Future<void>.value());
       }
     }
 
     // 如果没有权限且需要请求权限
     if (!_hasLocationPermission && !skipPermissionRequest) {
-      // 检查权限，但不自动请求
       final permission = await Geolocator.checkPermission();
       _hasLocationPermission = (permission == LocationPermission.whileInUse ||
           permission == LocationPermission.always);
 
       if (!_hasLocationPermission) {
         logDebug('位置权限不足，无法获取位置');
-        return null; // 直接返回 null，表示无法获取位置
+        return (position: null, addressResolution: Future<void>.value());
       }
     } else if (!_hasLocationPermission && skipPermissionRequest) {
-      // 如果没有权限但选择跳过权限请求
       logDebug('跳过权限请求，由于权限不足无法获取位置');
-      return null;
+      return (position: null, addressResolution: Future<void>.value());
     }
 
     try {
@@ -369,47 +440,41 @@ class LocationService extends ChangeNotifier {
       notifyListeners();
 
       logDebug('开始获取位置，使用${highAccuracy ? "高" : "低"}精度模式...');
-
-      // 使用LocalGeocodingService获取位置，并添加超时控制
-      _currentPosition = await LocalGeocodingService.getCurrentPosition(
-        highAccuracy: highAccuracy,
-      ).timeout(
-        const Duration(seconds: 15), // 15秒超时
-        onTimeout: () {
-          logDebug('位置获取超时');
-          throw Exception('位置获取超时，请重试');
-        },
-      );
+      _currentPosition = await _fetchPositionDedup(highAccuracy: highAccuracy);
 
       if (_currentPosition != null) {
         logDebug(
           '位置获取成功: ${_currentPosition?.latitude}, ${_currentPosition?.longitude}',
         );
-        // 使用本地解析方法获取地址，也添加超时控制
-        try {
-          await getAddressFromLatLng().timeout(
-            const Duration(seconds: 10), // 地址解析10秒超时
-            onTimeout: () {
-              logDebug('地址解析超时，但位置信息仍然可用');
-              // 不抛出异常，允许继续使用位置信息
-            },
-          );
-        } catch (e) {
-          logDebug('地址解析失败: $e，但位置信息仍然可用');
-        }
+        final addressFuture = _startOrReuseAddressResolution(_currentPosition!);
+        return (position: _currentPosition, addressResolution: addressFuture);
       } else {
         logDebug('无法获取当前位置');
+        _isLoading = false;
+        notifyListeners();
+        return (position: null, addressResolution: Future<void>.value());
       }
-
-      _isLoading = false;
-      notifyListeners();
-      return _currentPosition;
     } catch (e) {
       _isLoading = false;
       logDebug('获取位置失败: $e');
       notifyListeners();
-      return null; // 失败时返回null而不是之前的位置
+      return (position: null, addressResolution: Future<void>.value());
     }
+  }
+
+  // 获取当前位置
+  Future<Position?> getCurrentLocation({
+    bool highAccuracy = false,
+    bool skipPermissionRequest = false, // 添加跳过权限请求的参数
+  }) async {
+    final result = await _acquireCoordinatesAndStartAddress(
+      highAccuracy: highAccuracy,
+      skipPermissionRequest: skipPermissionRequest,
+    );
+    await result.addressResolution;
+    return result.position != null
+        ? (_currentPosition ?? result.position)
+        : null;
   }
 
   // 根据经纬度获取地址信息
