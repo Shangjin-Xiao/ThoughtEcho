@@ -472,7 +472,9 @@ class LocationService extends ChangeNotifier {
       skipPermissionRequest: skipPermissionRequest,
     );
     await result.addressResolution;
-    return result.position != null ? _currentPosition : null;
+    return result.position != null
+        ? (_currentPosition ?? result.position)
+        : null;
   }
 
   // 根据经纬度获取地址信息

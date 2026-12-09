@@ -405,6 +405,70 @@ void main() {
         }
       }
     });
+
+    test(
+        'getCurrentLocation falls back to result.position when a concurrent acquisition fails and clears _currentPosition',
+        () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+
+      final originalGeolocator = GeolocatorPlatform.instance;
+      GeocodingPlatform? originalGeocoding;
+      try {
+        originalGeocoding = GeocodingPlatform.instance;
+      } catch (_) {
+        originalGeocoding = null;
+      }
+
+      final gateA = Completer<void>();
+      var positionCall = 0;
+
+      GeolocatorPlatform.instance = _SequenceMockGeolocatorPlatform(() {
+        positionCall++;
+        if (positionCall == 1) {
+          return Position(
+            latitude: 34.33333,
+            longitude: 124.33333,
+            timestamp: DateTime.utc(2026, 3, 1),
+            accuracy: 5.0,
+            altitude: 0.0,
+            altitudeAccuracy: 0.0,
+            heading: 0.0,
+            headingAccuracy: 0.0,
+            speed: 0.0,
+            speedAccuracy: 0.0,
+          );
+        }
+        throw Exception('concurrent position lookup failed');
+      });
+      GeocodingPlatform.instance = _GatedMockGeocodingPlatform([gateA]);
+
+      try {
+        final service = LocationService();
+        final firstFuture = service.getCurrentLocation(
+          highAccuracy: false,
+          skipPermissionRequest: false,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        final failedConcurrent =
+            await service.acquirePositionWithParallelAddress(
+          highAccuracy: true,
+          skipPermissionRequest: false,
+        );
+        expect(failedConcurrent.position, isNull);
+        expect(service.currentPosition, isNull);
+
+        gateA.complete();
+        final firstPos = await firstFuture;
+        expect(firstPos?.latitude, equals(34.33333));
+      } finally {
+        GeolocatorPlatform.instance = originalGeolocator;
+        if (originalGeocoding != null) {
+          GeocodingPlatform.instance = originalGeocoding;
+        }
+      }
+    });
   });
 }
 

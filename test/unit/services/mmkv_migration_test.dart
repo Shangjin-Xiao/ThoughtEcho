@@ -1442,5 +1442,54 @@ void main() {
             'Stale fingerprint must be removed when .crc exists without crcMeta',
       );
     });
+
+    test(
+        'does not cache fingerprint and removes stale fingerprint when .crc parses but crcMatched is false',
+        () async {
+      final mmkvPath = '${tempDir.path}/crc_mismatch.default';
+      final bakPath = '$mmkvPath.migrated.bak';
+      final bakCrcPath = '$bakPath.crc';
+      final safeEncoder = MmkvBinaryEncoder()
+        ..writeString('theme_style', 'paper');
+      await File(bakPath)
+          .writeAsBytes(safeEncoder.toFileBytes(minTotalSize: 4096));
+
+      // Write a valid-format .crc generated from different content so crcMeta != null while crcMatched == false.
+      final mismatchedEncoder = MmkvBinaryEncoder()
+        ..writeString('theme_style', 'material_different_payload');
+      await File(bakCrcPath).writeAsBytes(mismatchedEncoder.toCrcBytes());
+
+      final bakStat = await PlatformHelper.statFileIfExists(bakPath);
+      final crcStat = await PlatformHelper.statFileIfExists(bakCrcPath);
+      expect(bakStat, isNotNull);
+      expect(crcStat, isNotNull);
+      final staleFingerprint =
+          '${bakStat!.size}:${bakStat.modifiedMicroseconds}|${crcStat!.size}:${crcStat.modifiedMicroseconds}';
+      final crcKeyBytes = utf8.encode(bakPath);
+      final slotKey =
+          '${bakPath.length}:${MmkvBinaryReader.computeCrc32(Uint8List.fromList(crcKeyBytes)).toRadixString(16)}';
+
+      SharedPreferences.setMockInitialValues({
+        kKvEngineMigratedKey: true,
+        'kv_engine_safe_bak_fingerprints_v1':
+            json.encode({slotKey: staleFingerprint}),
+      });
+
+      // Touch active file once so activeStat != null forces re-parse of .migrated.bak.
+      await File(mmkvPath).writeAsBytes(const <int>[0, 0, 0, 0]);
+      final service = AppPreferencesService()
+        ..configureForTesting(
+          candidateMmkvFiles: [mmkvPath],
+          candidateDbPaths: const [],
+        );
+      await service.init();
+
+      expect(
+        service.getString('kv_engine_safe_bak_fingerprints_v1'),
+        isNull,
+        reason:
+            'Stale fingerprint must be removed when CRC check fails (crcMatched != true)',
+      );
+    });
   });
 }
