@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_quill/flutter_quill.dart' as quill;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:thoughtecho/gen_l10n/app_localizations.dart';
 import 'package:thoughtecho/models/app_settings.dart';
 import 'package:thoughtecho/models/local_ai_settings.dart';
 import 'package:thoughtecho/models/quote_model.dart';
+import 'package:thoughtecho/pages/note_full_editor_page.dart';
 import 'package:thoughtecho/services/database_service.dart';
 import 'package:thoughtecho/services/feature_guide_service.dart';
 import 'package:thoughtecho/services/location_service.dart';
@@ -47,6 +49,9 @@ class _TestSettingsService extends ChangeNotifier implements SettingsService {
   bool get addNoteDialogAutoFocus => true;
 
   @override
+  String? get localeCode => null;
+
+  @override
   noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -85,10 +90,17 @@ class _TestDatabaseService extends ChangeNotifier implements DatabaseService {
   _TestDatabaseService(this._fullQuote);
 
   final Quote _fullQuote;
+  Quote? lastUpdatedQuote;
 
   @override
   Future<Quote?> getQuoteById(String id, {bool includeDeleted = false}) async {
     return id == _fullQuote.id ? _fullQuote : null;
+  }
+
+  @override
+  Future<QuoteUpdateResult> updateQuote(Quote quote) async {
+    lastUpdatedQuote = quote;
+    return QuoteUpdateResult.updated;
   }
 
   @override
@@ -184,6 +196,77 @@ void main() {
       equals({
         'reading_progress': 0.72,
         'future_meta': {'pinned_rank': 3},
+      }),
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  testWidgets('NoteFullEditorPage 编辑保存时保留原笔记的 extAttributes',
+      (WidgetTester tester) async {
+    final fullQuote = Quote(
+      id: 'ext-full-editor-1',
+      content: '全屏编辑器原始内容',
+      date: '2026-12-01T08:00:00.000Z',
+      editSource: 'fullscreen',
+      deltaContent: '[{"insert":"全屏编辑器原始内容\\n"}]',
+      extAttributes: const {
+        'reading_progress': 0.91,
+        'future_meta': {'pinned_rank': 5},
+      },
+    );
+
+    Quote? callbackSavedQuote;
+    final mockSettings = _TestSettingsService();
+    final mockLocation = _TestLocationService();
+    final mockWeather = _TestWeatherService();
+    final mockDatabase = _TestDatabaseService(fullQuote);
+    final mockGuide = _TestFeatureGuideService();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<SettingsService>.value(value: mockSettings),
+          ChangeNotifierProvider<LocationService>.value(value: mockLocation),
+          ChangeNotifierProvider<WeatherService>.value(value: mockWeather),
+          ChangeNotifierProvider<DatabaseService>.value(value: mockDatabase),
+          ChangeNotifierProvider<FeatureGuideService>.value(value: mockGuide),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: const [
+            ...AppLocalizations.localizationsDelegates,
+            quill.FlutterQuillLocalizations.delegate,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: NoteFullEditorPage(
+            initialContent: fullQuote.content,
+            initialQuote: fullQuote,
+            allTags: const [],
+            skipDefaultMetadataAutofill: true,
+            onSaved: (quote) => callbackSavedQuote = quote,
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+
+    final saveIcon = find.byIcon(Icons.save);
+    expect(saveIcon, findsOneWidget);
+    await tester.tap(saveIcon);
+    await tester.pumpAndSettle();
+
+    final persisted = mockDatabase.lastUpdatedQuote ?? callbackSavedQuote;
+    expect(persisted, isNotNull);
+    expect(persisted!.id, equals('ext-full-editor-1'));
+    expect(
+      persisted.extAttributes,
+      equals({
+        'reading_progress': 0.91,
+        'future_meta': {'pinned_rank': 5},
       }),
     );
 

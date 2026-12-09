@@ -367,6 +367,76 @@ void main() {
       expect(exportedQuote['reading_progress'], equals(0.85));
       expect(exportedQuote['future_nested'], equals({'tier': 'pro'}));
       expect(exportedQuote.containsKey('ext_attributes'), isFalse);
+
+      // 将真实导出的备份包作为远端载荷，经 LWW 合并到包含本地其它扩展属性的另一真实 SQLite 库
+      final peerDb = await openDatabase(
+        inMemoryDatabasePath,
+        version: DatabaseSchemaManager.schemaVersion,
+        singleInstance: false,
+      );
+      addTearDown(() async => peerDb.close());
+      await DatabaseSchemaManager().createTables(peerDb);
+
+      await peerDb.insert('quotes', {
+        'id': 'quote-real-export-1',
+        'content': '旧端本地内容',
+        'date': '2026-12-01T08:00:00.000Z',
+        'last_modified': '2026-12-01T08:00:00.000Z',
+        'ext_attributes': jsonEncode({'local_only_flag': 'keep-me'}),
+      });
+
+      // 确保远端 last_modified 更新，触发 LWW 覆盖更新并合并 ext_attributes
+      exportedQuote['content'] = '远端更新后的正文';
+      exportedQuote['last_modified'] = '2026-12-02T10:00:00.000Z';
+
+      await backupService.importDataWithLWWMerge(
+        peerDb,
+        exportedJson,
+      );
+
+      final peerDbService = DatabaseService();
+      DatabaseService.setTestDatabase(peerDb);
+      await peerDbService.init();
+
+      final mergedList = await peerDbService.getUserQuotes(
+        excludeHiddenNotes: false,
+        includeDeleted: true,
+      );
+      expect(mergedList, hasLength(1));
+      expect(mergedList.first.content, equals('远端更新后的正文'));
+      expect(
+        mergedList.first.extAttributes,
+        equals({
+          'local_only_flag': 'keep-me',
+          'reading_progress': 0.85,
+          'future_nested': {'tier': 'pro'},
+        }),
+      );
+
+      // 再次经真实 DatabaseService.updateQuote 修改正文并经 BackupService 导出验证完整往返
+      final updateResult = await peerDbService.updateQuote(
+        mergedList.first.copyWith(content: '合并后再次编辑正文'),
+      );
+      expect(updateResult, equals(QuoteUpdateResult.updated));
+
+      final peerExportService = BackupService(
+        databaseService: peerDbService,
+        settingsService: _FakeExportSettings(),
+        aiAnalysisDbService: _FakeExportAnalyses(),
+      );
+      final roundTripPath = await peerExportService.exportAllData(
+        includeMediaFiles: false,
+      );
+      final roundTripJson = jsonDecode(await File(roundTripPath).readAsString())
+          as Map<String, dynamic>;
+      final roundTripQuote = (roundTripJson['notes']['quotes'] as List).single
+          as Map<String, dynamic>;
+
+      expect(roundTripQuote['content'], equals('合并后再次编辑正文'));
+      expect(roundTripQuote['local_only_flag'], equals('keep-me'));
+      expect(roundTripQuote['reading_progress'], equals(0.85));
+      expect(roundTripQuote['future_nested'], equals({'tier': 'pro'}));
+      expect(roundTripQuote.containsKey('ext_attributes'), isFalse);
     });
   });
 }

@@ -2305,6 +2305,9 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                                             widget.initialQuote?.deltaContent,
                                         dayPeriod:
                                             widget.initialQuote?.dayPeriod,
+                                        extAttributes: (_fullInitialQuote ??
+                                                widget.initialQuote)
+                                            ?.extAttributes,
                                       );
 
                                       if (!context.mounted) return;
