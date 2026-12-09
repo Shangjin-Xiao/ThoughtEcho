@@ -531,6 +531,10 @@ class AppPreferencesService {
               'Failed to wipe credential-bearing backup file at $bakPath.',
             );
           }
+        } else if (bakCrcStat != null && bakRes.crcMeta == null) {
+          if (knownFingerprints.remove(pathKey) != null) {
+            fingerprintsMutated = true;
+          }
         } else if (knownFingerprints[pathKey] != currentFingerprint) {
           knownFingerprints[pathKey] = currentFingerprint;
           fingerprintsMutated = true;

@@ -863,6 +863,38 @@ void main() {
     });
 
     test(
+        'RetryInterceptor.onError completes handler immediately when cancelled mid-backoff',
+        () async {
+      final dio = Dio();
+      final interceptor = RetryInterceptor(dio: dio, retries: 1);
+      final cancelToken = CancelToken();
+      final requestOptions = RequestOptions(
+        path: 'https://example.com/retry-handler-cancel',
+        cancelToken: cancelToken,
+      );
+      final err = DioException(
+        requestOptions: requestOptions,
+        response: Response(requestOptions: requestOptions, statusCode: 503),
+        type: DioExceptionType.badResponse,
+      );
+      final handler = _AsyncErrorInterceptorHandler();
+
+      final stopwatch = Stopwatch()..start();
+      interceptor.onError(err, handler);
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(handler.completer.isCompleted, isFalse);
+
+      cancelToken.cancel('abort-backoff');
+      final propagated = await handler.completer.future
+          .timeout(const Duration(milliseconds: 200));
+      stopwatch.stop();
+
+      expect(propagated.type, equals(DioExceptionType.cancel));
+      expect(stopwatch.elapsedMilliseconds, lessThan(400));
+    });
+
+    test(
         'getCancelable and postCancelable fall back to mock get/post when instanceForTesting is set',
         () async {
       final fake = _FakeCancelableFallbackNetworkService();
@@ -972,4 +1004,15 @@ class _FakeCancelableFallbackNetworkService implements NetworkService {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _AsyncErrorInterceptorHandler extends ErrorInterceptorHandler {
+  final Completer<DioException> completer = Completer<DioException>();
+
+  @override
+  void next(DioException err) {
+    if (!completer.isCompleted) {
+      completer.complete(err);
+    }
+  }
 }

@@ -1396,5 +1396,51 @@ void main() {
       await service.init();
       expect(File(bakPath).existsSync(), isFalse);
     });
+
+    test(
+        'does not cache fingerprint and removes stale fingerprint when .crc exists but crcMeta fails to parse',
+        () async {
+      final mmkvPath = '${tempDir.path}/unreadable_crc.default';
+      final bakPath = '$mmkvPath.migrated.bak';
+      final bakCrcPath = '$bakPath.crc';
+      final safeEncoder = MmkvBinaryEncoder()
+        ..writeString('theme_style', 'paper');
+      await File(bakPath)
+          .writeAsBytes(safeEncoder.toFileBytes(minTotalSize: 4096));
+      // Write truncated/invalid .crc bytes so bakCrcStat != null while crcMeta == null.
+      await File(bakCrcPath).writeAsBytes(const <int>[1, 2, 3, 4]);
+
+      final bakStat = await PlatformHelper.statFileIfExists(bakPath);
+      final crcStat = await PlatformHelper.statFileIfExists(bakCrcPath);
+      expect(bakStat, isNotNull);
+      expect(crcStat, isNotNull);
+      final staleFingerprint =
+          '${bakStat!.size}:${bakStat.modifiedMicroseconds}|${crcStat!.size}:${crcStat.modifiedMicroseconds}';
+      final crcKeyBytes = utf8.encode(bakPath);
+      final slotKey =
+          '${bakPath.length}:${MmkvBinaryReader.computeCrc32(Uint8List.fromList(crcKeyBytes)).toRadixString(16)}';
+
+      SharedPreferences.setMockInitialValues({
+        kKvEngineMigratedKey: true,
+        'kv_engine_safe_bak_fingerprints_v1':
+            json.encode({slotKey: staleFingerprint}),
+      });
+
+      // Touch active file once so activeStat != null forces re-parse of .migrated.bak.
+      await File(mmkvPath).writeAsBytes(const <int>[0, 0, 0, 0]);
+      final service = AppPreferencesService()
+        ..configureForTesting(
+          candidateMmkvFiles: [mmkvPath],
+          candidateDbPaths: const [],
+        );
+      await service.init();
+
+      expect(
+        service.getString('kv_engine_safe_bak_fingerprints_v1'),
+        isNull,
+        reason:
+            'Stale fingerprint must be removed when .crc exists without crcMeta',
+      );
+    });
   });
 }

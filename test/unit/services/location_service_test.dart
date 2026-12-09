@@ -336,6 +336,75 @@ void main() {
         }
       }
     });
+
+    test(
+        'getCurrentLocation returns currentPosition after wait so position stays aligned with newer concurrent address',
+        () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+
+      final originalGeolocator = GeolocatorPlatform.instance;
+      GeocodingPlatform? originalGeocoding;
+      try {
+        originalGeocoding = GeocodingPlatform.instance;
+      } catch (_) {
+        originalGeocoding = null;
+      }
+
+      final gateA = Completer<void>();
+      final gateB = Completer<void>();
+      var positionCall = 0;
+
+      GeolocatorPlatform.instance = _SequenceMockGeolocatorPlatform(() {
+        positionCall++;
+        final lat = positionCall == 1 ? 32.11111 : 33.22222;
+        final lon = positionCall == 1 ? 122.11111 : 123.22222;
+        return Position(
+          latitude: lat,
+          longitude: lon,
+          timestamp: DateTime.utc(2026, 3, 1),
+          accuracy: 5.0,
+          altitude: 0.0,
+          altitudeAccuracy: 0.0,
+          heading: 0.0,
+          headingAccuracy: 0.0,
+          speed: 0.0,
+          speedAccuracy: 0.0,
+        );
+      });
+      GeocodingPlatform.instance = _GatedMockGeocodingPlatform([gateA, gateB]);
+
+      try {
+        final service = LocationService();
+        var firstCompleted = false;
+        final firstFuture = service
+            .getCurrentLocation(
+              highAccuracy: false,
+              skipPermissionRequest: false,
+            )
+            .whenComplete(() => firstCompleted = true);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(firstCompleted, isFalse);
+
+        final second = await service.acquirePositionWithParallelAddress(
+          highAccuracy: true,
+          skipPermissionRequest: false,
+        );
+        expect(second.position?.latitude, equals(33.22222));
+
+        gateA.complete();
+        gateB.complete();
+        final firstPos = await firstFuture;
+        await second.addressResolution;
+
+        expect(firstPos?.latitude, equals(33.22222));
+      } finally {
+        GeolocatorPlatform.instance = originalGeolocator;
+        if (originalGeocoding != null) {
+          GeocodingPlatform.instance = originalGeocoding;
+        }
+      }
+    });
   });
 }
 
