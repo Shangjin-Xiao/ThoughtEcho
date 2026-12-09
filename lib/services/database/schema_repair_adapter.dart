@@ -267,11 +267,11 @@ class SchemaDataBackfillAdapter {
         await cleanupLegacyTagIdsColumn(database);
         _verifiedSchemaCatalogExpando[database] = null;
       }
+      await backfillPromotedExtAttributes(database);
       await _checkAndMigrateWeatherData(database);
       await _checkAndMigrateDayPeriodData(database);
       await patchQuotesDayPeriod(database);
       await repairOutOfDomainSentiment(database);
-      await backfillPromotedExtAttributes(database);
       logDebug('所有数据迁移完成');
     } catch (error, stackTrace) {
       logError(

@@ -317,5 +317,56 @@ void main() {
         isNull,
       );
     });
+
+    test('真实 SQLite 经 DatabaseService.getUserQuotes 与 BackupService 导出保留扩展属性',
+        () async {
+      final realDbService = DatabaseService();
+      DatabaseService.setTestDatabase(db);
+      addTearDown(DatabaseService.clearTestDatabase);
+      await realDbService.init();
+
+      await realDbService.addQuote(
+        Quote(
+          id: 'quote-real-export-1',
+          content: '真实数据库流式导出正文',
+          date: '2026-12-01T08:00:00.000Z',
+          extAttributes: const {
+            'reading_progress': 0.85,
+            'future_nested': {'tier': 'pro'},
+          },
+        ),
+      );
+
+      final listedQuotes = await realDbService.getUserQuotes(
+        excludeHiddenNotes: false,
+        includeDeleted: true,
+      );
+      expect(listedQuotes, hasLength(1));
+      expect(
+        listedQuotes.first.extAttributes,
+        equals({
+          'reading_progress': 0.85,
+          'future_nested': {'tier': 'pro'},
+        }),
+      );
+
+      final exportService = BackupService(
+        databaseService: realDbService,
+        settingsService: _FakeExportSettings(),
+        aiAnalysisDbService: _FakeExportAnalyses(),
+      );
+      final exportedPath = await exportService.exportAllData(
+        includeMediaFiles: false,
+      );
+      final exportedJson = jsonDecode(await File(exportedPath).readAsString())
+          as Map<String, dynamic>;
+      final exportedQuote = (exportedJson['notes']['quotes'] as List).single
+          as Map<String, dynamic>;
+
+      expect(exportedQuote['id'], equals('quote-real-export-1'));
+      expect(exportedQuote['reading_progress'], equals(0.85));
+      expect(exportedQuote['future_nested'], equals({'tier': 'pro'}));
+      expect(exportedQuote.containsKey('ext_attributes'), isFalse);
+    });
   });
 }

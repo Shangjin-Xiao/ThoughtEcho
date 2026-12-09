@@ -635,7 +635,8 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
         'q.last_modified',
         'q.favorite_count',
         'q.is_deleted',
-        'q.deleted_at'
+        'q.deleted_at',
+        'q.ext_attributes',
       ],
       where: whereStr,
       whereArgs: args.isNotEmpty ? args : null,

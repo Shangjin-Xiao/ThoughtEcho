@@ -247,5 +247,41 @@ void main() {
         await db.execute('PRAGMA query_only = OFF');
       }
     });
+
+    test('performAllDataMigrations 在默认值补全前优先回填 ext_attributes 中的 day_period',
+        () async {
+      final db = await openIsolatedMemoryDb();
+      addTearDown(() async => db.close());
+
+      final manager = DatabaseSchemaManager();
+      await manager.createTables(db);
+
+      // date 为 09:30（默认推导为 morning），正式列 day_period 为 NULL，
+      // ext_attributes 中保存了真实时间段 evening
+      await db.insert('quotes', {
+        'id': 'q-day-period-promote',
+        'content': '启动迁移时间段回填优先于默认值推导',
+        'date': '2026-12-01T09:30:00.000',
+        'day_period': null,
+        'ext_attributes': jsonEncode({
+          'day_period': 'evening',
+          'future_flag': true,
+        }),
+      });
+
+      await manager.performAllDataMigrations(db);
+
+      final row = (await db.query(
+        'quotes',
+        where: 'id = ?',
+        whereArgs: ['q-day-period-promote'],
+      ))
+          .first;
+      expect(row['day_period'], equals('evening'));
+      expect(
+        jsonDecode(row['ext_attributes'] as String),
+        equals({'future_flag': true}),
+      );
+    });
   });
 }
