@@ -146,17 +146,28 @@ class DatabaseSchemaLifecycle {
       await database.rawQuery('PRAGMA cache_size = -8000');
       await database.rawQuery('PRAGMA temp_store = MEMORY');
 
+      Object? resolvedJournalMode;
       if (!inTransaction) {
-        await database.rawQuery('PRAGMA journal_mode = WAL');
+        final walResult = await database.rawQuery('PRAGMA journal_mode = WAL');
+        if (walResult.isNotEmpty) {
+          resolvedJournalMode = walResult.first['journal_mode'];
+        }
         await database.rawQuery('PRAGMA synchronous = NORMAL');
       }
 
       final foreignKeys = await database.rawQuery('PRAGMA foreign_keys');
-      final journalMode = await database.rawQuery('PRAGMA journal_mode');
+      final fkEnabled =
+          foreignKeys.isNotEmpty && foreignKeys.first['foreign_keys'] == 1;
+      if (!inTransaction && !fkEnabled) {
+        logError(
+          '⚠️ 警告：外键约束未启用，可能影响数据完整性',
+          source: 'DatabaseService',
+        );
+      }
       logDebug(
         '数据库PRAGMA配置完成 (inTransaction=$inTransaction): '
-        'foreign_keys=${foreignKeys.first['foreign_keys']}, '
-        'journal_mode=${journalMode.first['journal_mode']}',
+        'foreign_keys=${foreignKeys.firstOrNull?['foreign_keys']}, '
+        'journal_mode=${resolvedJournalMode ?? 'in_txn'}',
       );
     } catch (error, stackTrace) {
       logError(

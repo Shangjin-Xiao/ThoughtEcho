@@ -74,6 +74,7 @@ mixin _DatabaseTagMixin on _DatabaseServiceBase {
       );
       _tagStore.add(newCategory);
       _tagsController.add(_tagStore);
+      _bumpDataMutationEpoch();
       notifyListeners();
       notifyLocalDataChangedForParts();
       AptabaseHelper.trackEvent('feature_used', {'action': 'create_tag'});
@@ -99,6 +100,7 @@ mixin _DatabaseTagMixin on _DatabaseServiceBase {
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
     await updateTagsStreamForParts();
+    _bumpDataMutationEpoch();
     notifyListeners();
     notifyLocalDataChangedForParts();
     AptabaseHelper.trackEvent('feature_used', {'action': 'create_tag'});
@@ -175,6 +177,7 @@ mixin _DatabaseTagMixin on _DatabaseServiceBase {
       }
 
       _tagsController.add(_tagStore);
+      _bumpDataMutationEpoch();
       notifyListeners();
       notifyLocalDataChangedForParts();
       return;
@@ -255,6 +258,7 @@ mixin _DatabaseTagMixin on _DatabaseServiceBase {
 
       // 操作成功后更新流和通知侦听器
       await updateTagsStreamForParts();
+      _bumpDataMutationEpoch();
       notifyListeners();
       notifyLocalDataChangedForParts();
     } catch (e, stack) {
@@ -280,6 +284,7 @@ mixin _DatabaseTagMixin on _DatabaseServiceBase {
         logInfo('导入完成，开始重建媒体引用记录...');
         await MediaReferenceService.migrateExistingQuotes();
 
+        _bumpDataMutationEpoch();
         notifyListeners();
         notifyLocalDataChangedForParts();
         logDebug('通过回退方式成功添加标签');
@@ -311,6 +316,7 @@ mixin _DatabaseTagMixin on _DatabaseServiceBase {
     if (kIsWeb) {
       _tagStore.removeWhere((category) => category.id == id);
       _tagsController.add(_tagStore);
+      _bumpDataMutationEpoch();
       notifyListeners();
       notifyLocalDataChangedForParts();
       AptabaseHelper.trackEvent('feature_used', {'action': 'delete_tag'});
@@ -456,6 +462,7 @@ mixin _DatabaseTagMixin on _DatabaseServiceBase {
     clearAllCacheForParts();
 
     await updateTagsStreamForParts();
+    _bumpDataMutationEpoch();
     notifyListeners();
     notifyLocalDataChangedForParts();
 
@@ -504,6 +511,7 @@ mixin _DatabaseTagMixin on _DatabaseServiceBase {
       );
       _tagStore[index] = updatedCategory;
       _tagsController.add(_tagStore);
+      _bumpDataMutationEpoch();
       notifyListeners();
       notifyLocalDataChangedForParts();
       return;
@@ -554,6 +562,7 @@ mixin _DatabaseTagMixin on _DatabaseServiceBase {
     );
 
     await updateTagsStreamForParts();
+    _bumpDataMutationEpoch();
     notifyListeners();
     notifyLocalDataChangedForParts();
   }

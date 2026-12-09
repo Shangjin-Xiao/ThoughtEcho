@@ -26,6 +26,7 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
 
     if (kIsWeb) {
       _memoryStore.add(quote);
+      _bumpDataMutationEpoch();
       notifyListeners();
       notifyLocalDataChangedForParts();
       _trackSaveNoteEvent(quote);
@@ -433,6 +434,7 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
         }
       }
       if (count > 0) {
+        _bumpDataMutationEpoch();
         notifyListeners();
         notifyLocalDataChangedForParts();
       }
@@ -1153,6 +1155,7 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
         if (updateResult != QuoteUpdateResult.updated) {
           return updateResult;
         }
+        _bumpDataMutationEpoch();
 
         logDebug('笔记已成功更新，ID: ${quote.id}');
 
