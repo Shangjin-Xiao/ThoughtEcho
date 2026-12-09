@@ -33,6 +33,53 @@ class Quote {
   final bool isDeleted; // 回收站标记
   final String? deletedAt; // 删除时间（ISO 8601）
 
+  /// 跨版本未知扩展属性只读保留字典（仅作未知版本元数据的透传收容池）。
+  ///
+  /// 经安全校验与递归不可变冻结；为空或损坏/超限时统一规范化为 `null`。
+  final Map<String, dynamic>? extAttributes;
+
+  /// 单条笔记扩展属性 UTF-8 编码后的最大字节数上限（64KB）。
+  static const int maxExtAttributesBytes = 64 * 1024;
+
+  /// 扩展属性最大嵌套深度上限，防止恶意深层嵌套导致栈溢出。
+  static const int maxExtAttributesDepth = 16;
+
+  static const Object _invalidExtValue = Object();
+
+  /// `Quote` 强类型字段及内部列对应的已知键集合，严禁被未知扩展属性覆盖或重复收容。
+  static const Set<String> _knownQuoteJsonKeys = <String>{
+    'id',
+    'content',
+    'date',
+    'ai_analysis',
+    'source',
+    'source_author',
+    'source_work',
+    'tag_ids',
+    'sentiment',
+    'keywords',
+    'summary',
+    'category_id',
+    'color_hex',
+    'location',
+    'latitude',
+    'longitude',
+    'poi_name',
+    'weather',
+    'temperature',
+    'edit_source',
+    'delta_content',
+    'day_period',
+    'last_modified',
+    'favorite_count',
+    'is_deleted',
+    'deleted_at',
+    'ext_attributes',
+    'weather_backup',
+    'day_period_backup',
+    'sentiment_backup',
+  };
+
   Quote({
     this.id,
     required this.content,
@@ -60,8 +107,10 @@ class Quote {
     this.favoriteCount = 0, // 新增：心形点击次数，默认为0
     this.isDeleted = false,
     String? deletedAt,
+    Map<String, dynamic>? extAttributes,
   })  : _source = source,
-        deletedAt = isDeleted ? _normalizeToUtc(deletedAt) : null;
+        deletedAt = isDeleted ? _normalizeToUtc(deletedAt) : null,
+        extAttributes = sanitizeExtAttributes(extAttributes);
 
   /// 获取来源信息 (兼容性 getter)
   /// 如果 sourceAuthor 和 sourceWork 存在，则优先从它们重建
@@ -191,6 +240,7 @@ class Quote {
     int favoriteCount = 0, // 新增：心形点击次数，默认为0
     bool isDeleted = false,
     String? deletedAt,
+    Map<String, dynamic>? extAttributes,
   }) {
     // 验证必填字段
     if (!isValidContent(content)) {
@@ -236,6 +286,7 @@ class Quote {
       favoriteCount: favoriteCount, // 新增：心形点击次数
       isDeleted: isDeleted,
       deletedAt: deletedAt,
+      extAttributes: extAttributes,
     );
   }
 
@@ -299,6 +350,19 @@ class Quote {
         throw ArgumentError('颜色格式无效: $colorHex');
       }
 
+      // 捕获 ext_attributes 列以及所有未在强类型属性中声明的未知顶层字段
+      Map<String, dynamic>? mergedExt;
+      final parsedColumnExt = parseExtAttributesColumn(json['ext_attributes']);
+      if (parsedColumnExt != null) {
+        mergedExt = Map<String, dynamic>.from(parsedColumnExt);
+      }
+      for (final entry in json.entries) {
+        if (!_knownQuoteJsonKeys.contains(entry.key)) {
+          mergedExt ??= <String, dynamic>{};
+          mergedExt[entry.key] = entry.value;
+        }
+      }
+
       return Quote(
         // 构造函数会做 isDeleted/deletedAt 一致性归一化
         id: json['id']?.toString(),
@@ -331,6 +395,7 @@ class Quote {
           isDeleted: _parseDeletedFlag(json['is_deleted']),
           deletedAt: json['deleted_at']?.toString(),
         ),
+        extAttributes: mergedExt,
       );
     } on ArgumentError {
       rethrow;
@@ -346,9 +411,52 @@ class Quote {
     }
   }
 
-  // 将Quote对象转换为JSON
+  // 将Quote对象转换为JSON（强类型原生字段优先，extAttributes 未知键原样透传回写）
   Map<String, dynamic> toJson() {
-    final Map<String, dynamic> json = {
+    final Map<String, dynamic> json = {};
+    final ext = extAttributes;
+    if (ext != null && ext.isNotEmpty) {
+      for (final entry in ext.entries) {
+        if (!_knownQuoteJsonKeys.contains(entry.key)) {
+          json[entry.key] = _deepCopyJsonValue(entry.value);
+        }
+      }
+    }
+    // 强类型原生字段后写，确保不被未知扩展键覆盖
+    json['id'] = id;
+    json['content'] = content;
+    json['date'] = date;
+    json['ai_analysis'] = aiAnalysis;
+    json['source'] = source;
+    json['source_author'] = sourceAuthor;
+    json['source_work'] = sourceWork;
+    // 'tag_ids' 不再直接保存到此表中，它将通过关联表进行管理
+    json['sentiment'] = sentiment;
+    json['keywords'] = keywords?.join(',');
+    json['summary'] = summary;
+    json['category_id'] = categoryId;
+    json['color_hex'] = colorHex;
+    json['location'] = location;
+    json['latitude'] = latitude;
+    json['longitude'] = longitude;
+    json['poi_name'] = poiName;
+    json['weather'] = weather;
+    json['temperature'] = temperature;
+    json['edit_source'] = editSource;
+    json['delta_content'] = deltaContent; // 新增：Delta JSON
+    json['day_period'] = dayPeriod; // 新增：时间段
+    json['last_modified'] = lastModified;
+    json['favorite_count'] = favoriteCount; // 新增：心形点击次数
+    json['is_deleted'] = isDeleted ? 1 : 0;
+    json['deleted_at'] = isDeleted ? deletedAt : null;
+    // 移除tag_ids字段，因为它不再直接存储在quotes表中
+    json.remove('tag_ids');
+    return json;
+  }
+
+  /// 将 Quote 序列化为 SQLite `quotes` 表的物理行映射（含 `ext_attributes` TEXT 列）。
+  Map<String, dynamic> toDatabaseMap() {
+    return <String, dynamic>{
       'id': id,
       'content': content,
       'date': date,
@@ -356,7 +464,6 @@ class Quote {
       'source': source,
       'source_author': sourceAuthor,
       'source_work': sourceWork,
-      // 'tag_ids' 不再直接保存到此表中，它将通过关联表进行管理
       'sentiment': sentiment,
       'keywords': keywords?.join(','),
       'summary': summary,
@@ -369,16 +476,183 @@ class Quote {
       'weather': weather,
       'temperature': temperature,
       'edit_source': editSource,
-      'delta_content': deltaContent, // 新增：Delta JSON
-      'day_period': dayPeriod, // 新增：时间段
+      'delta_content': deltaContent,
+      'day_period': dayPeriod,
       'last_modified': lastModified,
-      'favorite_count': favoriteCount, // 新增：心形点击次数
+      'favorite_count': favoriteCount,
       'is_deleted': isDeleted ? 1 : 0,
       'deleted_at': isDeleted ? deletedAt : null,
+      'ext_attributes': encodeExtAttributesColumn(extAttributes),
     };
-    // 移除tag_ids字段，因为它不再直接存储在quotes表中
-    json.remove('tag_ids');
-    return json;
+  }
+
+  /// 清洗并递归不可变冻结扩展属性字典。
+  ///
+  /// 仅接受 JSON 兼容标量与集合结构，剔除与原生字段冲突的键，并校验 UTF-8 编码大小
+  /// 不超过 [maxExtAttributesBytes]（64KB）；损坏或超限时安全降级返回 `null`。
+  static Map<String, dynamic>? sanitizeExtAttributes(Object? raw) {
+    if (raw == null || raw is! Map) return null;
+    if (raw.isEmpty) return null;
+
+    final visiting = Set<Object>.identity();
+    visiting.add(raw);
+    final sanitized = <String, dynamic>{};
+    try {
+      for (final entry in raw.entries) {
+        final key = entry.key;
+        if (key is! String || key.isEmpty) continue;
+        if (_knownQuoteJsonKeys.contains(key)) continue;
+        final cleanedValue = _sanitizeExtValue(
+          entry.value,
+          depth: 1,
+          visiting: visiting,
+        );
+        if (!identical(cleanedValue, _invalidExtValue)) {
+          sanitized[key] = cleanedValue;
+        }
+      }
+    } catch (_) {
+      return null;
+    } finally {
+      visiting.remove(raw);
+    }
+
+    if (sanitized.isEmpty) return null;
+
+    try {
+      final encoded = jsonEncode(sanitized);
+      if (utf8.encode(encoded).length > maxExtAttributesBytes) {
+        return null;
+      }
+    } catch (_) {
+      return null;
+    }
+
+    return Map<String, dynamic>.unmodifiable(sanitized);
+  }
+
+  /// 安全解析数据库 `ext_attributes` 列（JSON 字符串或 Map），损坏或超限时降级返回 `null`。
+  static Map<String, dynamic>? parseExtAttributesColumn(Object? raw) {
+    if (raw == null) return null;
+    if (raw is Map) {
+      return sanitizeExtAttributes(raw);
+    }
+    if (raw is String) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) return null;
+      if (utf8.encode(trimmed).length > maxExtAttributesBytes) {
+        return null;
+      }
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map) {
+          return sanitizeExtAttributes(decoded);
+        }
+      } catch (_) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  /// 将扩展属性字典安全编码为 SQLite `ext_attributes` TEXT 字符串；为空或超限时返回 `null`。
+  static String? encodeExtAttributesColumn(Map<String, dynamic>? ext) {
+    final sanitized = sanitizeExtAttributes(ext);
+    if (sanitized == null || sanitized.isEmpty) return null;
+    try {
+      final encoded = jsonEncode(sanitized);
+      if (utf8.encode(encoded).length > maxExtAttributesBytes) {
+        return null;
+      }
+      return encoded;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 将 SQLite 行 Map 中的 `ext_attributes` 展开回顶层键（强类型原生列优先）并移除原始列键。
+  ///
+  /// 供 WebDAV 等直接读取数据库行导出的链路使用，保证高版本对端能透明识别扩展字段。
+  static void unpackExtAttributesIntoMap(Map<String, dynamic> row) {
+    final rawExt = row.remove('ext_attributes');
+    final ext = parseExtAttributesColumn(rawExt);
+    if (ext == null || ext.isEmpty) return;
+    for (final entry in ext.entries) {
+      if (!row.containsKey(entry.key) &&
+          !_knownQuoteJsonKeys.contains(entry.key)) {
+        row[entry.key] = _deepCopyJsonValue(entry.value);
+      }
+    }
+  }
+
+  static Object? _sanitizeExtValue(
+    Object? value, {
+    required int depth,
+    required Set<Object> visiting,
+  }) {
+    if (depth > maxExtAttributesDepth) return _invalidExtValue;
+    if (value == null || value is bool || value is int || value is String) {
+      return value;
+    }
+    if (value is double) {
+      return value.isFinite ? value : _invalidExtValue;
+    }
+    if (value is List) {
+      if (!visiting.add(value)) return _invalidExtValue;
+      try {
+        final result = <dynamic>[];
+        for (final item in value) {
+          final cleaned = _sanitizeExtValue(
+            item,
+            depth: depth + 1,
+            visiting: visiting,
+          );
+          if (identical(cleaned, _invalidExtValue)) {
+            return _invalidExtValue;
+          }
+          result.add(cleaned);
+        }
+        return List<dynamic>.unmodifiable(result);
+      } finally {
+        visiting.remove(value);
+      }
+    }
+    if (value is Map) {
+      if (!visiting.add(value)) return _invalidExtValue;
+      try {
+        final result = <String, dynamic>{};
+        for (final entry in value.entries) {
+          final key = entry.key;
+          if (key is! String) return _invalidExtValue;
+          final cleaned = _sanitizeExtValue(
+            entry.value,
+            depth: depth + 1,
+            visiting: visiting,
+          );
+          if (identical(cleaned, _invalidExtValue)) {
+            return _invalidExtValue;
+          }
+          result[key] = cleaned;
+        }
+        return Map<String, dynamic>.unmodifiable(result);
+      } finally {
+        visiting.remove(value);
+      }
+    }
+    return _invalidExtValue;
+  }
+
+  static dynamic _deepCopyJsonValue(dynamic value) {
+    if (value is Map) {
+      return <String, dynamic>{
+        for (final entry in value.entries)
+          entry.key.toString(): _deepCopyJsonValue(entry.value),
+      };
+    }
+    if (value is List) {
+      return value.map(_deepCopyJsonValue).toList();
+    }
+    return value;
   }
 
   // 复制并修改当前Quote对象
@@ -409,6 +683,7 @@ class Quote {
     int? favoriteCount, // 新增：心形点击次数
     Object? isDeleted = _noValue,
     Object? deletedAt = _noValue,
+    Object? extAttributes = _noValue,
   }) {
     final nextIsDeleted = identical(isDeleted, _noValue)
         ? this.isDeleted
@@ -461,6 +736,9 @@ class Quote {
         isDeleted: nextIsDeleted,
         deletedAt: nextDeletedAt,
       ),
+      extAttributes: identical(extAttributes, _noValue)
+          ? this.extAttributes
+          : extAttributes as Map<String, dynamic>?,
     );
   }
 
@@ -1074,6 +1352,9 @@ class Quote {
     if (!_stringListsEqual(tagIds, other.tagIds)) return false;
     if (!_stringListsEqual(keywords, other.keywords)) return false;
 
+    // 扩展属性字典（双方为 null/空时零分配短路；严禁调用 jsonEncode）
+    if (!_extAttributesEqual(extAttributes, other.extAttributes)) return false;
+
     return true;
   }
 
@@ -1090,6 +1371,49 @@ class Quote {
       if (a[i] != b[i]) return false;
     }
     return true;
+  }
+
+  static bool _extAttributesEqual(
+    Map<String, dynamic>? a,
+    Map<String, dynamic>? b,
+  ) {
+    if (identical(a, b)) return true;
+    final aEmpty = a == null || a.isEmpty;
+    final bEmpty = b == null || b.isEmpty;
+    if (aEmpty && bEmpty) return true;
+    if (aEmpty || bEmpty) return false;
+    return _jsonMapsEqual(a, b);
+  }
+
+  static bool _jsonMapsEqual(
+    Map<dynamic, dynamic> a,
+    Map<dynamic, dynamic> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      final key = entry.key;
+      if (!b.containsKey(key)) return false;
+      if (!_jsonValuesEqual(entry.value, b[key])) return false;
+    }
+    return true;
+  }
+
+  static bool _jsonListsEqual(List<dynamic> a, List<dynamic> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_jsonValuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
+  static bool _jsonValuesEqual(dynamic a, dynamic b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null) return false;
+    if (a is Map && b is Map) return _jsonMapsEqual(a, b);
+    if (a is List && b is List) return _jsonListsEqual(a, b);
+    return a == b;
   }
 
   @override

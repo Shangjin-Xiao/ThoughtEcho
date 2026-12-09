@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -66,6 +68,9 @@ class DatabaseSchemaManager {
 
   Future<void> repairOutOfDomainSentiment(Database? database) =>
       _lifecycle.repairOutOfDomainSentiment(database);
+
+  Future<int> backfillPromotedExtAttributes(Database? database) =>
+      _lifecycle.backfillPromotedExtAttributes(database);
 
   Future<void> migrateWeatherToKey(
     Database? database, {

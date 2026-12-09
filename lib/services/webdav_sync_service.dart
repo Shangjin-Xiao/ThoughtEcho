@@ -15,10 +15,12 @@ import 'package:xml/xml.dart';
 import 'package:xml/xml_events.dart';
 
 import '../models/merge_report.dart';
+import '../models/quote_model.dart';
 import '../services/connectivity_service.dart';
 import '../services/assistant_data_sync_service.dart';
 import '../services/chat_session_service.dart'
     show ChatMessageShardDescriptor, parseChatMessageShardDescriptors;
+import '../services/database_schema_manager.dart';
 import '../services/database_service.dart';
 import '../services/media_fingerprint_cache.dart';
 import '../services/media_reference_service.dart';
@@ -3288,12 +3290,16 @@ class WebDAVSyncService extends ChangeNotifier {
     try {
       await db.transaction((txn) async {
         final dbVersion = await txn.getVersion();
+        final schemaVer =
+            dbVersion > 0 ? dbVersion : DatabaseSchemaManager.schemaVersion;
         sink.write(
           '{"metadata":${json.encode({
                 'app': '心迹',
                 'version': dbVersion,
+                'schema_version': schemaVer,
                 'exportTime': DateTime.now().toIso8601String()
-              })},',
+              })},'
+          '"schema_version":$schemaVer,',
         );
 
         // categories — 一致性快照读取
@@ -3333,6 +3339,7 @@ class WebDAVSyncService extends ChangeNotifier {
             isFirstQuote = false;
             final m = Map<String, dynamic>.from(q);
             m['tag_ids'] = (tagsByQuoteId[q['id'] as String] ?? []).join(',');
+            Quote.unpackExtAttributesIntoMap(m);
             sink.write(json.encode(m));
           }
 

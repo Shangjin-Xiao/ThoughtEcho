@@ -40,7 +40,7 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
           quote.id == null ? quote.copyWith(id: newQuoteId) : quote;
 
       await db.transaction((txn) async {
-        final quoteMap = quoteWithId.toJson();
+        final quoteMap = quoteWithId.toDatabaseMap();
         quoteMap['id'] = newQuoteId;
 
         // 自动设置 last_modified 时间戳
@@ -1059,7 +1059,7 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
         final List<String> oldReferencedFiles =
             await MediaReferenceService.getReferencedFiles(quote.id!);
         await db.transaction((txn) async {
-          final quoteMap = quote.toJson();
+          final quoteMap = quote.toDatabaseMap();
 
           // 更新时总是刷新 last_modified 时间戳
           final now = DateTime.now().toUtc().toIso8601String();

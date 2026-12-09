@@ -56,6 +56,7 @@ Quote _createFullyPopulatedQuote({
   int favoriteCount = 7,
   bool isDeleted = true,
   String? deletedAt = '2026-11-08T00:30:00.000Z',
+  Map<String, dynamic>? extAttributes,
 }) {
   return Quote(
     id: id,
@@ -84,6 +85,7 @@ Quote _createFullyPopulatedQuote({
     favoriteCount: favoriteCount,
     isDeleted: isDeleted,
     deletedAt: deletedAt,
+    extAttributes: extAttributes,
   );
 }
 
@@ -176,6 +178,105 @@ void main() {
 
       expect(base.hasSameContentAs(diffTagIds), isFalse);
       expect(diffTagIds.hasSameContentAs(base), isFalse);
+    });
+
+    test('extAttributes 均为 null 或空字典时判定未变 (返回 true)', () {
+      final qNull = _createFullyPopulatedQuote(extAttributes: null);
+      final qEmpty = _createFullyPopulatedQuote(extAttributes: const {});
+
+      expect(qNull.extAttributes, isNull);
+      expect(qEmpty.extAttributes, isNull);
+      expect(qNull.hasSameContentAs(qEmpty), isTrue);
+      expect(qEmpty.hasSameContentAs(qNull), isTrue);
+    });
+
+    test('extAttributes 包含等价嵌套键值结构时返回 true，产生增删改差异时返回 false', () {
+      final q1 = _createFullyPopulatedQuote(
+        extAttributes: {
+          'reading_progress': 0.75,
+          'future_flags': [true, 'alpha', 3],
+          'nested_meta': {
+            'score': 9.5,
+            'nullable_field': null,
+            'tags': ['x', 'y'],
+          },
+        },
+      );
+      final q2 = _createFullyPopulatedQuote(
+        extAttributes: {
+          'nested_meta': {
+            'tags': ['x', 'y'],
+            'nullable_field': null,
+            'score': 9.5,
+          },
+          'reading_progress': 0.75,
+          'future_flags': [true, 'alpha', 3],
+        },
+      );
+
+      expect(q1.hasSameContentAs(q2), isTrue);
+      expect(q2.hasSameContentAs(q1), isTrue);
+
+      final diffCases = <String, Quote>{
+        '新增未知键': q1.copyWith(
+          extAttributes: {
+            ...q1.extAttributes!,
+            'extra_key': 'new',
+          },
+        ),
+        '删除未知键': q1.copyWith(
+          extAttributes: {
+            'reading_progress': 0.75,
+          },
+        ),
+        '清空 extAttributes': q1.copyWith(extAttributes: null),
+        '修改标量值': q1.copyWith(
+          extAttributes: {
+            ...q1.extAttributes!,
+            'reading_progress': 0.8,
+          },
+        ),
+        '修改嵌套列表元素': q1.copyWith(
+          extAttributes: {
+            ...q1.extAttributes!,
+            'future_flags': [true, 'beta', 3],
+          },
+        ),
+        '修改嵌套字典值': q1.copyWith(
+          extAttributes: {
+            ...q1.extAttributes!,
+            'nested_meta': {
+              'score': 8.0,
+              'nullable_field': null,
+              'tags': ['x', 'y'],
+            },
+          },
+        ),
+        '显式 null 键与缺失键区分': _createFullyPopulatedQuote(
+          extAttributes: {'nullable_only': null},
+        ),
+      };
+
+      for (final entry in diffCases.entries) {
+        expect(
+          q1.hasSameContentAs(entry.value),
+          isFalse,
+          reason: 'extAttributes 场景「${entry.key}」应返回 false',
+        );
+        expect(
+          entry.value.hasSameContentAs(q1),
+          isFalse,
+          reason: 'extAttributes 场景「${entry.key}」对称比对也应返回 false',
+        );
+      }
+
+      // 显式 null 键 vs 空 extAttributes
+      final qNullVal = _createFullyPopulatedQuote(
+        extAttributes: {'nullable_only': null},
+      );
+      final qNoExt = _createFullyPopulatedQuote();
+      expect(qNullVal.hasSameContentAs(qNoExt), isFalse);
+      expect(qNoExt.hasSameContentAs(qNullVal), isFalse);
     });
   });
 }
