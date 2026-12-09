@@ -95,25 +95,28 @@ mixin _DatabaseQueryHelpersMixin on _DatabaseServiceBase {
       final tagsByQuoteId = <String, List<String>>{};
       final quoteIds = maps.map((m) => m['id']).whereType<String>().toList();
       if (quoteIds.isNotEmpty) {
-        final tagRows = <Map<String, Object?>>[];
+        final batch = db.batch();
         for (int i = 0; i < quoteIds.length; i += 900) {
           final end = (i + 900 < quoteIds.length) ? i + 900 : quoteIds.length;
           final batchIds = quoteIds.sublist(i, end);
           final placeholders = List.filled(batchIds.length, '?').join(',');
-          tagRows.addAll(
-            await db.query(
-              'quote_tags',
-              columns: ['quote_id', 'tag_id'],
-              where: 'quote_id IN ($placeholders)',
-              whereArgs: batchIds,
-            ),
+          batch.query(
+            'quote_tags',
+            columns: ['quote_id', 'tag_id'],
+            where: 'quote_id IN ($placeholders)',
+            whereArgs: batchIds,
           );
         }
-        for (final item in tagRows) {
-          final quoteId = item['quote_id'];
-          final tagId = item['tag_id'];
-          if (quoteId is! String || tagId is! String) continue;
-          tagsByQuoteId.putIfAbsent(quoteId, () => []).add(tagId);
+        final allTagMaps = await batch.commit();
+        for (final result in allTagMaps) {
+          if (result is! List) continue;
+          for (final item in result) {
+            if (item is! Map) continue;
+            final quoteId = item['quote_id'];
+            final tagId = item['tag_id'];
+            if (quoteId is! String || tagId is! String) continue;
+            tagsByQuoteId.putIfAbsent(quoteId, () => []).add(tagId);
+          }
         }
       }
 

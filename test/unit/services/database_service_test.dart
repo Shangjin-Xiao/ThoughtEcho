@@ -52,11 +52,27 @@ void main() {
       final tempDir =
           await Directory.systemTemp.createTemp('db_service_tag_fallback_');
       final originalDbPath = await databaseFactory.getDatabasesPath();
+      Database? seedDb;
+      Database? dirtyDb;
+      addTearDown(() async {
+        if (seedDb != null && seedDb.isOpen) {
+          await seedDb.close();
+        }
+        if (dirtyDb != null && dirtyDb.isOpen) {
+          await dirtyDb.close();
+        }
+        DatabaseService.clearTestDatabase();
+        await databaseFactory.setDatabasesPath(originalDbPath);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
       await databaseFactory.setDatabasesPath(tempDir.path);
       DatabaseService.clearTestDatabase();
 
       final dbPath = p.join(tempDir.path, 'thoughtecho.db');
-      final seedDb = await databaseFactory.openDatabase(
+      seedDb = await databaseFactory.openDatabase(
         dbPath,
         options: OpenDatabaseOptions(
           version: DatabaseSchemaManager.schemaVersion,
@@ -66,6 +82,7 @@ void main() {
         ),
       );
       await seedDb.close();
+      seedDb = null;
 
       final service = DatabaseService.forTesting();
       final initialEpoch = DatabaseService.tryGetDataMutationEpoch(service);
@@ -83,13 +100,14 @@ void main() {
       }
 
       // 写入含空名称的脏分类行，验证快速路径 NoteTag.fromMap 抛错时 init 仍可正常完成
-      final dirtyDb = await databaseFactory.openDatabase(dbPath);
+      dirtyDb = await databaseFactory.openDatabase(dbPath);
       await dirtyDb.insert('categories', <String, Object?>{
         'id': 'corrupt-empty-name',
         'name': '',
         'is_default': 0,
       });
       await dirtyDb.close();
+      dirtyDb = null;
 
       final secondService = DatabaseService.forTesting();
       try {
@@ -99,10 +117,6 @@ void main() {
         secondService.dispose();
         await DatabaseService.closeDatabase();
         DatabaseService.clearTestDatabase();
-        await databaseFactory.setDatabasesPath(originalDbPath);
-        if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
-        }
       }
     });
   });
