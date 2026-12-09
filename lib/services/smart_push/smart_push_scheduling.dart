@@ -2055,6 +2055,16 @@ extension SmartPushScheduling on SmartPushService {
       final weatherFilters = isSmartMode
           ? const <WeatherFilterType>{}
           : _settings.filterWeatherTypes;
+      final candidateIndex = SmartPushCandidateIndex(
+        notes: allNotes,
+        currentLocation: currentLocation,
+        currentWeather: currentWeather,
+        weatherFilters: weatherFilters,
+        indexLocation:
+            isSmartMode || enabledTypes.contains(PastNoteType.sameLocation),
+        indexWeather:
+            isSmartMode || enabledTypes.contains(PastNoteType.sameWeather),
+      );
 
       final currentNow = tz.TZDateTime.from(_now(), tz.local);
       final nowMs = currentNow.millisecondsSinceEpoch;
@@ -2231,12 +2241,8 @@ extension SmartPushScheduling on SmartPushService {
                     'monthAgoToday' => 70,
                     'weekAgoToday' => 55,
                     'sameLocation' => calcLocationPriority(
-                        filterSameLocationNotes(
-                          allNotes,
-                          deliveredTime,
-                          currentLocation,
-                        ).length,
-                        allNotes.length,
+                        candidateIndex.countSameLocationNotes(deliveredTime),
+                        candidateIndex.totalCount,
                       ),
                     'sameWeather' => 40,
                     'sameTimeOfDay' => 20,
@@ -2342,32 +2348,24 @@ extension SmartPushScheduling on SmartPushService {
           return null;
         }
 
-        var candidates = buildTypedCandidates(
-          notes: allNotes,
+        var candidates = candidateIndex.buildTypedCandidates(
           now: scheduledDate,
           enabledPastNoteTypes: enabledTypes,
           recentPushedIds: assignedIds,
           strictExcludedIds: sameDayExcludedIds,
           random: _random,
           requiredTagIds: requiredTagIds,
-          currentLocation: currentLocation,
-          currentWeather: currentWeather,
-          weatherFilters: weatherFilters,
           smartContentTypeScores: isSmartMode ? contentTypeScores : null,
         );
 
-        if (candidates.isEmpty) {
-          candidates = buildTypedCandidates(
-            notes: allNotes,
+        if (candidates.isEmpty && candidateIndex.hasNullIdNote) {
+          candidates = candidateIndex.buildTypedCandidates(
             now: scheduledDate,
             enabledPastNoteTypes: enabledTypes,
             recentPushedIds: const {},
             strictExcludedIds: sameDayExcludedIds,
             random: _random,
             requiredTagIds: requiredTagIds,
-            currentLocation: currentLocation,
-            currentWeather: currentWeather,
-            weatherFilters: weatherFilters,
             smartContentTypeScores: isSmartMode ? contentTypeScores : null,
           );
         }
@@ -2397,7 +2395,7 @@ extension SmartPushScheduling on SmartPushService {
 
         if (isSmartMode || enabledTypes.contains(PastNoteType.randomMemory)) {
           final randomPool = applyTagFilter(
-            filterRandomMemory(allNotes, scheduledDate, _random),
+            candidateIndex.randomMemory(scheduledDate, _random),
           );
           fallbackNote = selectUnpushedNote(
             randomPool,
@@ -2409,7 +2407,7 @@ extension SmartPushScheduling on SmartPushService {
 
         if (fallbackNote == null && isSmartMode) {
           final sameTimePool = applyTagFilter(
-            filterSameTimeOfDay(allNotes, scheduledDate),
+            candidateIndex.sameTimeOfDay(scheduledDate),
           );
           fallbackNote = selectUnpushedNote(
             sameTimePool,

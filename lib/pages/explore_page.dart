@@ -44,7 +44,12 @@ part 'explore/explore_map_entry.dart';
 
 /// 探索页：底部导航第三个 tab，聚合周期洞察与 Thoughter 入口。
 class ExplorePage extends StatefulWidget {
-  const ExplorePage({super.key});
+  const ExplorePage({
+    super.key,
+    this.isActive = true,
+  });
+
+  final bool isActive;
 
   @override
   State<ExplorePage> createState() => _ExplorePageState();
@@ -111,8 +116,10 @@ class _ExplorePageState extends State<ExplorePage> {
   String? _activeInsightScope;
   bool _hasLoadedOnce = false;
   bool _isFetchingQuotes = false;
+  bool _isEmptyInsightLookupInFlight = false;
   bool _isPageVisible = true;
   bool _pendingPeriodicInsightRefresh = false;
+  bool _pendingDataReload = false;
   Timer? _reloadDebounce;
   static const Duration _reloadDebounceInterval = Duration(milliseconds: 300);
 
@@ -126,6 +133,7 @@ class _ExplorePageState extends State<ExplorePage> {
 
   void _invalidateActiveInsight({bool resetDisplay = false}) {
     ++_insightToken;
+    _isEmptyInsightLookupInFlight = false;
     _insightSub?.cancel();
     _insightSub = null;
     _insightFlushTimer?.cancel();
@@ -178,7 +186,7 @@ class _ExplorePageState extends State<ExplorePage> {
   }
 
   bool _computeIsPageVisible() {
-    if (!mounted) return false;
+    if (!mounted || !widget.isActive) return false;
     final tickerEnabled = TickerMode.valuesOf(context).enabled;
     final routeCurrent = ModalRoute.of(context)?.isCurrent ?? true;
     return tickerEnabled && routeCurrent;
@@ -205,26 +213,87 @@ class _ExplorePageState extends State<ExplorePage> {
     _computeExtrasAndInsight(++_loadToken);
   }
 
+  void _pauseOffscreenWork() {
+    if (_reloadDebounce?.isActive ?? false) {
+      _reloadDebounce?.cancel();
+      _pendingDataReload = true;
+    }
+    if (_isFetchingQuotes) {
+      ++_loadToken;
+      _isFetchingQuotes = false;
+      _isLoadingData = false;
+      _pendingDataReload = true;
+    }
+    if (_isEmptyInsightLookupInFlight ||
+        _insightLoading ||
+        _insightSub != null ||
+        (_insightFlushTimer?.isActive ?? false)) {
+      _invalidateActiveInsight();
+      _pendingPeriodicInsightRefresh = true;
+    }
+  }
+
+  void _flushDeferredVisibleWork() {
+    if (_pendingDataReload) {
+      _pendingDataReload = false;
+      _pendingPeriodicInsightRefresh = false;
+      unawaited(_loadPeriodData(showLoading: false));
+      return;
+    }
+    if (_pendingPeriodicInsightRefresh &&
+        _hasLoadedOnce &&
+        !_isFetchingQuotes) {
+      _pendingPeriodicInsightRefresh = false;
+      unawaited(_computeExtrasAndInsight(++_loadToken));
+    }
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final isVisible = _computeIsPageVisible();
     final becameVisible = !_isPageVisible && isVisible;
+    final becameInvisible = _isPageVisible && !isVisible;
     _isPageVisible = isVisible;
-    if (becameVisible && _pendingPeriodicInsightRefresh) {
-      if (_hasLoadedOnce && !_isFetchingQuotes) {
-        _pendingPeriodicInsightRefresh = false;
-        _computeExtrasAndInsight(++_loadToken);
+    if (becameInvisible) {
+      _pauseOffscreenWork();
+    } else if (becameVisible) {
+      _flushDeferredVisibleWork();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ExplorePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive != widget.isActive) {
+      if (!widget.isActive) {
+        _pauseOffscreenWork();
+      }
+      final isVisible = _computeIsPageVisible();
+      final becameVisible = !_isPageVisible && isVisible;
+      _isPageVisible = isVisible;
+      if (becameVisible) {
+        _flushDeferredVisibleWork();
       }
     }
   }
 
   void _onDatabaseChanged() {
     if (!mounted) return;
+    if (!_computeIsPageVisible()) {
+      _reloadDebounce?.cancel();
+      _pendingDataReload = true;
+      return;
+    }
     // 合并短时间内的多次数据库通知，并且静默刷新（不把已有内容换成整页转圈）
     _reloadDebounce?.cancel();
     _reloadDebounce = Timer(_reloadDebounceInterval, () {
       if (!mounted) return;
+      if (!_computeIsPageVisible()) {
+        _pendingDataReload = true;
+        return;
+      }
+      _pendingDataReload = false;
       _loadPeriodData(showLoading: false);
     });
   }
@@ -232,6 +301,7 @@ class _ExplorePageState extends State<ExplorePage> {
   @override
   void initState() {
     super.initState();
+    _isPageVisible = widget.isActive;
     try {
       final settings = context.read<SettingsService>();
       _settingsService = settings;

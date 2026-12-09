@@ -178,7 +178,8 @@ extension _NoteListDataStreamExtension on NoteListViewState {
     if (_initialDataCompleter != null && !_initialDataCompleter!.isCompleted) {
       _initialDataCompleter!.complete();
     }
-    Future.delayed(const Duration(milliseconds: 1500), () {
+    _initialScrollGuardTimer?.cancel();
+    _initialScrollGuardTimer = Timer(const Duration(milliseconds: 1500), () {
       if (mounted) {
         _isInitializing = false;
         logDebug('首次加载完成，结束滚动保护期', source: 'NoteListView');
@@ -189,6 +190,15 @@ extension _NoteListDataStreamExtension on NoteListViewState {
       delay: const Duration(milliseconds: 400),
     );
     _scheduleIdleLayoutWarmup();
+  }
+
+  void _recordSubscribedQueryParams() {
+    _subscribedSearchQuery = widget.searchQuery;
+    _subscribedTagIds = List<String>.from(widget.selectedTagIds);
+    _subscribedWeathers = List<String>.from(widget.selectedWeathers);
+    _subscribedDayPeriods = List<String>.from(widget.selectedDayPeriods);
+    _subscribedSortType = widget.sortType;
+    _subscribedSortAscending = widget.sortAscending;
   }
 
   /// 修复：将数据流初始化分离到独立方法
@@ -205,7 +215,212 @@ extension _NoteListDataStreamExtension on NoteListViewState {
       return;
     }
 
+    _recordSubscribedQueryParams();
     bool isFirstLoad = !_initialDataLoaded;
+
+    void handleInitialData(List<Quote> rawList) {
+      if (mounted) {
+        _dataStreamEventCount++;
+        // `isLoadMorePage` 先算：它决定 _isLoading 何时归位，判据是「这一批到底
+        // 是不是新页」，所以要看长度。
+        final isLoadMorePage = _loadMoreAwaitingPage &&
+            (rawList.length > _loadMoreRequestStartCount ||
+                rawList.length < NoteListViewState._pageSize);
+        // 分段计时的门控用的是 `_loadMoreAwaitingPage` 而**不是** isLoadMorePage：
+        // 分页查到「没有更多了」时列表不变长、长度也不小于一页，isLoadMorePage 为
+        // 假，可那次数据事件仍然是分页带来的。2026-08-26 的日志里就是这样：
+        // `reuseΔ=117` 明明做了 117 行的内容比较，`loadMore` 里却是 `ev=0`、
+        // `reuse=0.0ms` —— 门控太严，把要量的那一次漏掉了。
+        final profilesLoadMore = _loadMoreAwaitingPage;
+        final list = _reuseUnchangedQuoteInstances(
+          rawList,
+          recordProfile: profilesLoadMore,
+        );
+
+        // 修复：在首次加载期间保存滚动位置，避免数据刷新时滚动到顶部
+        double? savedScrollOffset;
+        if (isFirstLoad && _scrollController.hasClients && _quotes.isNotEmpty) {
+          savedScrollOffset = _safeScrollOffset;
+          logDebug(
+            '首次加载期间保存滚动位置: $savedScrollOffset',
+            source: 'NoteListView',
+          );
+        }
+
+        // _hasMore 必须在 setState 内就取数据库的真实分页状态。
+        // 早先用 `list.length >= _pageSize` 推断、事后再普通赋值纠正，
+        // 会让每个数据事件都先渲染一帧多出来的尾部占位/转圈，
+        // 表现就是"加载图标闪一下"，同时 itemCount 变化还会抖动列表高度。
+        final bool dbHasMore = db.hasMoreQuotes;
+        // 列表被整表替换前的偏移，用于事件后校正被夹紧的滚动位置。
+        final double? offsetBeforeUpdate = _safeScrollOffset;
+
+        // 内容逐条同一实例、分页标志也没变 = 这次事件什么都没改变，
+        // 唯一还需要落地的 _isLoading 由自己的 ValueNotifier 驱动底部指示器，
+        // 不需要整列表重建。两个前提都要：
+        // - 空列表时 _isLoading 决定的是加载态还是空状态，会真的改变树形；
+        // - _hasMore 参与 itemCount，翻转必须走 setState。
+        final bool quotesUnchanged = _initialLoadErrorMessage == null &&
+            list.isNotEmpty &&
+            _hasMore == dbHasMore &&
+            _isSameQuoteInstances(list);
+
+        if (quotesUnchanged) {
+          _isLoading = isLoadMorePage;
+        } else {
+          final oldLength = _quotes.length;
+          final canAppend = oldLength > 0 &&
+              list.length > oldLength &&
+              _isAppendedQuoteList(list);
+          final applyStopwatch = Stopwatch()..start();
+          _updateState(() {
+            _initialLoadErrorMessage = null;
+            _quotes
+              ..clear()
+              ..addAll(list);
+            if (canAppend) {
+              _appendRowIndexByKey(list.skip(oldLength), oldLength);
+            } else {
+              _rebuildRowIndexByKey();
+            }
+            _hasMore = dbHasMore;
+            _isLoading = isLoadMorePage;
+            _pruneExpansionControllers();
+            _pruneSelectionToLoadedQuotes();
+            // 注意：此处不递增 _resultsVersion。
+            // _initializeDataStream 的 stream 持续接收事件（含 load more），
+            // 若递增则 resultsKey 变化，AnimatedSwitcher 会销毁旧 ListView 并
+            // 创建从偏移量 0 开始的新 ListView，导致列表跳回顶部。
+            // 搜索/筛选切换动画由 _updateStreamSubscription 的首个数据事件负责递增。
+          });
+          applyStopwatch.stop();
+          if (profilesLoadMore) {
+            NoteListLoadMoreProfile.recordApply(
+              applyStopwatch.elapsedMicroseconds,
+            );
+          }
+        }
+        // 没换过列表就没有新的夹紧可记；传 null 让它只重试挂起的还原。
+        _guardScrollAnchorAfterDataEvent(
+          quotesUnchanged ? null : offsetBeforeUpdate,
+        );
+
+        if (_loadMorePerfRecording &&
+            (_quotes.length > _loadMorePerfStartCount || !_hasMore)) {
+          _markLoadMorePerfDataArrived();
+        }
+        if (isLoadMorePage) {
+          _settleLoadMoreGateAfterPage();
+        }
+        // 列表没变，"有没有可展开的笔记"就不会变。照常调用反而先把缓存清成
+        // false，再排一次帧回调重算同一个答案。
+        if (!quotesUnchanged) {
+          _scheduleExpandableQuoteCheck();
+        }
+
+        if (widget.onGuideTargetsReady != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            widget.onGuideTargetsReady!.call();
+          });
+        }
+
+        // 修复：在首次加载期间恢复滚动位置
+        if (savedScrollOffset != null &&
+            savedScrollOffset > 0 &&
+            !_isUserScrolling) {
+          final offset = savedScrollOffset; // 捕获非空值
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _scrollController.hasClients) {
+              final pos = _safeScrollPosition;
+              if (pos != null && offset <= pos.maxScrollExtent) {
+                _scrollController.jumpTo(offset);
+              }
+              logDebug('首次加载期间恢复滚动位置: $offset', source: 'NoteListView');
+            }
+          });
+        }
+
+        if (isFirstLoad) {
+          _completeInitialLoadIfNeeded();
+          isFirstLoad = false;
+        }
+
+        // 重置滚动范围检查计数器
+        _scrollExtentCheckCounter = 0;
+
+        // 通知搜索控制器数据加载完成
+        try {
+          final searchController = Provider.of<NoteSearchController>(
+            context,
+            listen: false,
+          );
+          searchController.setSearchState(false);
+        } catch (e) {
+          logDebug('更新搜索控制器状态失败: $e');
+        }
+        // 保险清除搜索过渡状态（首次加载期间用户可能已输入搜索）
+        _setSearchUpdating(false);
+      }
+    }
+
+    void handleInitialError(Object error, StackTrace stackTrace) {
+      if (mounted) {
+        _initialLoadSafetyTimer?.cancel();
+        _initialLoadSafetyTimer = null;
+
+        if (!_isLifecycleActive && error is TimeoutException) {
+          if (!_initialDataLoaded) {
+            _initialLoadSuspendedByLifecycle = true;
+          }
+          _setSearchUpdating(false);
+          return;
+        }
+
+        // 出错时也需要 complete completer，避免 scrollToQuoteById 挂起直到超时
+        if (_initialDataCompleter != null &&
+            !_initialDataCompleter!.isCompleted) {
+          _initialDataCompleter!.complete();
+        }
+        _setSearchUpdating(false); // 出错时清除搜索过渡状态
+
+        // 重置搜索控制器状态
+        try {
+          final searchController = Provider.of<NoteSearchController>(
+            context,
+            listen: false,
+          );
+          searchController.resetSearchState();
+        } catch (e) {
+          logDebug('重置搜索控制器状态失败: $e');
+        }
+
+        logErrorOnce(
+          '加载笔记失败: $error',
+          error: error,
+          stackTrace: stackTrace,
+          source: 'NoteListView',
+        );
+
+        final l10n = AppLocalizations.of(context);
+        if (_quotes.isEmpty) {
+          _updateState(() {
+            _isLoading = false;
+            _initialLoadErrorMessage = _resolveInitialLoadErrorMessage(
+              l10n,
+              error,
+            );
+          });
+        } else {
+          _updateState(() {
+            _isLoading = false;
+          });
+          _showErrorSnackBar(
+            _resolvePaginationSnackBarErrorMessage(l10n, error),
+          );
+        }
+      }
+    }
 
     _quotesSub = db
         .watchQuotes(
@@ -226,215 +441,28 @@ extension _NoteListDataStreamExtension on NoteListViewState {
     )
         .listen(
       (rawList) {
-        if (mounted) {
-          _dataStreamEventCount++;
-          // `isLoadMorePage` 先算：它决定 _isLoading 何时归位，判据是「这一批到底
-          // 是不是新页」，所以要看长度。
-          final isLoadMorePage = _loadMoreAwaitingPage &&
-              (rawList.length > _loadMoreRequestStartCount ||
-                  rawList.length < NoteListViewState._pageSize);
-          // 分段计时的门控用的是 `_loadMoreAwaitingPage` 而**不是** isLoadMorePage：
-          // 分页查到「没有更多了」时列表不变长、长度也不小于一页，isLoadMorePage 为
-          // 假，可那次数据事件仍然是分页带来的。2026-08-26 的日志里就是这样：
-          // `reuseΔ=117` 明明做了 117 行的内容比较，`loadMore` 里却是 `ev=0`、
-          // `reuse=0.0ms` —— 门控太严，把要量的那一次漏掉了。
-          final profilesLoadMore = _loadMoreAwaitingPage;
-          final list = _reuseUnchangedQuoteInstances(
-            rawList,
-            recordProfile: profilesLoadMore,
-          );
-
-          // 修复：在首次加载期间保存滚动位置，避免数据刷新时滚动到顶部
-          double? savedScrollOffset;
-          if (isFirstLoad &&
-              _scrollController.hasClients &&
-              _quotes.isNotEmpty) {
-            savedScrollOffset = _safeScrollOffset;
-            logDebug(
-              '首次加载期间保存滚动位置: $savedScrollOffset',
-              source: 'NoteListView',
-            );
-          }
-
-          // _hasMore 必须在 setState 内就取数据库的真实分页状态。
-          // 早先用 `list.length >= _pageSize` 推断、事后再普通赋值纠正，
-          // 会让每个数据事件都先渲染一帧多出来的尾部占位/转圈，
-          // 表现就是"加载图标闪一下"，同时 itemCount 变化还会抖动列表高度。
-          final bool dbHasMore = db.hasMoreQuotes;
-          // 列表被整表替换前的偏移，用于事件后校正被夹紧的滚动位置。
-          final double? offsetBeforeUpdate = _safeScrollOffset;
-
-          // 内容逐条同一实例、分页标志也没变 = 这次事件什么都没改变，
-          // 唯一还需要落地的 _isLoading 由自己的 ValueNotifier 驱动底部指示器，
-          // 不需要整列表重建。两个前提都要：
-          // - 空列表时 _isLoading 决定的是加载态还是空状态，会真的改变树形；
-          // - _hasMore 参与 itemCount，翻转必须走 setState。
-          final bool quotesUnchanged = _initialLoadErrorMessage == null &&
-              list.isNotEmpty &&
-              _hasMore == dbHasMore &&
-              _isSameQuoteInstances(list);
-
-          if (quotesUnchanged) {
-            _isLoading = isLoadMorePage;
-          } else {
-            final oldLength = _quotes.length;
-            final canAppend = oldLength > 0 &&
-                list.length > oldLength &&
-                _isAppendedQuoteList(list);
-            final applyStopwatch = Stopwatch()..start();
-            _updateState(() {
-              _initialLoadErrorMessage = null;
-              _quotes
-                ..clear()
-                ..addAll(list);
-              if (canAppend) {
-                _appendRowIndexByKey(list.skip(oldLength), oldLength);
-              } else {
-                _rebuildRowIndexByKey();
-              }
-              _hasMore = dbHasMore;
-              _isLoading = isLoadMorePage;
-              _pruneExpansionControllers();
-              _pruneSelectionToLoadedQuotes();
-              // 注意：此处不递增 _resultsVersion。
-              // _initializeDataStream 的 stream 持续接收事件（含 load more），
-              // 若递增则 resultsKey 变化，AnimatedSwitcher 会销毁旧 ListView 并
-              // 创建从偏移量 0 开始的新 ListView，导致列表跳回顶部。
-              // 搜索/筛选切换动画由 _updateStreamSubscription 的首个数据事件负责递增。
-            });
-            applyStopwatch.stop();
-            if (profilesLoadMore) {
-              NoteListLoadMoreProfile.recordApply(
-                applyStopwatch.elapsedMicroseconds,
-              );
-            }
-          }
-          // 没换过列表就没有新的夹紧可记；传 null 让它只重试挂起的还原。
-          _guardScrollAnchorAfterDataEvent(
-            quotesUnchanged ? null : offsetBeforeUpdate,
-          );
-
-          if (_loadMorePerfRecording &&
-              (_quotes.length > _loadMorePerfStartCount || !_hasMore)) {
-            _markLoadMorePerfDataArrived();
-          }
-          if (isLoadMorePage) {
-            _settleLoadMoreGateAfterPage();
-          }
-          // 列表没变，"有没有可展开的笔记"就不会变。照常调用反而先把缓存清成
-          // false，再排一次帧回调重算同一个答案。
-          if (!quotesUnchanged) {
-            _scheduleExpandableQuoteCheck();
-          }
-
-          if (widget.onGuideTargetsReady != null) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (!mounted) return;
-              widget.onGuideTargetsReady!.call();
-            });
-          }
-
-          // 修复：在首次加载期间恢复滚动位置
-          if (savedScrollOffset != null &&
-              savedScrollOffset > 0 &&
-              !_isUserScrolling) {
-            final offset = savedScrollOffset; // 捕获非空值
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted && _scrollController.hasClients) {
-                final pos = _safeScrollPosition;
-                if (pos != null && offset <= pos.maxScrollExtent) {
-                  _scrollController.jumpTo(offset);
-                }
-                logDebug('首次加载期间恢复滚动位置: $offset', source: 'NoteListView');
-              }
-            });
-          }
-
-          if (isFirstLoad) {
-            _completeInitialLoadIfNeeded();
-            isFirstLoad = false;
-          }
-
-          // 重置滚动范围检查计数器
-          _scrollExtentCheckCounter = 0;
-
-          // 通知搜索控制器数据加载完成
-          try {
-            final searchController = Provider.of<NoteSearchController>(
-              context,
-              listen: false,
-            );
-            searchController.setSearchState(false);
-          } catch (e) {
-            logDebug('更新搜索控制器状态失败: $e');
-          }
-          // 保险清除搜索过渡状态（首次加载期间用户可能已输入搜索）
-          _setSearchUpdating(false);
+        if (!mounted) return;
+        if (!widget.isActive) {
+          _pendingInactiveStreamApply = () => handleInitialData(rawList);
+          return;
         }
+        handleInitialData(rawList);
       },
       onError: (Object error, StackTrace stackTrace) {
-        if (mounted) {
-          _initialLoadSafetyTimer?.cancel();
-          _initialLoadSafetyTimer = null;
-
-          if (!_isLifecycleActive && error is TimeoutException) {
-            if (!_initialDataLoaded) {
-              _initialLoadSuspendedByLifecycle = true;
-            }
-            _setSearchUpdating(false);
-            return;
-          }
-
-          // 出错时也需要 complete completer，避免 scrollToQuoteById 挂起直到超时
-          if (_initialDataCompleter != null &&
-              !_initialDataCompleter!.isCompleted) {
-            _initialDataCompleter!.complete();
-          }
-          _setSearchUpdating(false); // 出错时清除搜索过渡状态
-
-          // 重置搜索控制器状态
-          try {
-            final searchController = Provider.of<NoteSearchController>(
-              context,
-              listen: false,
-            );
-            searchController.resetSearchState();
-          } catch (e) {
-            logDebug('重置搜索控制器状态失败: $e');
-          }
-
-          logErrorOnce(
-            '加载笔记失败: $error',
-            error: error,
-            stackTrace: stackTrace,
-            source: 'NoteListView',
-          );
-
-          final l10n = AppLocalizations.of(context);
-          if (_quotes.isEmpty) {
-            _updateState(() {
-              _isLoading = false;
-              _initialLoadErrorMessage = _resolveInitialLoadErrorMessage(
-                l10n,
-                error,
-              );
-            });
-          } else {
-            _updateState(() {
-              _isLoading = false;
-            });
-            _showErrorSnackBar(
-              _resolvePaginationSnackBarErrorMessage(l10n, error),
-            );
-          }
+        if (!mounted) return;
+        if (!widget.isActive) {
+          _pendingInactiveStreamApply =
+              () => handleInitialError(error, stackTrace);
+          return;
         }
+        handleInitialError(error, stackTrace);
       },
     );
-    // 安全超时：仅在前台活跃态下启动有界退避恢复；若挂载即处于非活跃态则挂起待恢复。
+    // 安全超时：仅在前台活跃态且标签页可见时启动有界退避恢复；若处于非活跃态则挂起待恢复。
     if (isFirstLoad) {
-      if (_isLifecycleActive) {
+      if (_isLifecycleActive && widget.isActive) {
         _scheduleInitialLoadSafetyTimer();
-      } else {
+      } else if (!_isLifecycleActive) {
         _initialLoadSuspendedByLifecycle = true;
       }
     }
@@ -597,6 +625,218 @@ extension _NoteListDataStreamExtension on NoteListViewState {
     final db = _readDatabaseService();
 
     _quotesSub?.cancel();
+    _pendingInactiveStreamApply = null;
+    _recordSubscribedQueryParams();
+
+    void handleUpdatedData(List<Quote> rawList) {
+      if (mounted) {
+        _dataStreamEventCount++;
+        final isLoadMorePage = _loadMoreAwaitingPage &&
+            (rawList.length > _loadMoreRequestStartCount ||
+                rawList.length < NoteListViewState._pageSize);
+        // 门控用 `_loadMoreAwaitingPage`，理由同上面那条 listen。
+        final profilesLoadMore = _loadMoreAwaitingPage;
+        final list = _reuseUnchangedQuoteInstances(
+          rawList,
+          recordProfile: profilesLoadMore,
+        );
+        final bool dbHasMore = db.hasMoreQuotes;
+        final double? offsetBeforeUpdate =
+            pendingScrollToTop ? null : _safeScrollOffset;
+        // 同 _initializeDataStream：什么都没变的事件不重建整列表。
+        // 还等着归零时不能跳过——那一步要靠这次事件把新结果落地后再 jumpTo(0)。
+        final bool quotesUnchanged = !pendingScrollToTop &&
+            _initialLoadErrorMessage == null &&
+            list.isNotEmpty &&
+            _hasMore == dbHasMore &&
+            _isSameQuoteInstances(list);
+        if (quotesUnchanged) {
+          _isLoading = isLoadMorePage;
+        } else {
+          final oldLength = _quotes.length;
+          final canAppend = !pendingScrollToTop &&
+              oldLength > 0 &&
+              list.length > oldLength &&
+              _isAppendedQuoteList(list);
+          final applyStopwatch = Stopwatch()..start();
+          _updateState(() {
+            _initialLoadErrorMessage = null;
+            _quotes
+              ..clear()
+              ..addAll(list);
+            if (canAppend) {
+              _appendRowIndexByKey(list.skip(oldLength), oldLength);
+            } else {
+              _rebuildRowIndexByKey();
+            }
+            _hasMore = dbHasMore;
+            _isLoading = isLoadMorePage;
+            _pruneExpansionControllers();
+            _pruneSelectionToLoadedQuotes();
+          });
+          applyStopwatch.stop();
+          if (profilesLoadMore) {
+            NoteListLoadMoreProfile.recordApply(
+              applyStopwatch.elapsedMicroseconds,
+            );
+          }
+        }
+
+        // 筛选条件变化：新结果的第一次事件到达后回到顶部。
+        // 之前依赖 ListView 换 key 重建来隐式归零，现在列表常驻，需显式归零。
+        if (pendingScrollToTop) {
+          pendingScrollToTop = false;
+          // 结果集换了，旧的还原目标作废，否则回到顶部后又被拽回旧位置。
+          _cancelPendingScrollRestore();
+          final pos = _safeScrollPosition;
+          if (pos != null && pos.pixels != 0) {
+            pos.jumpTo(0);
+          }
+        }
+        if (_loadMorePerfRecording &&
+            (_quotes.length > _loadMorePerfStartCount || !_hasMore)) {
+          _markLoadMorePerfDataArrived();
+        }
+        if (isLoadMorePage) {
+          _settleLoadMoreGateAfterPage();
+        } else {
+          // 筛选/排序切换回到第一页后重新预取，让新结果集也覆盖首次快滑。
+          _scheduleIdlePrefetch();
+          // 只有结果集**真的换过**才把预热游标拨回开头。什么都没变的重复事件
+          // （watchQuotes 每次都重发整个累积列表）照样重置的话，游标会被反复
+          // 拽回 0，列表尾部的卡片可能永远等不到预热。
+          if (!quotesUnchanged) {
+            _resetIdleLayoutWarmup();
+            _scheduleIdleLayoutWarmup();
+          }
+        }
+        if (!quotesUnchanged) {
+          _scheduleExpandableQuoteCheck();
+        }
+
+        if (widget.onGuideTargetsReady != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            widget.onGuideTargetsReady!.call();
+          });
+        }
+
+        // 没有走"保留滚动位置"分支时，由通用锚点保护兜住列表变短造成的位移。
+        if (savedScrollOffset == null) {
+          _guardScrollAnchorAfterDataEvent(
+            quotesUnchanged ? null : offsetBeforeUpdate,
+          );
+        }
+
+        // Restore scroll position smoothly (only if preserveScrollPosition is true)
+        // 只在第一次数据到达时恢复一次；之后置 null 防止后续 stream 事件
+        // （如 load more）重复 animateTo，导致用户滑动时列表跳回旧位置。
+        if (savedScrollOffset != null &&
+            _scrollController.hasClients &&
+            _initialDataLoaded) {
+          final offsetToRestore = savedScrollOffset;
+          savedScrollOffset = null; // 立即置空，防止后续 stream 事件再次触发
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (offsetToRestore == null || !_scrollController.hasClients) {
+              return;
+            }
+            // 列表常驻，position 通常已经停在原偏移；只有新结果集变短被
+            // 夹紧时才会偏离。用 jumpTo 无动画纠正，避免任何可见位移。
+            final pos = _safeScrollPosition;
+            if (pos != null &&
+                offsetToRestore <= pos.maxScrollExtent &&
+                (pos.pixels - offsetToRestore).abs() > 0.5) {
+              pos.jumpTo(offsetToRestore);
+              logDebug('恢复滚动位置: $offsetToRestore', source: 'NoteListView');
+            }
+          });
+        }
+
+        // 重置滚动范围检查计数器
+        _scrollExtentCheckCounter = 0;
+
+        // 通知搜索控制器数据加载完成
+        try {
+          final searchController = Provider.of<NoteSearchController>(
+            context,
+            listen: false,
+          );
+          searchController.setSearchState(false);
+        } catch (e) {
+          logDebug('更新搜索控制器状态失败: $e');
+        }
+
+        if (!_initialDataLoaded) {
+          _completeInitialLoadIfNeeded();
+        }
+
+        // 清除搜索过渡动画状态，让列表从"更新中"淡入恢复到正常透明度
+        _setSearchUpdating(false);
+
+        logDebug(
+          '数据流更新完成，加载了 ${list.length} 条记录',
+          source: 'NoteListView',
+        );
+      }
+    }
+
+    void handleUpdatedError(Object error, StackTrace stackTrace) {
+      if (mounted) {
+        _initialLoadSafetyTimer?.cancel();
+        _initialLoadSafetyTimer = null;
+
+        if (!_isLifecycleActive && error is TimeoutException) {
+          if (!_initialDataLoaded) {
+            _initialLoadSuspendedByLifecycle = true;
+          }
+          _setSearchUpdating(false);
+          return;
+        }
+
+        if (_initialDataCompleter != null &&
+            !_initialDataCompleter!.isCompleted) {
+          _initialDataCompleter!.complete();
+        }
+
+        _setSearchUpdating(false); // 出错时也清除搜索过渡状态
+
+        // 重置搜索控制器状态
+        try {
+          final searchController = Provider.of<NoteSearchController>(
+            context,
+            listen: false,
+          );
+          searchController.resetSearchState();
+        } catch (e) {
+          logDebug('重置搜索控制器状态失败: $e');
+        }
+
+        logErrorOnce(
+          '数据流加载失败: $error',
+          error: error,
+          stackTrace: stackTrace,
+          source: 'NoteListView',
+        );
+
+        final l10n = AppLocalizations.of(context);
+        if (_quotes.isEmpty) {
+          _updateState(() {
+            _isLoading = false;
+            _initialLoadErrorMessage = _resolveInitialLoadErrorMessage(
+              l10n,
+              error,
+            );
+          });
+        } else {
+          _updateState(() {
+            _isLoading = false;
+          });
+          _showErrorSnackBar(
+            _resolvePaginationSnackBarErrorMessage(l10n, error),
+          );
+        }
+      }
+    }
 
     _quotesSub = db
         .watchQuotes(
@@ -617,219 +857,28 @@ extension _NoteListDataStreamExtension on NoteListViewState {
     )
         .listen(
       (rawList) {
-        if (mounted) {
-          _dataStreamEventCount++;
-          final isLoadMorePage = _loadMoreAwaitingPage &&
-              (rawList.length > _loadMoreRequestStartCount ||
-                  rawList.length < NoteListViewState._pageSize);
-          // 门控用 `_loadMoreAwaitingPage`，理由同上面那条 listen。
-          final profilesLoadMore = _loadMoreAwaitingPage;
-          final list = _reuseUnchangedQuoteInstances(
-            rawList,
-            recordProfile: profilesLoadMore,
-          );
-          final bool dbHasMore = db.hasMoreQuotes;
-          final double? offsetBeforeUpdate =
-              pendingScrollToTop ? null : _safeScrollOffset;
-          // 同 _initializeDataStream：什么都没变的事件不重建整列表。
-          // 还等着归零时不能跳过——那一步要靠这次事件把新结果落地后再 jumpTo(0)。
-          final bool quotesUnchanged = !pendingScrollToTop &&
-              _initialLoadErrorMessage == null &&
-              list.isNotEmpty &&
-              _hasMore == dbHasMore &&
-              _isSameQuoteInstances(list);
-          if (quotesUnchanged) {
-            _isLoading = isLoadMorePage;
-          } else {
-            final oldLength = _quotes.length;
-            final canAppend = !pendingScrollToTop &&
-                oldLength > 0 &&
-                list.length > oldLength &&
-                _isAppendedQuoteList(list);
-            final applyStopwatch = Stopwatch()..start();
-            _updateState(() {
-              _initialLoadErrorMessage = null;
-              _quotes
-                ..clear()
-                ..addAll(list);
-              if (canAppend) {
-                _appendRowIndexByKey(list.skip(oldLength), oldLength);
-              } else {
-                _rebuildRowIndexByKey();
-              }
-              _hasMore = dbHasMore;
-              _isLoading = isLoadMorePage;
-              _pruneExpansionControllers();
-              _pruneSelectionToLoadedQuotes();
-            });
-            applyStopwatch.stop();
-            if (profilesLoadMore) {
-              NoteListLoadMoreProfile.recordApply(
-                applyStopwatch.elapsedMicroseconds,
-              );
-            }
-          }
-
-          // 筛选条件变化：新结果的第一次事件到达后回到顶部。
-          // 之前依赖 ListView 换 key 重建来隐式归零，现在列表常驻，需显式归零。
-          if (pendingScrollToTop) {
-            pendingScrollToTop = false;
-            // 结果集换了，旧的还原目标作废，否则回到顶部后又被拽回旧位置。
-            _cancelPendingScrollRestore();
-            final pos = _safeScrollPosition;
-            if (pos != null && pos.pixels != 0) {
-              pos.jumpTo(0);
-            }
-          }
-          if (_loadMorePerfRecording &&
-              (_quotes.length > _loadMorePerfStartCount || !_hasMore)) {
-            _markLoadMorePerfDataArrived();
-          }
-          if (isLoadMorePage) {
-            _settleLoadMoreGateAfterPage();
-          } else {
-            // 筛选/排序切换回到第一页后重新预取，让新结果集也覆盖首次快滑。
-            _scheduleIdlePrefetch();
-            // 只有结果集**真的换过**才把预热游标拨回开头。什么都没变的重复事件
-            // （watchQuotes 每次都重发整个累积列表）照样重置的话，游标会被反复
-            // 拽回 0，列表尾部的卡片可能永远等不到预热。
-            if (!quotesUnchanged) {
-              _resetIdleLayoutWarmup();
-              _scheduleIdleLayoutWarmup();
-            }
-          }
-          if (!quotesUnchanged) {
-            _scheduleExpandableQuoteCheck();
-          }
-
-          if (widget.onGuideTargetsReady != null) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (!mounted) return;
-              widget.onGuideTargetsReady!.call();
-            });
-          }
-
-          // 没有走"保留滚动位置"分支时，由通用锚点保护兜住列表变短造成的位移。
-          if (savedScrollOffset == null) {
-            _guardScrollAnchorAfterDataEvent(
-              quotesUnchanged ? null : offsetBeforeUpdate,
-            );
-          }
-
-          // Restore scroll position smoothly (only if preserveScrollPosition is true)
-          // 只在第一次数据到达时恢复一次；之后置 null 防止后续 stream 事件
-          // （如 load more）重复 animateTo，导致用户滑动时列表跳回旧位置。
-          if (savedScrollOffset != null &&
-              _scrollController.hasClients &&
-              _initialDataLoaded) {
-            final offsetToRestore = savedScrollOffset;
-            savedScrollOffset = null; // 立即置空，防止后续 stream 事件再次触发
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (offsetToRestore == null || !_scrollController.hasClients) {
-                return;
-              }
-              // 列表常驻，position 通常已经停在原偏移；只有新结果集变短被
-              // 夹紧时才会偏离。用 jumpTo 无动画纠正，避免任何可见位移。
-              final pos = _safeScrollPosition;
-              if (pos != null &&
-                  offsetToRestore <= pos.maxScrollExtent &&
-                  (pos.pixels - offsetToRestore).abs() > 0.5) {
-                pos.jumpTo(offsetToRestore);
-                logDebug('恢复滚动位置: $offsetToRestore', source: 'NoteListView');
-              }
-            });
-          }
-
-          // 重置滚动范围检查计数器
-          _scrollExtentCheckCounter = 0;
-
-          // 通知搜索控制器数据加载完成
-          try {
-            final searchController = Provider.of<NoteSearchController>(
-              context,
-              listen: false,
-            );
-            searchController.setSearchState(false);
-          } catch (e) {
-            logDebug('更新搜索控制器状态失败: $e');
-          }
-
-          if (!_initialDataLoaded) {
-            _completeInitialLoadIfNeeded();
-          }
-
-          // 清除搜索过渡动画状态，让列表从"更新中"淡入恢复到正常透明度
-          _setSearchUpdating(false);
-
-          logDebug(
-            '数据流更新完成，加载了 ${list.length} 条记录',
-            source: 'NoteListView',
-          );
+        if (!mounted) return;
+        if (!widget.isActive) {
+          _pendingInactiveStreamApply = () => handleUpdatedData(rawList);
+          return;
         }
+        handleUpdatedData(rawList);
       },
       onError: (Object error, StackTrace stackTrace) {
-        if (mounted) {
-          _initialLoadSafetyTimer?.cancel();
-          _initialLoadSafetyTimer = null;
-
-          if (!_isLifecycleActive && error is TimeoutException) {
-            if (!_initialDataLoaded) {
-              _initialLoadSuspendedByLifecycle = true;
-            }
-            _setSearchUpdating(false);
-            return;
-          }
-
-          if (_initialDataCompleter != null &&
-              !_initialDataCompleter!.isCompleted) {
-            _initialDataCompleter!.complete();
-          }
-
-          _setSearchUpdating(false); // 出错时也清除搜索过渡状态
-
-          // 重置搜索控制器状态
-          try {
-            final searchController = Provider.of<NoteSearchController>(
-              context,
-              listen: false,
-            );
-            searchController.resetSearchState();
-          } catch (e) {
-            logDebug('重置搜索控制器状态失败: $e');
-          }
-
-          logErrorOnce(
-            '数据流加载失败: $error',
-            error: error,
-            stackTrace: stackTrace,
-            source: 'NoteListView',
-          );
-
-          final l10n = AppLocalizations.of(context);
-          if (_quotes.isEmpty) {
-            _updateState(() {
-              _isLoading = false;
-              _initialLoadErrorMessage = _resolveInitialLoadErrorMessage(
-                l10n,
-                error,
-              );
-            });
-          } else {
-            _updateState(() {
-              _isLoading = false;
-            });
-            _showErrorSnackBar(
-              _resolvePaginationSnackBarErrorMessage(l10n, error),
-            );
-          }
+        if (!mounted) return;
+        if (!widget.isActive) {
+          _pendingInactiveStreamApply =
+              () => handleUpdatedError(error, stackTrace);
+          return;
         }
+        handleUpdatedError(error, stackTrace);
       },
     );
 
     if (!_initialDataLoaded) {
-      if (_isLifecycleActive) {
+      if (_isLifecycleActive && widget.isActive) {
         _scheduleInitialLoadSafetyTimer();
-      } else {
+      } else if (!_isLifecycleActive) {
         _initialLoadSuspendedByLifecycle = true;
       }
     }

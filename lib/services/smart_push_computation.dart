@@ -105,14 +105,11 @@ SmartPushFilterResult runSmartPushFilters(SmartPushFilterInput input) {
 /// Filters quotes from same month/day but an earlier year.
 List<Quote> filterYearAgoToday(List<Quote> notes, DateTime now) {
   return notes.where((note) {
-    try {
-      final noteDate = DateTime.parse(note.date);
-      return noteDate.month == now.month &&
-          noteDate.day == now.day &&
-          noteDate.year < now.year;
-    } catch (e) {
-      return false;
-    }
+    final noteDate = note.tryParsedDate;
+    if (noteDate == null) return false;
+    return noteDate.month == now.month &&
+        noteDate.day == now.day &&
+        noteDate.year < now.year;
   }).toList();
 }
 
@@ -121,31 +118,25 @@ List<Quote> filterSameTimeOfDay(List<Quote> notes, DateTime now) {
   final currentMinutes = now.hour * 60 + now.minute;
 
   return notes.where((note) {
-    try {
-      final noteDate = DateTime.parse(note.date);
-      final noteMinutes = noteDate.hour * 60 + noteDate.minute;
-      final diff = (currentMinutes - noteMinutes).abs();
-      return diff <= 30 &&
-          !(noteDate.year == now.year &&
-              noteDate.month == now.month &&
-              noteDate.day == now.day);
-    } catch (e) {
-      return false;
-    }
+    final noteDate = note.tryParsedDate;
+    if (noteDate == null) return false;
+    final noteMinutes = noteDate.hour * 60 + noteDate.minute;
+    final diff = (currentMinutes - noteMinutes).abs();
+    return diff <= 30 &&
+        !(noteDate.year == now.year &&
+            noteDate.month == now.month &&
+            noteDate.day == now.day);
   }).toList();
 }
 
 /// Filters quotes from same day in previous months.
 List<Quote> filterMonthAgoToday(List<Quote> notes, DateTime now) {
   return notes.where((note) {
-    try {
-      final noteDate = DateTime.parse(note.date);
-      return noteDate.day == now.day &&
-          (noteDate.year < now.year ||
-              (noteDate.year == now.year && noteDate.month < now.month));
-    } catch (e) {
-      return false;
-    }
+    final noteDate = note.tryParsedDate;
+    if (noteDate == null) return false;
+    return noteDate.day == now.day &&
+        (noteDate.year < now.year ||
+            (noteDate.year == now.year && noteDate.month < now.month));
   }).toList();
 }
 
@@ -153,14 +144,11 @@ List<Quote> filterMonthAgoToday(List<Quote> notes, DateTime now) {
 List<Quote> filterWeekAgoToday(List<Quote> notes, DateTime now) {
   final weekAgo = now.subtract(const Duration(days: 7));
   return notes.where((note) {
-    try {
-      final noteDate = DateTime.parse(note.date);
-      return noteDate.year == weekAgo.year &&
-          noteDate.month == weekAgo.month &&
-          noteDate.day == weekAgo.day;
-    } catch (e) {
-      return false;
-    }
+    final noteDate = note.tryParsedDate;
+    if (noteDate == null) return false;
+    return noteDate.year == weekAgo.year &&
+        noteDate.month == weekAgo.month &&
+        noteDate.day == weekAgo.day;
   }).toList();
 }
 
@@ -172,12 +160,9 @@ List<Quote> filterRandomMemory(
 ) {
   final sevenDaysAgo = now.subtract(const Duration(days: 7));
   final filtered = notes.where((note) {
-    try {
-      final noteDate = DateTime.parse(note.date);
-      return noteDate.isBefore(sevenDaysAgo);
-    } catch (e) {
-      return false;
-    }
+    final noteDate = note.tryParsedDate;
+    if (noteDate == null) return false;
+    return noteDate.isBefore(sevenDaysAgo);
   }).toList();
 
   filtered.shuffle(random);
@@ -245,6 +230,284 @@ double scoreSmartPushCandidate({
   return basePriority + engagementBonus + favoriteBonus;
 }
 
+class _DatedQuote {
+  final Quote note;
+  final DateTime date;
+  final int minuteOfDay;
+
+  _DatedQuote(this.note, this.date)
+      : minuteOfDay = date.hour * 60 + date.minute;
+
+  bool isHistoricalOn(DateTime now) => !(date.year == now.year &&
+      date.month == now.month &&
+      date.day == now.day);
+}
+
+/// 单次 O(N) 预索引的智能推送候选池，供一次预调度周期内跨多日多槽位零重复解析查询。
+///
+/// 保持与逐槽位调用 [filterYearAgoToday] / [filterMonthAgoToday] / [filterWeekAgoToday] /
+/// [filterSameLocationNotes] / [filterSameWeatherNotes] / [filterRandomMemory] /
+/// [filterSameTimeOfDay] 完全一致的候选顺序与 [Random] 调用序列。
+class SmartPushCandidateIndex {
+  final int totalCount;
+  final bool hasNullIdNote;
+  final String? _currentLocation;
+  final String? _currentWeather;
+  final Set<WeatherFilterType> _weatherFilters;
+  final List<_DatedQuote> _allDated = <_DatedQuote>[];
+  final Map<int, List<_DatedQuote>> _byMonthDay = <int, List<_DatedQuote>>{};
+  final Map<int, List<_DatedQuote>> _byDayOfMonth = <int, List<_DatedQuote>>{};
+  final List<_DatedQuote> _matchingLocationDated = <_DatedQuote>[];
+  final List<_DatedQuote> _matchingWeatherDated = <_DatedQuote>[];
+  bool _locationIndexed = false;
+  bool _weatherIndexed = false;
+
+  SmartPushCandidateIndex({
+    required List<Quote> notes,
+    String? currentLocation,
+    String? currentWeather,
+    Set<WeatherFilterType> weatherFilters = const {},
+    bool indexLocation = true,
+    bool indexWeather = true,
+  })  : totalCount = notes.length,
+        hasNullIdNote = notes.any((n) => n.id == null),
+        _currentLocation = currentLocation,
+        _currentWeather = currentWeather,
+        _weatherFilters = weatherFilters {
+    final targetDistrictLower =
+        indexLocation ? _resolveTargetDistrictLower(currentLocation) : null;
+    final hasTargetDistrict =
+        targetDistrictLower != null && targetDistrictLower.isNotEmpty;
+
+    final hasWeatherTypeFilters = indexWeather && weatherFilters.isNotEmpty;
+    final loweredWeatherKeywords = hasWeatherTypeFilters
+        ? _buildLoweredWeatherKeywords(weatherFilters)
+        : const <String>[];
+    final currentWeatherLower = (indexWeather &&
+            !hasWeatherTypeFilters &&
+            currentWeather != null &&
+            currentWeather.isNotEmpty)
+        ? currentWeather.toLowerCase()
+        : null;
+
+    for (final note in notes) {
+      final noteDate = note.tryParsedDate;
+      if (noteDate == null) continue;
+
+      final dated = _DatedQuote(note, noteDate);
+      _allDated.add(dated);
+      (_byMonthDay[noteDate.month * 32 + noteDate.day] ??= <_DatedQuote>[])
+          .add(dated);
+      (_byDayOfMonth[noteDate.day] ??= <_DatedQuote>[]).add(dated);
+
+      if (hasTargetDistrict &&
+          note.location != null &&
+          note.location!.isNotEmpty) {
+        if (extractNormalizedDistrict(note.location!) == targetDistrictLower) {
+          _matchingLocationDated.add(dated);
+        }
+      }
+
+      if (indexWeather) {
+        _matchAndRecordWeather(
+          dated,
+          hasWeatherTypeFilters: hasWeatherTypeFilters,
+          loweredWeatherKeywords: loweredWeatherKeywords,
+          currentWeatherLower: currentWeatherLower,
+        );
+      }
+    }
+    _locationIndexed = indexLocation;
+    _weatherIndexed = indexWeather;
+  }
+
+  static String? _resolveTargetDistrictLower(String? currentLocation) =>
+      (currentLocation != null && currentLocation.trim().isNotEmpty)
+          ? extractNormalizedDistrict(currentLocation)
+          : null;
+
+  static List<String> _buildLoweredWeatherKeywords(
+    Set<WeatherFilterType> weatherFilters,
+  ) =>
+      <String>[
+        for (final weatherType in weatherFilters)
+          for (final keyword in getWeatherKeywords(weatherType))
+            keyword.toLowerCase(),
+      ];
+
+  void _matchAndRecordWeather(
+    _DatedQuote dated, {
+    required bool hasWeatherTypeFilters,
+    required List<String> loweredWeatherKeywords,
+    required String? currentWeatherLower,
+  }) {
+    final rawWeather = dated.note.weather;
+    if (rawWeather == null || rawWeather.isEmpty) return;
+    final lowerWeather = rawWeather.toLowerCase();
+    if (hasWeatherTypeFilters) {
+      if (loweredWeatherKeywords.any(lowerWeather.contains)) {
+        _matchingWeatherDated.add(dated);
+      }
+    } else if (currentWeatherLower != null &&
+        weatherMatches(currentWeatherLower, lowerWeather)) {
+      _matchingWeatherDated.add(dated);
+    }
+  }
+
+  void _ensureLocationIndexed() {
+    if (_locationIndexed) return;
+    _locationIndexed = true;
+    final targetDistrictLower = _resolveTargetDistrictLower(_currentLocation);
+    if (targetDistrictLower == null || targetDistrictLower.isEmpty) return;
+    for (final dated in _allDated) {
+      final location = dated.note.location;
+      if (location != null &&
+          location.isNotEmpty &&
+          extractNormalizedDistrict(location) == targetDistrictLower) {
+        _matchingLocationDated.add(dated);
+      }
+    }
+  }
+
+  void _ensureWeatherIndexed() {
+    if (_weatherIndexed) return;
+    _weatherIndexed = true;
+    final hasWeatherTypeFilters = _weatherFilters.isNotEmpty;
+    final loweredWeatherKeywords = hasWeatherTypeFilters
+        ? _buildLoweredWeatherKeywords(_weatherFilters)
+        : const <String>[];
+    final currentWeather = _currentWeather;
+    final currentWeatherLower = (!hasWeatherTypeFilters &&
+            currentWeather != null &&
+            currentWeather.isNotEmpty)
+        ? currentWeather.toLowerCase()
+        : null;
+    if (!hasWeatherTypeFilters && currentWeatherLower == null) return;
+    for (final dated in _allDated) {
+      _matchAndRecordWeather(
+        dated,
+        hasWeatherTypeFilters: hasWeatherTypeFilters,
+        loweredWeatherKeywords: loweredWeatherKeywords,
+        currentWeatherLower: currentWeatherLower,
+      );
+    }
+  }
+
+  List<Quote> yearAgoToday(DateTime now) {
+    final bucket = _byMonthDay[now.month * 32 + now.day];
+    if (bucket == null || bucket.isEmpty) return const <Quote>[];
+    return <Quote>[
+      for (final d in bucket)
+        if (d.date.year < now.year) d.note,
+    ];
+  }
+
+  List<Quote> monthAgoToday(DateTime now) {
+    final bucket = _byDayOfMonth[now.day];
+    if (bucket == null || bucket.isEmpty) return const <Quote>[];
+    return <Quote>[
+      for (final d in bucket)
+        if (d.date.year < now.year ||
+            (d.date.year == now.year && d.date.month < now.month))
+          d.note,
+    ];
+  }
+
+  List<Quote> weekAgoToday(DateTime now) {
+    final weekAgo = now.subtract(const Duration(days: 7));
+    final bucket = _byMonthDay[weekAgo.month * 32 + weekAgo.day];
+    if (bucket == null || bucket.isEmpty) return const <Quote>[];
+    return <Quote>[
+      for (final d in bucket)
+        if (d.date.year == weekAgo.year) d.note,
+    ];
+  }
+
+  int countSameLocationNotes(DateTime now) {
+    _ensureLocationIndexed();
+    if (_matchingLocationDated.isEmpty) return 0;
+    var count = 0;
+    for (final d in _matchingLocationDated) {
+      if (d.isHistoricalOn(now)) count++;
+    }
+    return count;
+  }
+
+  List<Quote> sameLocationNotes(DateTime now) {
+    _ensureLocationIndexed();
+    if (_matchingLocationDated.isEmpty) return const <Quote>[];
+    return <Quote>[
+      for (final d in _matchingLocationDated)
+        if (d.isHistoricalOn(now)) d.note,
+    ];
+  }
+
+  List<Quote> sameWeatherNotes(DateTime now) {
+    _ensureWeatherIndexed();
+    if (_matchingWeatherDated.isEmpty) return const <Quote>[];
+    return <Quote>[
+      for (final d in _matchingWeatherDated)
+        if (d.isHistoricalOn(now)) d.note,
+    ];
+  }
+
+  List<Quote> randomMemory(DateTime now, Random random) {
+    if (_allDated.isEmpty) return const <Quote>[];
+    final sevenDaysAgo = now.subtract(const Duration(days: 7));
+    final filtered = <Quote>[
+      for (final d in _allDated)
+        if (d.date.isBefore(sevenDaysAgo)) d.note,
+    ];
+    filtered.shuffle(random);
+    return filtered.take(5).toList();
+  }
+
+  List<Quote> sameTimeOfDay(DateTime now) {
+    if (_allDated.isEmpty) return const <Quote>[];
+    final currentMinutes = now.hour * 60 + now.minute;
+    return <Quote>[
+      for (final d in _allDated)
+        if ((currentMinutes - d.minuteOfDay).abs() <= 30 &&
+            d.isHistoricalOn(now))
+          d.note,
+    ];
+  }
+
+  List<TypedSmartPushCandidate> buildTypedCandidates({
+    required DateTime now,
+    required Set<PastNoteType> enabledPastNoteTypes,
+    required Set<String> recentPushedIds,
+    required Random random,
+    Set<String> strictExcludedIds = const {},
+    List<String> requiredTagIds = const [],
+    Map<String, double>? smartContentTypeScores,
+  }) {
+    final locationNotes =
+        enabledPastNoteTypes.contains(PastNoteType.sameLocation)
+            ? sameLocationNotes(now)
+            : const <Quote>[];
+    final weatherNotes = enabledPastNoteTypes.contains(PastNoteType.sameWeather)
+        ? sameWeatherNotes(now)
+        : const <Quote>[];
+
+    return _assembleTypedCandidates(
+      totalNoteCount: totalCount,
+      now: now,
+      enabledPastNoteTypes: enabledPastNoteTypes,
+      recentPushedIds: recentPushedIds,
+      random: random,
+      strictExcludedIds: strictExcludedIds,
+      requiredTagIds: requiredTagIds,
+      smartContentTypeScores: smartContentTypeScores,
+      yearAgoSource: () => yearAgoToday(now),
+      monthAgoSource: () => monthAgoToday(now),
+      weekAgoSource: () => weekAgoToday(now),
+      locationSource: () => locationNotes,
+      weatherSource: () => weatherNotes,
+    );
+  }
+}
+
 List<TypedSmartPushCandidate> buildTypedCandidates({
   required List<Quote> notes,
   required DateTime now,
@@ -257,6 +520,43 @@ List<TypedSmartPushCandidate> buildTypedCandidates({
   String? currentWeather,
   Set<WeatherFilterType> weatherFilters = const {},
   Map<String, double>? smartContentTypeScores,
+}) {
+  return _assembleTypedCandidates(
+    totalNoteCount: notes.length,
+    now: now,
+    enabledPastNoteTypes: enabledPastNoteTypes,
+    recentPushedIds: recentPushedIds,
+    random: random,
+    strictExcludedIds: strictExcludedIds,
+    requiredTagIds: requiredTagIds,
+    smartContentTypeScores: smartContentTypeScores,
+    yearAgoSource: () => filterYearAgoToday(notes, now),
+    monthAgoSource: () => filterMonthAgoToday(notes, now),
+    weekAgoSource: () => filterWeekAgoToday(notes, now),
+    locationSource: () => filterSameLocationNotes(notes, now, currentLocation),
+    weatherSource: () => filterSameWeatherNotes(
+      notes,
+      now,
+      currentWeather: currentWeather,
+      weatherFilters: weatherFilters,
+    ),
+  );
+}
+
+List<TypedSmartPushCandidate> _assembleTypedCandidates({
+  required int totalNoteCount,
+  required DateTime now,
+  required Set<PastNoteType> enabledPastNoteTypes,
+  required Set<String> recentPushedIds,
+  required Random random,
+  required Set<String> strictExcludedIds,
+  required List<String> requiredTagIds,
+  required Map<String, double>? smartContentTypeScores,
+  required List<Quote> Function() yearAgoSource,
+  required List<Quote> Function() monthAgoSource,
+  required List<Quote> Function() weekAgoSource,
+  required List<Quote> Function() locationSource,
+  required List<Quote> Function() weatherSource,
 }) {
   final candidatesById = <String, TypedSmartPushCandidate>{};
 
@@ -316,9 +616,9 @@ List<TypedSmartPushCandidate> buildTypedCandidates({
   if (enabledPastNoteTypes.contains(PastNoteType.yearAgoToday)) {
     addCandidate(
       'yearAgoToday',
-      filterYearAgoToday(notes, now),
+      yearAgoSource(),
       (note) {
-        final noteDate = DateTime.tryParse(note.date);
+        final noteDate = note.tryParsedDate;
         final years = noteDate != null ? now.year - noteDate.year : 1;
         return '📅 $years年前的今天';
       },
@@ -329,9 +629,9 @@ List<TypedSmartPushCandidate> buildTypedCandidates({
   if (enabledPastNoteTypes.contains(PastNoteType.monthAgoToday)) {
     addCandidate(
       'monthAgoToday',
-      filterMonthAgoToday(notes, now),
+      monthAgoSource(),
       (note) {
-        final noteDate = DateTime.tryParse(note.date);
+        final noteDate = note.tryParsedDate;
         final monthsDiff = noteDate == null
             ? 1
             : (now.year - noteDate.year) * 12 + (now.month - noteDate.month);
@@ -344,17 +644,17 @@ List<TypedSmartPushCandidate> buildTypedCandidates({
   if (enabledPastNoteTypes.contains(PastNoteType.weekAgoToday)) {
     addCandidate(
       'weekAgoToday',
-      filterWeekAgoToday(notes, now),
+      weekAgoSource(),
       (_) => pickWeekAgoTodayTitle(random),
       55, // 上调
     );
   }
 
   if (enabledPastNoteTypes.contains(PastNoteType.sameLocation)) {
-    final locationNotes = filterSameLocationNotes(notes, now, currentLocation);
+    final locationNotes = locationSource();
     // 动态评分：该地点笔记占比越低（故地重游），priority 越高
     final locationPriority =
-        calcLocationPriority(locationNotes.length, notes.length);
+        calcLocationPriority(locationNotes.length, totalNoteCount);
     addCandidate(
       'sameLocation',
       locationNotes,
@@ -366,12 +666,7 @@ List<TypedSmartPushCandidate> buildTypedCandidates({
   if (enabledPastNoteTypes.contains(PastNoteType.sameWeather)) {
     addCandidate(
       'sameWeather',
-      filterSameWeatherNotes(
-        notes,
-        now,
-        currentWeather: currentWeather,
-        weatherFilters: weatherFilters,
-      ),
+      weatherSource(),
       (_) => '🌤️ 同样的天气',
       40, // 下调：触发率高但情境相关性弱
     );
@@ -401,17 +696,17 @@ List<Quote> filterSameLocationNotes(
     return [];
   }
 
-  final currentDistrict = extractDistrict(currentLocation);
-  if (currentDistrict == null || currentDistrict.isEmpty) {
+  final currentDistrictLower = extractNormalizedDistrict(currentLocation);
+  if (currentDistrictLower == null || currentDistrictLower.isEmpty) {
     return [];
   }
 
   return notes.where((note) {
     if (!_isHistoricalNote(note, now)) return false;
     if (note.location == null || note.location!.isEmpty) return false;
-    final noteDistrict = extractDistrict(note.location!);
-    return noteDistrict != null &&
-        noteDistrict.toLowerCase() == currentDistrict.toLowerCase();
+    final noteDistrictLower = extractNormalizedDistrict(note.location!);
+    return noteDistrictLower != null &&
+        noteDistrictLower == currentDistrictLower;
   }).toList();
 }
 
@@ -422,16 +717,19 @@ List<Quote> filterSameWeatherNotes(
   Set<WeatherFilterType> weatherFilters = const {},
 }) {
   final filteredByWeatherType = weatherFilters.isNotEmpty
-      ? notes.where((note) {
-          if (!_isHistoricalNote(note, now)) return false;
-          if (note.weather == null || note.weather!.isEmpty) return false;
-          final lowerWeather = note.weather!.toLowerCase();
-          return weatherFilters.any((weatherType) {
-            return getWeatherKeywords(weatherType).any(
-              (keyword) => lowerWeather.contains(keyword.toLowerCase()),
-            );
-          });
-        }).toList()
+      ? () {
+          final loweredKeywords = <String>[
+            for (final weatherType in weatherFilters)
+              for (final keyword in getWeatherKeywords(weatherType))
+                keyword.toLowerCase(),
+          ];
+          return notes.where((note) {
+            if (!_isHistoricalNote(note, now)) return false;
+            if (note.weather == null || note.weather!.isEmpty) return false;
+            final lowerWeather = note.weather!.toLowerCase();
+            return loweredKeywords.any(lowerWeather.contains);
+          }).toList();
+        }()
       : null;
 
   if (filteredByWeatherType != null) {
@@ -450,7 +748,12 @@ List<Quote> filterSameWeatherNotes(
   }).toList();
 }
 
-String? extractDistrict(String location) {
+final RegExp _districtRegex = RegExp(r'([^省市县]+(?:区|县|市))');
+const int _maxDistrictCacheEntries = 512;
+final Map<String, String?> _districtCache = <String, String?>{};
+final Map<String, String?> _normalizedDistrictCache = <String, String?>{};
+
+String? _computeDistrictUncached(String location) {
   if (location.contains(',')) {
     final parts = location.split(',');
     if (parts.length >= 4 && parts[3].trim().isNotEmpty) {
@@ -468,12 +771,36 @@ String? extractDistrict(String location) {
     }
   }
 
-  final districtMatch = RegExp(r'([^省市县]+(?:区|县|市))').firstMatch(location);
+  final districtMatch = _districtRegex.firstMatch(location);
   if (districtMatch != null) {
     return districtMatch.group(1);
   }
 
   return location;
+}
+
+String? extractDistrict(String location) {
+  if (_districtCache.containsKey(location)) {
+    return _districtCache[location];
+  }
+  final extracted = _computeDistrictUncached(location);
+  if (_districtCache.length >= _maxDistrictCacheEntries) {
+    _districtCache.remove(_districtCache.keys.first);
+  }
+  _districtCache[location] = extracted;
+  return extracted;
+}
+
+String? extractNormalizedDistrict(String location) {
+  if (_normalizedDistrictCache.containsKey(location)) {
+    return _normalizedDistrictCache[location];
+  }
+  final normalized = extractDistrict(location)?.toLowerCase();
+  if (_normalizedDistrictCache.length >= _maxDistrictCacheEntries) {
+    _normalizedDistrictCache.remove(_normalizedDistrictCache.keys.first);
+  }
+  _normalizedDistrictCache[location] = normalized;
+  return normalized;
 }
 
 List<String> getWeatherKeywords(WeatherFilterType type) {
@@ -516,14 +843,11 @@ bool weatherMatches(String current, String target) {
 }
 
 bool _isHistoricalNote(Quote note, DateTime now) {
-  try {
-    final noteDate = DateTime.parse(note.date);
-    return !(noteDate.year == now.year &&
-        noteDate.month == now.month &&
-        noteDate.day == now.day);
-  } catch (_) {
-    return false;
-  }
+  final noteDate = note.tryParsedDate;
+  if (noteDate == null) return false;
+  return !(noteDate.year == now.year &&
+      noteDate.month == now.month &&
+      noteDate.day == now.day);
 }
 
 /// yearAgoToday 标题候选池（随机轮换）

@@ -89,6 +89,7 @@ class NoteListView extends StatefulWidget {
   final GlobalKey? foldToggleGuideKey; // 功能引导：折叠/展开区域 Key
   final VoidCallback? onGuideTargetsReady; // 功能引导：目标就绪回调
   final ValueChanged<bool>? onSelectionModeChanged; // 多选模式状态变更回调
+  final bool isActive; // 当前页面是否处于前台可见标签页
 
   const NoteListView({
     super.key,
@@ -116,6 +117,7 @@ class NoteListView extends StatefulWidget {
     this.foldToggleGuideKey,
     this.onGuideTargetsReady,
     this.onSelectionModeChanged,
+    this.isActive = true,
   });
 
   @override
@@ -353,10 +355,22 @@ class NoteListViewState extends State<NoteListView>
   // 让首次快速下滑不在滚动帧内触发分页（数据事件→整列表重建的级联）。
   Timer? _idlePrefetchTimer;
   static const int _idlePrefetchTargetItems = 120;
+  bool _pendingIdlePrefetchOnActive = false;
 
   // 空闲预热：趁列表静止把「卡片首次布局才做」的测量提前算好，见
   // note_list/note_list_warmup.dart。
   Timer? _idleWarmupTimer;
+  bool _pendingIdleWarmupOnActive = false;
+  bool _pendingResumeRefreshOnActive = false;
+  bool _scrollListenerAttached = false;
+  VoidCallback? _pendingInactiveStreamApply;
+  bool _pendingStreamResubscribeOnActive = false;
+  String? _subscribedSearchQuery;
+  List<String>? _subscribedTagIds;
+  List<String>? _subscribedWeathers;
+  List<String>? _subscribedDayPeriods;
+  String? _subscribedSortType;
+  bool? _subscribedSortAscending;
 
   /// 这一轮从视口所在那条向两边扩散地暖，而不是从索引 0 一路往下。
   /// 2026-08-23 的日志里用户停在第 45~72 条，预热的进度却是 `23/121` ——
@@ -469,6 +483,7 @@ class NoteListViewState extends State<NoteListView>
   bool _initialDataLoaded = false; // 标记是否已收到首批数据（后续用于启用自动滚动）
   bool _isAutoScrolling = false; // 当前是否有程序驱动的滚动动画
   bool _isInitializing = true; // 标记是否正在初始化，避免冷启动滚动冲突
+  Timer? _initialScrollGuardTimer;
 
   // 开发者模式：首次打开后首次手势滑动性能监测（非首帧）
   bool _perfTimingsCallbackAttached = false;
@@ -693,8 +708,10 @@ class NoteListViewState extends State<NoteListView>
     // 添加焦点节点监听器，用于Web平台的焦点管理
     _searchFocusNode.addListener(_onFocusChanged);
 
-    // 添加滚动控制器监听器，用于检测用户滑动状态
-    _scrollController.addListener(_onScroll);
+    // 添加滚动控制器监听器，用于检测用户滑动状态（仅在前台可见标签页附加）
+    if (widget.isActive) {
+      _attachScrollListener();
+    }
 
     _selectionController.isSelectionModeListenable
         .addListener(_handleSelectionModeChanged);
@@ -765,9 +782,21 @@ class NoteListViewState extends State<NoteListView>
     _searchFocusNode.unfocus(disposition: UnfocusDisposition.scope);
   }
 
+  void _attachScrollListener() {
+    if (_scrollListenerAttached) return;
+    _scrollController.addListener(_onScroll);
+    _scrollListenerAttached = true;
+  }
+
+  void _detachScrollListener() {
+    if (!_scrollListenerAttached) return;
+    _scrollController.removeListener(_onScroll);
+    _scrollListenerAttached = false;
+  }
+
   /// 滚动监听器，用于检测用户滑动状态
   void _onScroll() {
-    if (!mounted || !_scrollController.hasClients) return;
+    if (!mounted || !widget.isActive || !_scrollController.hasClients) return;
 
     // 性能优化：增加阈值判断，避免微小滚动触发逻辑
     final currentOffset = _safeScrollOffset;
@@ -952,15 +981,100 @@ class NoteListViewState extends State<NoteListView>
                 widget.selectedDayPeriods,
               );
 
-      // 更新流订阅，传入是否仅为排序变化
-      _updateStreamSubscription(
-        preserveScrollPosition:
-            _initialDataLoaded && (isOnlySortChange || isSearchChange),
-        isSearchUpdate: isSearchChange,
-        resetScrollToTop: isFilterChange && !isSearchChange,
-      );
+      if (!widget.isActive) {
+        _pendingStreamResubscribeOnActive = true;
+      } else {
+        // 更新流订阅，传入是否仅为排序变化
+        _updateStreamSubscription(
+          preserveScrollPosition:
+              _initialDataLoaded && (isOnlySortChange || isSearchChange),
+          isSearchUpdate: isSearchChange,
+          resetScrollToTop: isFilterChange && !isSearchChange,
+        );
+      }
     } else if (shouldUpdate) {
       logDebug('跳过更新：数据库服务尚未完成初始化', source: 'NoteListView');
+    }
+
+    if (oldWidget.isActive && !widget.isActive) {
+      _detachScrollListener();
+      _initialLoadSafetyTimer?.cancel();
+      _initialLoadSafetyTimer = null;
+      if (_idlePrefetchTimer?.isActive ?? false) {
+        _idlePrefetchTimer?.cancel();
+        _pendingIdlePrefetchOnActive = true;
+      }
+      if (_idleWarmupTimer?.isActive ?? false) {
+        _idleWarmupTimer?.cancel();
+        _pendingIdleWarmupOnActive = true;
+      }
+    } else if (!oldWidget.isActive && widget.isActive) {
+      _attachScrollListener();
+      if (_pendingStreamResubscribeOnActive) {
+        _pendingStreamResubscribeOnActive = false;
+        final pendingApply = _pendingInactiveStreamApply;
+        _pendingInactiveStreamApply = null;
+        final prevSearch = NoteListViewState._normalizeSearchQuery(
+          _subscribedSearchQuery ?? oldWidget.searchQuery,
+        );
+        final nextSearch = NoteListViewState._normalizeSearchQuery(
+          widget.searchQuery,
+        );
+        final prevTags = _subscribedTagIds ?? oldWidget.selectedTagIds;
+        final prevWeathers = _subscribedWeathers ?? oldWidget.selectedWeathers;
+        final prevDayPeriods =
+            _subscribedDayPeriods ?? oldWidget.selectedDayPeriods;
+        final prevSortType = _subscribedSortType ?? oldWidget.sortType;
+        final prevSortAsc = _subscribedSortAscending ?? oldWidget.sortAscending;
+
+        final isSearchChange = prevSearch != nextSearch;
+        final isFilterChange =
+            !_areListsEqual(prevTags, widget.selectedTagIds) ||
+                !_areListsEqual(prevWeathers, widget.selectedWeathers) ||
+                !_areListsEqual(prevDayPeriods, widget.selectedDayPeriods);
+        final isOnlySortChange = !isSearchChange &&
+            !isFilterChange &&
+            (prevSortType != widget.sortType ||
+                prevSortAsc != widget.sortAscending);
+        final stillNeedsResubscribe = isSearchChange ||
+            isFilterChange ||
+            prevSortType != widget.sortType ||
+            prevSortAsc != widget.sortAscending;
+
+        if (stillNeedsResubscribe) {
+          _updateStreamSubscription(
+            preserveScrollPosition:
+                _initialDataLoaded && (isOnlySortChange || isSearchChange),
+            isSearchUpdate: isSearchChange,
+            resetScrollToTop: isFilterChange && !isSearchChange,
+          );
+        } else if (pendingApply != null) {
+          pendingApply();
+        }
+      } else if (_pendingInactiveStreamApply != null) {
+        final apply = _pendingInactiveStreamApply!;
+        _pendingInactiveStreamApply = null;
+        apply();
+      }
+      if (!_initialDataLoaded &&
+          !_waitingForServices &&
+          _quotesSub != null &&
+          _isLifecycleActive &&
+          _initialLoadSafetyTimer == null) {
+        _scheduleInitialLoadSafetyTimer();
+      }
+      if (_pendingResumeRefreshOnActive) {
+        _pendingResumeRefreshOnActive = false;
+        _performResumeDatabaseRecovery();
+      }
+      if (_pendingIdlePrefetchOnActive) {
+        _pendingIdlePrefetchOnActive = false;
+        _scheduleIdlePrefetch();
+      }
+      if (_pendingIdleWarmupOnActive) {
+        _pendingIdleWarmupOnActive = false;
+        _scheduleIdleLayoutWarmup();
+      }
     }
   }
 
@@ -1002,6 +1116,30 @@ class NoteListViewState extends State<NoteListView>
     }
 
     _isLifecycleActive = true;
+    if (!widget.isActive) {
+      _pendingResumeRefreshOnActive = true;
+      _idleWarmupPrecachedKeys.clear();
+      _restartIdleLayoutWarmupPass();
+      _idleWarmupTimer?.cancel();
+      _pendingIdleWarmupOnActive = true;
+      return;
+    }
+
+    _pendingResumeRefreshOnActive = false;
+    _performResumeDatabaseRecovery();
+
+    // 后台例行 trim 现在只把 imageCache **淘汰**到一个小额度而不是清空
+    // （见 [AppWidgetsBinding]），但额度之外的那些还是掉了；用户回来往回滑，
+    // 越过那条线的照片照样会变灰重解一次。测量缓存这时是完整的，所以重走一遍预热
+    // 几乎只花 precache 的钱，而且是从视口开始走的：正看着的那几张先回来。
+    //
+    // 去重集合必须一起清，否则「暖过了」的记号会让这些图永远等不到第二次预解码。
+    _idleWarmupPrecachedKeys.clear();
+    _restartIdleLayoutWarmupPass();
+    _scheduleIdleLayoutWarmup();
+  }
+
+  void _performResumeDatabaseRecovery() {
     final db = _databaseService;
     if (!_initialDataLoaded && _initialLoadSuspendedByLifecycle) {
       if (!_waitingForServices && db != null && db.isInitialized) {
@@ -1038,16 +1176,6 @@ class NoteListViewState extends State<NoteListView>
       );
       db.refreshQuotes();
     }
-
-    // 后台例行 trim 现在只把 imageCache **淘汰**到一个小额度而不是清空
-    // （见 [AppWidgetsBinding]），但额度之外的那些还是掉了；用户回来往回滑，
-    // 越过那条线的照片照样会变灰重解一次。测量缓存这时是完整的，所以重走一遍预热
-    // 几乎只花 precache 的钱，而且是从视口开始走的：正看着的那几张先回来。
-    //
-    // 去重集合必须一起清，否则「暖过了」的记号会让这些图永远等不到第二次预解码。
-    _idleWarmupPrecachedKeys.clear();
-    _restartIdleLayoutWarmupPass();
-    _scheduleIdleLayoutWarmup();
   }
 
   @override
@@ -1073,7 +1201,7 @@ class NoteListViewState extends State<NoteListView>
 
     // 清理滚动控制器和监听器
     try {
-      _scrollController.removeListener(_onScroll);
+      _detachScrollListener();
       _scrollController.dispose();
     } catch (e) {
       logDebug('清理滚动控制器时出错: $e');
@@ -1102,6 +1230,7 @@ class NoteListViewState extends State<NoteListView>
     _searchUpdatingTimer?.cancel(); // 清理搜索过渡动画安全定时器
     _searchDimTimer?.cancel(); // 清理延迟变淡定时器
     _initialLoadSafetyTimer?.cancel(); // 清理首次加载安全超时
+    _initialScrollGuardTimer?.cancel();
     _firstOpenScrollStopTimer?.cancel();
     _loadMorePerfStopTimer?.cancel();
     _loadMoreSettleTimer?.cancel();

@@ -1343,13 +1343,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();
 
-    // Even after the debounced database reload completes, no background AI insight request was fired
-    expect(database.queryCount, 2);
+    // While ExplorePage is hidden (TickerMode disabled), both the DB reload and AI insight stay deferred
+    expect(database.queryCount, 1);
     expect(aiService.reportInsightCalls, 1);
 
-    // Returning to Explore tab runs the deferred insight once
+    // Returning to Explore tab flushes the deferred DB reload and runs insight once
     tabIndex.value = 1;
     await tester.pumpAndSettle();
+    expect(database.queryCount, 2);
     expect(aiService.reportInsightCalls, 2);
     expect(find.textContaining('来自 网关B 的周期洞察 #2'), findsOneWidget);
   });
@@ -1446,5 +1447,94 @@ void main() {
     expect(insights.recordedInsights, hasLength(1));
     expect(insights.recordedInsights.single.insight, '新的月度洞察全文');
     expect(insights.recordedInsights.single.periodType, 'month');
+  });
+
+  testWidgets(
+      'defers database reloads and cancels in-flight insight stream while inactive, resuming on reactivation',
+      (tester) async {
+    const gatewayA = AIProviderSettings(
+      id: 'p_gateway_a',
+      name: '网关A',
+      apiUrl: 'https://gateway-a.example/v1',
+      model: 'gpt-4o-mini',
+    );
+    final settings = _AiSignatureSettingsService(
+      const MultiAISettings(
+        providers: [gatewayA],
+        currentProviderId: 'p_gateway_a',
+      ),
+    );
+    final database = _CountingPeriodDatabaseService();
+    final insights = _RecordingInsightHistoryService(settingsService: settings);
+    final aiService = _ControllableReportInsightAIService(
+      settingsService: settings,
+    );
+    final isActive = ValueNotifier<bool>(true);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<SettingsService>.value(value: settings),
+          ChangeNotifierProvider<DatabaseService>.value(value: database),
+          ChangeNotifierProvider<InsightHistoryService>.value(value: insights),
+          ChangeNotifierProvider<AIService>.value(value: aiService),
+        ],
+        child: MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ValueListenableBuilder<bool>(
+            valueListenable: isActive,
+            builder: (_, active, __) => ExplorePage(isActive: active),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(database.queryCount, 1);
+    expect(aiService.reportInsightCalls, 1);
+    final firstController = aiService.controllers.single;
+    firstController.add('第一段洞察');
+    await tester.pump(const Duration(milliseconds: 150));
+
+    // Trigger a DB change (<300ms debounce) right before switching away from Explore
+    database.notifyDataChanged();
+    await tester.pump(const Duration(milliseconds: 100));
+    isActive.value = false;
+    await tester.pump();
+
+    // Active insight stream must be cancelled immediately when leaving Explore
+    expect(firstController.hasListener, isFalse);
+
+    // Further DB notifications while inactive must not query immediately even past debounce
+    database.notifyDataChanged();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(database.queryCount, 1);
+    expect(aiService.reportInsightCalls, 1);
+
+    // Returning to Explore flushes the deferred reload and restarts insight generation
+    isActive.value = true;
+    await tester.pump();
+    await tester.pump();
+
+    expect(database.queryCount, 2);
+    expect(aiService.reportInsightCalls, 2);
+    final secondController = aiService.controllers.last;
+    secondController.add('激活后重生成的洞察');
+    unawaited(secondController.close());
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pumpAndSettle();
+
+    expect(find.text('激活后重生成的洞察'), findsOneWidget);
+
+    // Completed insight must not be invalidated when switching away and back
+    isActive.value = false;
+    await tester.pump();
+    isActive.value = true;
+    await tester.pump();
+    expect(aiService.reportInsightCalls, 2);
+    expect(find.text('激活后重生成的洞察'), findsOneWidget);
   });
 }
