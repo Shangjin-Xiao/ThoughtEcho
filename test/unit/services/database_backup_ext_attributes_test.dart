@@ -923,5 +923,65 @@ void main() {
         isTrue,
       );
     });
+
+    test('晋升失败的扩展字段日志使用脱敏占位符，不泄漏隐私或正文原值', () async {
+      final logService = _RecordingLogService();
+      AppLogger.serviceForTesting = logService;
+      addTearDown(AppLogger.initialize);
+
+      const secretContent = 'SECRET_CONTENT_LIST_SHOULD_NOT_LEAK';
+      const secretAiAnalysis = 'SECRET_AI_ANALYSIS_MAP_SHOULD_NOT_LEAK';
+      const secretLocation = 'SECRET_LOCATION_LIST_SHOULD_NOT_LEAK';
+
+      final fullImportData = {
+        'schema_version': 22,
+        'categories': <Map<String, dynamic>>[],
+        'quotes': [
+          {
+            'id': 'q-full-redact-promoted',
+            'content': null,
+            'delta_content': jsonEncode([
+              {'insert': '从 delta 恢复的正文\n'},
+            ]),
+            'date': '2026-12-01T09:00:00.000Z',
+            'ext_attributes': jsonEncode({
+              'content': [secretContent],
+              'ai_analysis': {'summary': secretAiAnalysis},
+            }),
+          },
+        ],
+      };
+
+      final stats = await backupService.importDataFromMap(db, fullImportData);
+      expect(stats.sanitizedFields, equals(2));
+
+      final lwwBackup = {
+        'schema_version': 22,
+        'categories': <Map<String, dynamic>>[],
+        'quotes': [
+          {
+            'id': 'q-lww-redact-promoted',
+            'content': '正常正文',
+            'date': '2026-12-01T09:00:00.000Z',
+            'last_modified': '2026-12-02T09:00:00.000Z',
+            'location': null,
+            'ext_attributes': jsonEncode({
+              'location': [secretLocation],
+            }),
+          },
+        ],
+      };
+
+      final report = await backupService.importDataWithLWWMerge(db, lwwBackup);
+      expect(report.sanitizedFields, equals(1));
+
+      final combinedWarnings = logService.warnings.join('\n');
+      expect(combinedWarnings, contains('content=[已隐藏]'));
+      expect(combinedWarnings, contains('ai_analysis=[已隐藏]'));
+      expect(combinedWarnings, contains('location=[已隐藏]'));
+      expect(combinedWarnings, isNot(contains(secretContent)));
+      expect(combinedWarnings, isNot(contains(secretAiAnalysis)));
+      expect(combinedWarnings, isNot(contains(secretLocation)));
+    });
   });
 }

@@ -1097,7 +1097,7 @@ class DatabaseBackupService {
           if (coerced != null) {
             quoteData[key] = coerced;
           } else if (entry.value != null) {
-            sanitized[key] = entry.value;
+            sanitized[key] = '[已隐藏]';
           }
         }
         promoted = true;
