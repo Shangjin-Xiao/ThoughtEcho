@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:meta/meta.dart';
+
 import '../utils/quill_delta_builder.dart';
 import '../utils/string_utils.dart';
 
@@ -82,10 +84,36 @@ class Quote {
   DateTime? _cachedParsedDate;
   bool _parsedDateAttempted = false;
 
+  static int _debugDateParseCount = 0;
+
+  @visibleForTesting
+  static int get debugDateParseCountForTest => _debugDateParseCount;
+
+  @visibleForTesting
+  static void resetDebugDateParseCountForTest() {
+    _debugDateParseCount = 0;
+  }
+
+  @visibleForTesting
+  bool get hasCachedParsedDateForTest =>
+      _parsedDateAttempted && _cachedParsedDate != null;
+
+  static DateTime? _tryParseDateWithTelemetry(String raw) {
+    assert(() {
+      _debugDateParseCount++;
+      return true;
+    }());
+    return DateTime.tryParse(raw);
+  }
+
   /// 预解析的创建日期（懒加载缓存，避免 build 阶段重复 DateTime.parse）
   DateTime get parsedDate {
     final cached = _cachedParsedDate;
     if (cached != null) return cached;
+    assert(() {
+      _debugDateParseCount++;
+      return true;
+    }());
     final parsed = DateTime.parse(date);
     _cachedParsedDate = parsed;
     _parsedDateAttempted = true;
@@ -96,7 +124,7 @@ class Quote {
   DateTime? get tryParsedDate {
     if (_parsedDateAttempted) return _cachedParsedDate;
     _parsedDateAttempted = true;
-    _cachedParsedDate = DateTime.tryParse(date);
+    _cachedParsedDate = _tryParseDateWithTelemetry(date);
     return _cachedParsedDate;
   }
 
@@ -197,7 +225,8 @@ class Quote {
       throw ArgumentError('笔记内容无效：内容不能为空且不能超过10000字符');
     }
 
-    if (!isValidDate(date)) {
+    final parsedDate = _tryParseDateWithTelemetry(date);
+    if (parsedDate == null) {
       throw ArgumentError('日期格式无效：$date');
     }
 
@@ -236,7 +265,9 @@ class Quote {
       favoriteCount: favoriteCount, // 新增：心形点击次数
       isDeleted: isDeleted,
       deletedAt: deletedAt,
-    );
+    )
+      .._cachedParsedDate = parsedDate
+      .._parsedDateAttempted = true;
   }
 
   /// 修复：从JSON构建Quote对象，增加数据验证和错误处理
@@ -288,8 +319,9 @@ class Quote {
         throw ArgumentError('日期不能为空');
       }
 
-      // 验证日期格式
-      if (!isValidDate(date)) {
+      // 验证并复用解析后的日期对象，避免首次读取 parsedDate / tryParsedDate 时重复解析
+      final parsedDate = _tryParseDateWithTelemetry(date);
+      if (parsedDate == null) {
         throw ArgumentError('日期格式无效: $date');
       }
 
@@ -331,7 +363,9 @@ class Quote {
           isDeleted: _parseDeletedFlag(json['is_deleted']),
           deletedAt: json['deleted_at']?.toString(),
         ),
-      );
+      )
+        .._cachedParsedDate = parsedDate
+        .._parsedDateAttempted = true;
     } on ArgumentError {
       rethrow;
     } catch (e) {
