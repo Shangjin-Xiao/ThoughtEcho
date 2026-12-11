@@ -374,9 +374,6 @@ extension _NoteListItemsExtension on NoteListViewState {
       firstOpenScrollPerfEnabled: _firstOpenScrollPerfEnabled,
       insertAnimationType: noteInsertAnimationType,
       exportCardRadius: AppShapeTokens.of(context).cardRadius,
-      animatingQuoteVersions: Map<String, int>.of(_animatingQuoteVersions),
-      structuralInsertQuoteIds: Set<String>.of(_structuralInsertQuoteIds),
-      deletingQuoteIds: Set<String>.of(_deletingQuoteIds),
       hasFavoriteCallback: widget.onFavorite != null,
       hasGenerateCardCallback: widget.onGenerateCard != null,
       hasLongPressFavoriteCallback: widget.onLongPressFavorite != null,
@@ -391,145 +388,28 @@ extension _NoteListItemsExtension on NoteListViewState {
     final childrenDelegate = _NoteListChildBuilderDelegate(
       (context, index) {
         if (index < _quotes.length) {
-          return _traceNoteListItemBuild(
+          final quote = _quotes[index];
+          final quoteId = quote.id;
+          if (quoteId == null) {
+            logDebug('笔记缺少ID，跳过扩展状态管理', source: 'NoteListView');
+            return const SizedBox.shrink();
+          }
+
+          return _obtainNoteListRow(
+            quoteId: quoteId,
+            quote: quote,
             index: index,
-            quote: _quotes[index],
-            builder: () {
-              final quote = _quotes[index];
-              if (quote.id == null) {
-                logDebug('笔记缺少ID，跳过扩展状态管理', source: 'NoteListView');
-                return const SizedBox.shrink();
-              }
-
-              final quoteId = quote.id!;
-              final itemKey = quoteId == _positioningQuoteId
-                  ? _positioningItemKey
-                  : ValueKey<String>('note-list-row-$quoteId');
-
-              final attachFavoriteGuideKey = quoteId == favoriteGuideQuoteId;
-              final attachMoreGuideKey = quoteId == moreGuideQuoteId;
-              final attachFoldGuideKey = quoteId == foldGuideQuoteId;
-
-              final expansionNotifier = _obtainExpansionNotifier(quoteId);
-              _expandedItems.putIfAbsent(
-                quoteId,
-                () => expansionNotifier.value,
-              );
-
-              final insertAnimationVersion = _animatingQuoteVersions[quoteId];
-              final isStructuralInsert = _structuralInsertQuoteIds.contains(
-                quoteId,
-              );
-
-              Widget itemWidget = ListenableBuilder(
-                listenable: _selectionController,
-                builder: (context, _) {
-                  final selectionMode = _selectionController.isSelectionMode;
-                  final isSelected =
-                      selectionMode && _selectionController.isSelected(quoteId);
-
-                  final card = ValueListenableBuilder<bool>(
-                    valueListenable: expansionNotifier,
-                    builder: (context, isExpanded, child) => _obtainQuoteItem(
-                      quoteId: quoteId,
-                      quote: quote,
-                      index: index,
-                      tagMap: tagMap,
-                      isExpanded: isExpanded,
-                      isSelected: isSelected,
-                      selectionMode: selectionMode,
-                      expansionNotifier: expansionNotifier,
-                      favoriteGuideKey: attachFavoriteGuideKey
-                          ? widget.favoriteButtonGuideKey
-                          : null,
-                      moreGuideKey:
-                          attachMoreGuideKey ? widget.moreButtonGuideKey : null,
-                      foldGuideKey:
-                          attachFoldGuideKey ? widget.foldToggleGuideKey : null,
-                    ),
-                  );
-
-                  // 保持外层 wrapper 与 Stack/card 槽位在普通态与多选态完全同构，
-                  // 避免切换多选模式时卸载重建每张可见 QuoteItemWidget（保留展开等内部状态）。
-                  return Semantics(
-                    selected: selectionMode ? isSelected : null,
-                    value: selectionMode
-                        ? (isSelected
-                            ? l10n.selectionCardSelectedSemantic
-                            : l10n.selectionCardUnselectedSemantic)
-                        : null,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      supportedDevices: _touchLongPressDevices,
-                      onLongPress: selectionMode
-                          ? null
-                          : () => _enterSelectionMode(quoteId),
-                      child: Stack(
-                        children: [
-                          card,
-                          if (selectionMode)
-                            Positioned.fill(
-                              child: Padding(
-                                padding: EdgeInsets.only(
-                                  left: 12,
-                                  right: 12,
-                                  top: index == 0
-                                      ? QuoteItemWidget.firstItemTopMargin
-                                      : QuoteItemWidget
-                                          .defaultCardMarginVertical,
-                                  bottom:
-                                      QuoteItemWidget.defaultCardMarginVertical,
-                                ),
-                                child: Material(
-                                  type: MaterialType.transparency,
-                                  child: InkWell(
-                                    onTap: () => _toggleSelection(quoteId),
-                                    borderRadius: BorderRadius.circular(
-                                      AppShapeTokens.of(context).cardRadius,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              );
-              final keepAliveItem = _shouldKeepAliveNoteListItem(
-                index,
-                quote,
-              );
-
-              itemWidget = _NoteListItemKeepAlive(
-                keepAlive: keepAliveItem,
-                child: itemWidget,
-              );
-
-              // 动效层常驻：入场和删除都在这一层里播，动画开始/结束都不改变
-              // widget 树形状，卡片子树不会因为包装层进出而重新挂载。
-              itemWidget = NoteItemMotion(
-                key: ValueKey('note_item_motion_$quoteId'),
-                insertVersion: insertAnimationVersion,
-                insertAnimationType: noteInsertAnimationType,
-                animateInsertLayout: isStructuralInsert,
-                isDeleting: _deletingQuoteIds.contains(quoteId),
-                onInsertCompleted: (version) =>
-                    _handleInsertAnimationCompleted(quoteId, version),
-                onDeleteCompleted: () => _finishNoteDelete(quote),
-                child: itemWidget,
-              );
-
-              return KeyedSubtree(
-                key: itemKey,
-                child: _wrapNoteListItemPerfProbe(
-                  quote: quote,
-                  index: index,
-                  child: itemWidget,
-                ),
-              );
-            },
+            tagMap: tagMap,
+            noteInsertAnimationType: noteInsertAnimationType,
+            positioningKey:
+                quoteId == _positioningQuoteId ? _positioningItemKey : null,
+            favoriteGuideKey: quoteId == favoriteGuideQuoteId
+                ? widget.favoriteButtonGuideKey
+                : null,
+            moreGuideKey:
+                quoteId == moreGuideQuoteId ? widget.moreButtonGuideKey : null,
+            foldGuideKey:
+                quoteId == foldGuideQuoteId ? widget.foldToggleGuideKey : null,
           );
         }
         // 底部加载指示器：仅在主动加载时显示动画，
@@ -543,6 +423,7 @@ extension _NoteListItemsExtension on NoteListViewState {
         // 正在底部附近滑动时就是肉眼可见的"列表抖一下/飞一下"。
         // 这一格永远处在"还有下一页"的过渡区，等高之后用户察觉不到差异。
         return ValueListenableBuilder<bool>(
+          key: const ValueKey<String>('note-list-load-more-footer'),
           valueListenable: _loadMoreIndicator,
           builder: (context, loading, _) => SizedBox(
             height: _loadMoreFooterHeight,
@@ -565,9 +446,11 @@ extension _NoteListItemsExtension on NoteListViewState {
         return null;
       },
       childCount: _quotes.length + (_hasMore ? 1 : 0),
-      addAutomaticKeepAlives: true, // 保持默认：图片组件依赖 keepAlive 避免重加载闪烁
-      addRepaintBoundaries: true, // 性能优化：减少重绘范围
-      addSemanticIndexes: false, // 性能权衡：关闭所有列表项的自动顺序语义索引
+      // RepaintBoundary 与 AutomaticKeepAlive 已收拢至每行根级记忆化组件内部，
+      // 委托出口直接返回同一根组件引用即可在 Element.updateChild 顶层原位短路。
+      addAutomaticKeepAlives: false,
+      addRepaintBoundaries: false,
+      addSemanticIndexes: false,
     );
     _currentChildDelegate = childrenDelegate;
 
@@ -623,6 +506,7 @@ extension _NoteListItemsExtension on NoteListViewState {
               _hasMore) {
             _loadMore();
           }
+          _updatePlainKeepAliveWindow();
         }
 
         // 滚动完全停止（含惯性）：重置用户滚动状态 + 延迟检查
@@ -638,6 +522,7 @@ extension _NoteListItemsExtension on NoteListViewState {
             _loadMore();
           }
 
+          _updatePlainKeepAliveWindow();
           _scheduleScrollEndSettledWork();
         }
         return false;
@@ -724,28 +609,247 @@ extension _NoteListItemsExtension on NoteListViewState {
     });
   }
 
-  /// 标签映射表，只在标签本身变化时重建。
-  ///
-  /// 它是 [_obtainQuoteItem] 记忆化键的一员：每次 build 都新建一个 Map 的话，
-  /// 身份永远对不上，记忆化就一次都命不中。
+  /// 标签映射表，按标签展示内容等价原则防御性复用实例，仅在标签展示内容真实变化时重建。
   Map<String, NoteTag> _obtainTagMap() {
     final tags = _effectiveTags;
     final cached = _tagMapCache;
-    if (cached != null && _isSameTagList(_tagMapSource, tags)) {
+    if (cached != null && _isSameTagListByDisplayContent(_tagMapSource, tags)) {
       return cached;
     }
-    final map = {for (final tag in tags) tag.id: tag};
-    _tagMapSource = List<NoteTag>.unmodifiable(tags);
+
+    final map = <String, NoteTag>{};
+    final resolvedSource = List<NoteTag>.generate(
+      tags.length,
+      (index) {
+        final incoming = tags[index];
+        final prev = cached?[incoming.id];
+        final chosen = prev != null && prev.hasSameDisplayContentAs(incoming)
+            ? prev
+            : incoming;
+        map[chosen.id] = chosen;
+        return chosen;
+      },
+      growable: false,
+    );
+
+    if (cached != null && _isSameTagMapByIdentity(cached, map)) {
+      _tagMapSource = List<NoteTag>.unmodifiable(resolvedSource);
+      return cached;
+    }
+
+    _tagMapSource = List<NoteTag>.unmodifiable(resolvedSource);
     _tagMapCache = map;
     return map;
   }
 
-  bool _isSameTagList(List<NoteTag>? a, List<NoteTag> b) {
+  bool _isSameTagListByDisplayContent(List<NoteTag>? a, List<NoteTag> b) {
     if (a == null || a.length != b.length) return false;
     for (var i = 0; i < b.length; i++) {
-      if (!identical(a[i], b[i])) return false;
+      if (!a[i].hasSameDisplayContentAs(b[i])) return false;
     }
     return true;
+  }
+
+  static bool _isSameTagMapByIdentity(
+    Map<String, NoteTag> a,
+    Map<String, NoteTag> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      if (!identical(entry.value, b[entry.key])) return false;
+    }
+    return true;
+  }
+
+  /// 获取或构建列表行的完整根级组件（涵盖行键、AutomaticKeepAlive、RepaintBoundary、
+  /// 性能探针、常驻动效层、保活包装、局部多选监听与展开态监听）。
+  ///
+  /// 当该行对应的笔记实例与行级入参未发生实质变化时，直接返回同一根组件引用，
+  /// 使 Flutter 框架在 `Element.updateChild` 顶层立即短路。
+  Widget _obtainNoteListRow({
+    required String quoteId,
+    required Quote quote,
+    required int index,
+    required Map<String, NoteTag> tagMap,
+    required String noteInsertAnimationType,
+    required GlobalKey? positioningKey,
+    required GlobalKey? favoriteGuideKey,
+    required GlobalKey? moreGuideKey,
+    required GlobalKey? foldGuideKey,
+  }) {
+    final isFirstItem = index == 0;
+    final hasGenerateCard = widget.onGenerateCard != null;
+    final hasFavorite = widget.onFavorite != null;
+    final hasLongPressFavorite = widget.onLongPressFavorite != null;
+    final perfEnabled = _firstOpenScrollPerfEnabled;
+
+    final cached = _noteListRowMemos[quoteId];
+    if (cached != null &&
+        cached.matches(
+          quote: quote,
+          isFirstItem: isFirstItem,
+          tagMap: tagMap,
+          selectedTagIds: widget.selectedTagIds,
+          positioningKey: positioningKey,
+          firstOpenScrollPerfEnabled: perfEnabled,
+          insertAnimationType: noteInsertAnimationType,
+          hasGenerateCard: hasGenerateCard,
+          hasFavorite: hasFavorite,
+          hasLongPressFavorite: hasLongPressFavorite,
+          favoriteGuideKey: favoriteGuideKey,
+          moreGuideKey: moreGuideKey,
+          foldGuideKey: foldGuideKey,
+        )) {
+      _noteListRowMemoHits++;
+      _quoteItemMemoHits++;
+      return cached.widget;
+    }
+
+    _noteListRowMemoMisses++;
+    final selectedTagIdsSnapshot = List<String>.of(widget.selectedTagIds);
+
+    final rowRoot = _traceNoteListItemBuild(
+      index: index,
+      quote: quote,
+      builder: () {
+        final itemKey =
+            positioningKey ?? ValueKey<String>('note-list-row-$quoteId');
+        final expansionNotifier = _obtainExpansionNotifier(quoteId);
+        _expandedItems.putIfAbsent(
+          quoteId,
+          () => expansionNotifier.value,
+        );
+        final motionNotifier = _obtainMotionNotifier(quoteId);
+        final pinnedKeepAlive = NoteListView.shouldKeepAliveQuoteItem(quote);
+
+        Widget itemWidget = _NoteRowSelectionScope(
+          quoteId: quoteId,
+          controller: _selectionController,
+          builder: (context, selectionMode, isSelected) {
+            debugOnSelectionRowBuild?.call(quoteId);
+            final l10n = AppLocalizations.of(context);
+            final card = ValueListenableBuilder<bool>(
+              valueListenable: expansionNotifier,
+              builder: (context, isExpanded, child) => _obtainQuoteItem(
+                quoteId: quoteId,
+                quote: quote,
+                index: index,
+                tagMap: tagMap,
+                isExpanded: isExpanded,
+                isSelected: isSelected,
+                selectionMode: selectionMode,
+                expansionNotifier: expansionNotifier,
+                favoriteGuideKey: favoriteGuideKey,
+                moreGuideKey: moreGuideKey,
+                foldGuideKey: foldGuideKey,
+              ),
+            );
+
+            // 保持外层 wrapper 与 Stack/card 槽位在普通态与多选态完全同构，
+            // 避免切换多选模式时卸载重建每张可见 QuoteItemWidget（保留展开等内部状态）。
+            return Semantics(
+              selected: selectionMode ? isSelected : null,
+              value: selectionMode
+                  ? (isSelected
+                      ? l10n.selectionCardSelectedSemantic
+                      : l10n.selectionCardUnselectedSemantic)
+                  : null,
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                supportedDevices: _touchLongPressDevices,
+                onLongPress:
+                    selectionMode ? null : () => _enterSelectionMode(quoteId),
+                child: Stack(
+                  children: [
+                    card,
+                    if (selectionMode)
+                      Positioned.fill(
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            left: 12,
+                            right: 12,
+                            top: isFirstItem
+                                ? QuoteItemWidget.firstItemTopMargin
+                                : QuoteItemWidget.defaultCardMarginVertical,
+                            bottom: QuoteItemWidget.defaultCardMarginVertical,
+                          ),
+                          child: Material(
+                            type: MaterialType.transparency,
+                            child: InkWell(
+                              onTap: () => _toggleSelection(quoteId),
+                              borderRadius: BorderRadius.circular(
+                                AppShapeTokens.of(context).cardRadius,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+
+        itemWidget = _NoteListItemKeepAlive(
+          pinnedKeepAlive: pinnedKeepAlive,
+          windowListenable: _plainKeepAliveWindowNotifier,
+          resolveIndex: () => _rowIndexByKey['note-list-row-$quoteId'] ?? index,
+          child: itemWidget,
+        );
+
+        // 动效层常驻：入场与删除折叠由按条目隔离的局部 ValueNotifier 驱动，
+        // 动画起止不改变组件树形状，也不触发整表重建。
+        itemWidget = ValueListenableBuilder<_NoteItemMotionState>(
+          valueListenable: motionNotifier,
+          child: itemWidget,
+          builder: (context, motionState, child) => NoteItemMotion(
+            key: ValueKey('note_item_motion_$quoteId'),
+            insertVersion: motionState.insertVersion,
+            insertAnimationType: noteInsertAnimationType,
+            animateInsertLayout: motionState.animateInsertLayout,
+            isDeleting: motionState.isDeleting,
+            onInsertCompleted: (version) =>
+                _handleInsertAnimationCompleted(quoteId, version),
+            onDeleteCompleted: () =>
+                _finishNoteDelete(_pendingDeleteQuotes[quoteId] ?? quote),
+            child: child!,
+          ),
+        );
+
+        return KeyedSubtree(
+          key: itemKey,
+          child: AutomaticKeepAlive(
+            child: RepaintBoundary(
+              child: _wrapNoteListItemPerfProbe(
+                quote: quote,
+                index: index,
+                child: itemWidget,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    _noteListRowMemos[quoteId] = _NoteListRowMemo(
+      widget: rowRoot,
+      quote: quote,
+      isFirstItem: isFirstItem,
+      tagMap: tagMap,
+      selectedTagIds: selectedTagIdsSnapshot,
+      positioningKey: positioningKey,
+      firstOpenScrollPerfEnabled: perfEnabled,
+      insertAnimationType: noteInsertAnimationType,
+      hasGenerateCard: hasGenerateCard,
+      hasFavorite: hasFavorite,
+      hasLongPressFavorite: hasLongPressFavorite,
+      favoriteGuideKey: favoriteGuideKey,
+      moreGuideKey: moreGuideKey,
+      foldGuideKey: foldGuideKey,
+    );
+    return rowRoot;
   }
 
   /// 取这条笔记的卡片 widget，输入没变就返回**上一次那个实例**。
@@ -883,19 +987,27 @@ extension _NoteListItemsExtension on NoteListViewState {
     return built;
   }
 
-  bool _shouldKeepAliveNoteListItem(int index, Quote quote) {
-    if (NoteListView.shouldKeepAliveQuoteItem(quote)) {
-      return true;
-    }
-
+  void _updatePlainKeepAliveWindow({bool force = false}) {
+    if (!mounted) return;
     if (_quotes.length <=
         NoteListViewState._plainKeepAliveWindowRadius * 2 + 1) {
-      return true;
+      if (!_plainKeepAliveWindowNotifier.value.isKeepAll) {
+        _plainKeepAliveWindowNotifier.value = _PlainKeepAliveWindow.keepAll;
+      }
+      return;
     }
 
     final centerIndex = _estimatedScrollCenterIndex();
-    return (index - centerIndex).abs() <=
-        NoteListViewState._plainKeepAliveWindowRadius;
+    final current = _plainKeepAliveWindowNotifier.value;
+    if (force ||
+        current.isKeepAll ||
+        (centerIndex - current.centerIndex).abs() >=
+            NoteListViewState._plainKeepAliveWindowStep) {
+      _plainKeepAliveWindowNotifier.value = _PlainKeepAliveWindow(
+        isKeepAll: false,
+        centerIndex: centerIndex,
+      );
+    }
   }
 
   int _estimatedScrollCenterIndex() {
@@ -1183,10 +1295,158 @@ extension _NoteListItemsExtension on NoteListViewState {
   }
 }
 
-class _NoteListItemKeepAlive extends StatefulWidget {
-  const _NoteListItemKeepAlive({required this.keepAlive, required this.child});
+@immutable
+class _NoteItemMotionState {
+  const _NoteItemMotionState({
+    this.insertVersion,
+    this.animateInsertLayout = false,
+    this.isDeleting = false,
+  });
 
-  final bool keepAlive;
+  static const _NoteItemMotionState idle = _NoteItemMotionState();
+
+  final int? insertVersion;
+  final bool animateInsertLayout;
+  final bool isDeleting;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _NoteItemMotionState &&
+          other.insertVersion == insertVersion &&
+          other.animateInsertLayout == animateInsertLayout &&
+          other.isDeleting == isDeleting;
+
+  @override
+  int get hashCode =>
+      Object.hash(insertVersion, animateInsertLayout, isDeleting);
+}
+
+@immutable
+class _PlainKeepAliveWindow {
+  const _PlainKeepAliveWindow({
+    required this.isKeepAll,
+    required this.centerIndex,
+  });
+
+  static const _PlainKeepAliveWindow keepAll = _PlainKeepAliveWindow(
+    isKeepAll: true,
+    centerIndex: 0,
+  );
+
+  final bool isKeepAll;
+  final int centerIndex;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _PlainKeepAliveWindow &&
+          other.isKeepAll == isKeepAll &&
+          other.centerIndex == centerIndex;
+
+  @override
+  int get hashCode => Object.hash(isKeepAll, centerIndex);
+}
+
+/// 局部多选状态监听作用域：仅在「多选模式开关」或「本行选中态」实际翻转时
+/// 重建本行子树，避免多选模式下点选单卡唤醒全部已挂载及保活行。
+class _NoteRowSelectionScope extends StatefulWidget {
+  const _NoteRowSelectionScope({
+    required this.quoteId,
+    required this.controller,
+    required this.builder,
+  });
+
+  final String quoteId;
+  final NoteSelectionController controller;
+  final Widget Function(
+    BuildContext context,
+    bool selectionMode,
+    bool isSelected,
+  ) builder;
+
+  @override
+  State<_NoteRowSelectionScope> createState() => _NoteRowSelectionScopeState();
+}
+
+class _NoteRowSelectionScopeState extends State<_NoteRowSelectionScope> {
+  late bool _selectionMode;
+  late bool _isSelected;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncCurrentState();
+    _attachListeners();
+  }
+
+  @override
+  void didUpdateWidget(covariant _NoteRowSelectionScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller) ||
+        oldWidget.quoteId != widget.quoteId) {
+      _detachListeners(oldWidget.controller, oldWidget.quoteId);
+      _syncCurrentState();
+      _attachListeners();
+    }
+  }
+
+  void _syncCurrentState() {
+    _selectionMode = widget.controller.isSelectionMode;
+    _isSelected =
+        _selectionMode && widget.controller.isSelected(widget.quoteId);
+  }
+
+  void _attachListeners() {
+    widget.controller.isSelectionModeListenable
+        .addListener(_handleSelectionChanged);
+    widget.controller
+        .addItemSelectionListener(widget.quoteId, _handleSelectionChanged);
+  }
+
+  void _detachListeners(NoteSelectionController controller, String quoteId) {
+    controller.isSelectionModeListenable
+        .removeListener(_handleSelectionChanged);
+    controller.removeItemSelectionListener(quoteId, _handleSelectionChanged);
+  }
+
+  void _handleSelectionChanged() {
+    if (!mounted) return;
+    final nextMode = widget.controller.isSelectionMode;
+    final nextSelected =
+        nextMode && widget.controller.isSelected(widget.quoteId);
+    if (nextMode == _selectionMode && nextSelected == _isSelected) {
+      return;
+    }
+    setState(() {
+      _selectionMode = nextMode;
+      _isSelected = nextSelected;
+    });
+  }
+
+  @override
+  void dispose() {
+    _detachListeners(widget.controller, widget.quoteId);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return widget.builder(context, _selectionMode, _isSelected);
+  }
+}
+
+class _NoteListItemKeepAlive extends StatefulWidget {
+  const _NoteListItemKeepAlive({
+    required this.pinnedKeepAlive,
+    required this.windowListenable,
+    required this.resolveIndex,
+    required this.child,
+  });
+
+  final bool pinnedKeepAlive;
+  final ValueListenable<_PlainKeepAliveWindow> windowListenable;
+  final int Function() resolveIndex;
   final Widget child;
 
   @override
@@ -1195,15 +1455,77 @@ class _NoteListItemKeepAlive extends StatefulWidget {
 
 class _NoteListItemKeepAliveState extends State<_NoteListItemKeepAlive>
     with AutomaticKeepAliveClientMixin<_NoteListItemKeepAlive> {
+  late bool _keepAlive;
+
   @override
-  bool get wantKeepAlive => widget.keepAlive;
+  bool get wantKeepAlive => _keepAlive;
+
+  @override
+  void initState() {
+    _keepAlive = _computeInitialKeepAlive();
+    super.initState();
+    if (!widget.pinnedKeepAlive) {
+      widget.windowListenable.addListener(_handleWindowChanged);
+    }
+  }
 
   @override
   void didUpdateWidget(covariant _NoteListItemKeepAlive oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.keepAlive != widget.keepAlive) {
+    final listenerChanged =
+        oldWidget.pinnedKeepAlive != widget.pinnedKeepAlive ||
+            !identical(oldWidget.windowListenable, widget.windowListenable);
+    if (listenerChanged) {
+      if (!oldWidget.pinnedKeepAlive) {
+        oldWidget.windowListenable.removeListener(_handleWindowChanged);
+      }
+      if (!widget.pinnedKeepAlive) {
+        widget.windowListenable.addListener(_handleWindowChanged);
+      }
+    }
+    final nextKeepAlive = _computeKeepAliveWithHysteresis();
+    if (nextKeepAlive != _keepAlive) {
+      _keepAlive = nextKeepAlive;
       updateKeepAlive();
     }
+  }
+
+  bool _computeInitialKeepAlive() {
+    if (widget.pinnedKeepAlive) return true;
+    final window = widget.windowListenable.value;
+    if (window.isKeepAll) return true;
+    final distance = (widget.resolveIndex() - window.centerIndex).abs();
+    return distance <= NoteListViewState._plainKeepAliveWindowRadius;
+  }
+
+  bool _computeKeepAliveWithHysteresis() {
+    if (widget.pinnedKeepAlive) return true;
+    final window = widget.windowListenable.value;
+    if (window.isKeepAll) return true;
+    final distance = (widget.resolveIndex() - window.centerIndex).abs();
+    if (_keepAlive) {
+      return distance <=
+          NoteListViewState._plainKeepAliveWindowRadius +
+              NoteListViewState._plainKeepAliveHysteresis;
+    }
+    return distance <= NoteListViewState._plainKeepAliveWindowRadius;
+  }
+
+  void _handleWindowChanged() {
+    if (!mounted || widget.pinnedKeepAlive) return;
+    final nextKeepAlive = _computeKeepAliveWithHysteresis();
+    if (nextKeepAlive != _keepAlive) {
+      _keepAlive = nextKeepAlive;
+      updateKeepAlive();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (!widget.pinnedKeepAlive) {
+      widget.windowListenable.removeListener(_handleWindowChanged);
+    }
+    super.dispose();
   }
 
   @override
@@ -1472,7 +1794,7 @@ class QuoteItemMemo {
   }) {
     if (!identical(this.quote, quote) ||
         this.isFirstItem != isFirstItem ||
-        !identical(this.tagMap, tagMap) ||
+        !_relevantTagsMatch(quote.tagIds, this.tagMap, tagMap) ||
         this.isExpanded != isExpanded ||
         this.isSelected != isSelected ||
         this.selectionMode != selectionMode ||
@@ -1491,9 +1813,126 @@ class QuoteItemMemo {
     }
     return true;
   }
+
+  /// 仅比对当前笔记实际关联标签在前后 [tagMap] 中的展示内容，避免无关标签修改导致整表失效。
+  static bool _relevantTagsMatch(
+    List<String> quoteTagIds,
+    Map<String, NoteTag> previousTagMap,
+    Map<String, NoteTag> nextTagMap,
+  ) {
+    if (identical(previousTagMap, nextTagMap) || quoteTagIds.isEmpty) {
+      return true;
+    }
+    for (var i = 0; i < quoteTagIds.length; i++) {
+      final tagId = quoteTagIds[i];
+      final prevTag = previousTagMap[tagId];
+      final nextTag = nextTagMap[tagId];
+      if (identical(prevTag, nextTag)) continue;
+      if (prevTag == null ||
+          nextTag == null ||
+          !prevTag.hasSameDisplayContentAs(nextTag)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// 仅比对当前笔记实际关联标签在前后筛选高亮集合中的命中状态。
+  static bool _relevantSelectedTagsMatch(
+    List<String> quoteTagIds,
+    List<String> previousSelectedTagIds,
+    List<String> nextSelectedTagIds,
+  ) {
+    if (identical(previousSelectedTagIds, nextSelectedTagIds) ||
+        quoteTagIds.isEmpty) {
+      return true;
+    }
+    for (var i = 0; i < quoteTagIds.length; i++) {
+      final tagId = quoteTagIds[i];
+      if (previousSelectedTagIds.contains(tagId) !=
+          nextSelectedTagIds.contains(tagId)) {
+        return false;
+      }
+    }
+    return true;
+  }
 }
 
 typedef _QuoteItemMemo = QuoteItemMemo;
+
+/// 列表行根级记忆化条目，覆盖委托产出的完整行级根组件。
+@immutable
+class _NoteListRowMemo {
+  const _NoteListRowMemo({
+    required this.widget,
+    required this.quote,
+    required this.isFirstItem,
+    required this.tagMap,
+    required this.selectedTagIds,
+    required this.positioningKey,
+    required this.firstOpenScrollPerfEnabled,
+    required this.insertAnimationType,
+    required this.hasGenerateCard,
+    required this.hasFavorite,
+    required this.hasLongPressFavorite,
+    required this.favoriteGuideKey,
+    required this.moreGuideKey,
+    required this.foldGuideKey,
+  });
+
+  final Widget widget;
+  final Quote quote;
+  final bool isFirstItem;
+  final Map<String, NoteTag> tagMap;
+  final List<String> selectedTagIds;
+  final GlobalKey? positioningKey;
+  final bool firstOpenScrollPerfEnabled;
+  final String insertAnimationType;
+  final bool hasGenerateCard;
+  final bool hasFavorite;
+  final bool hasLongPressFavorite;
+  final GlobalKey? favoriteGuideKey;
+  final GlobalKey? moreGuideKey;
+  final GlobalKey? foldGuideKey;
+
+  bool matches({
+    required Quote quote,
+    required bool isFirstItem,
+    required Map<String, NoteTag> tagMap,
+    required List<String> selectedTagIds,
+    required GlobalKey? positioningKey,
+    required bool firstOpenScrollPerfEnabled,
+    required String insertAnimationType,
+    required bool hasGenerateCard,
+    required bool hasFavorite,
+    required bool hasLongPressFavorite,
+    required GlobalKey? favoriteGuideKey,
+    required GlobalKey? moreGuideKey,
+    required GlobalKey? foldGuideKey,
+  }) {
+    if (!identical(this.quote, quote) ||
+        this.isFirstItem != isFirstItem ||
+        !identical(this.positioningKey, positioningKey) ||
+        this.firstOpenScrollPerfEnabled != firstOpenScrollPerfEnabled ||
+        this.insertAnimationType != insertAnimationType ||
+        this.hasGenerateCard != hasGenerateCard ||
+        this.hasFavorite != hasFavorite ||
+        this.hasLongPressFavorite != hasLongPressFavorite ||
+        !identical(this.favoriteGuideKey, favoriteGuideKey) ||
+        !identical(this.moreGuideKey, moreGuideKey) ||
+        !identical(this.foldGuideKey, foldGuideKey)) {
+      return false;
+    }
+    if (!QuoteItemMemo._relevantTagsMatch(quote.tagIds, this.tagMap, tagMap)) {
+      return false;
+    }
+    return QuoteItemMemo._relevantSelectedTagsMatch(
+      quote.tagIds,
+      this.selectedTagIds,
+      selectedTagIds,
+    );
+  }
+}
 
 /// 笔记列表重建令牌，封装决定列表子项展示状态的数据版本标识。
 @immutable
@@ -1508,9 +1947,6 @@ class _NoteListRebuildToken {
     required this.firstOpenScrollPerfEnabled,
     required this.insertAnimationType,
     required this.exportCardRadius,
-    required this.animatingQuoteVersions,
-    required this.structuralInsertQuoteIds,
-    required this.deletingQuoteIds,
     required this.hasFavoriteCallback,
     required this.hasGenerateCardCallback,
     required this.hasLongPressFavoriteCallback,
@@ -1531,9 +1967,6 @@ class _NoteListRebuildToken {
   final bool firstOpenScrollPerfEnabled;
   final String insertAnimationType;
   final double exportCardRadius;
-  final Map<String, int> animatingQuoteVersions;
-  final Set<String> structuralInsertQuoteIds;
-  final Set<String> deletingQuoteIds;
   final bool hasFavoriteCallback;
   final bool hasGenerateCardCallback;
   final bool hasLongPressFavoriteCallback;
@@ -1572,15 +2005,6 @@ class _NoteListRebuildToken {
     if (moreGuideQuoteId != other.moreGuideQuoteId) return false;
     if (foldGuideQuoteId != other.foldGuideQuoteId) return false;
 
-    if (!setEquals(structuralInsertQuoteIds, other.structuralInsertQuoteIds)) {
-      return false;
-    }
-    if (!setEquals(deletingQuoteIds, other.deletingQuoteIds)) {
-      return false;
-    }
-    if (!mapEquals(animatingQuoteVersions, other.animatingQuoteVersions)) {
-      return false;
-    }
     if (!listEquals(selectedTagIds, other.selectedTagIds)) return false;
     if (!_isSameTagMap(tagMap, other.tagMap)) return false;
     if (!_quotesEqual(quotes, other.quotes)) return false;
@@ -1647,7 +2071,21 @@ class _NoteListChildBuilderDelegate extends SliverChildBuilderDelegate {
     } else {
       _builtIndices.add(index);
     }
-    return super.build(context, index);
+    if (index < 0 || (childCount != null && index >= childCount!)) {
+      return null;
+    }
+    try {
+      return builder(context, index);
+    } catch (exception, stackTrace) {
+      return ErrorWidget.builder(
+        FlutterErrorDetails(
+          exception: exception,
+          stack: stackTrace,
+          library: 'widgets library',
+          context: ErrorDescription('building note list item $index'),
+        ),
+      );
+    }
   }
 
   @override

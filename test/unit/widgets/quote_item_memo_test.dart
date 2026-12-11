@@ -152,6 +152,73 @@ void main() {
       expect(matched, isFalse);
     });
 
+    test('仅比对当前笔记实际关联标签：无关标签变更命中缓存，关联标签改名或改图标则失效', () {
+      final tagA = NoteTag(id: 'tag-a', name: '灵感', iconName: 'lightbulb');
+      final tagB = NoteTag(id: 'tag-b', name: '阅读', iconName: 'book');
+      final taggedQuote = Quote(
+        id: 'quote-tagged',
+        content: 'Tagged Note',
+        date: DateTime(2026, 11, 7).toIso8601String(),
+        tagIds: const ['tag-a'],
+      );
+      final initialTagMap = <String, NoteTag>{
+        'tag-a': tagA,
+        'tag-b': tagB,
+      };
+      final memo = createMemo(
+        customQuote: taggedQuote,
+        customTagMap: initialTagMap,
+      );
+
+      // 无关标签 tag-b 改名生成全新 tagMap，关联 tag-a 的卡片应继续命中
+      final unrelatedChangedMap = <String, NoteTag>{
+        'tag-a': tagA,
+        'tag-b': NoteTag(id: 'tag-b', name: '读书笔记', iconName: 'book'),
+      };
+      expect(
+        memo.matches(
+          quote: taggedQuote,
+          isFirstItem: false,
+          tagMap: unrelatedChangedMap,
+          selectedTagIds: selectedTagIds,
+          isExpanded: false,
+          isSelected: false,
+          selectionMode: false,
+          hasGenerateCard: false,
+          hasFavorite: false,
+          hasLongPressFavorite: false,
+          favoriteGuideKey: null,
+          moreGuideKey: null,
+          foldGuideKey: null,
+        ),
+        isTrue,
+      );
+
+      // 关联标签 tag-a 改名或改图标，应判定未命中
+      final relatedRenamedMap = <String, NoteTag>{
+        'tag-a': NoteTag(id: 'tag-a', name: '随笔', iconName: 'lightbulb'),
+        'tag-b': tagB,
+      };
+      expect(
+        memo.matches(
+          quote: taggedQuote,
+          isFirstItem: false,
+          tagMap: relatedRenamedMap,
+          selectedTagIds: selectedTagIds,
+          isExpanded: false,
+          isSelected: false,
+          selectionMode: false,
+          hasGenerateCard: false,
+          hasFavorite: false,
+          hasLongPressFavorite: false,
+          favoriteGuideKey: null,
+          moreGuideKey: null,
+          foldGuideKey: null,
+        ),
+        isFalse,
+      );
+    });
+
     test('selectedTagIds 列表按内容等价比对命中，不同内容则失效', () {
       final memo = createMemo(
         isFirstItem: false,

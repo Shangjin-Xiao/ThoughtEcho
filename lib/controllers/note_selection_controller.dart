@@ -10,7 +10,47 @@ class NoteSelectionController extends ChangeNotifier {
   final ValueNotifier<bool> _isSelectionModeNotifier =
       ValueNotifier<bool>(false);
   final LinkedHashSet<String> _selectedIds = LinkedHashSet<String>();
+  final Map<String, Set<VoidCallback>> _itemListeners =
+      <String, Set<VoidCallback>>{};
   bool _disposed = false;
+
+  /// 订阅单个笔记 ID 的选中态变更（仅在该 ID 自身选中布尔值翻转时触发）。
+  void addItemSelectionListener(String id, VoidCallback listener) {
+    if (_disposed || id.isEmpty) return;
+    _itemListeners.putIfAbsent(id, () => <VoidCallback>{}).add(listener);
+  }
+
+  /// 取消订阅单个笔记 ID 的选中态变更。
+  void removeItemSelectionListener(String id, VoidCallback listener) {
+    final listeners = _itemListeners[id];
+    if (listeners == null) return;
+    listeners.remove(listener);
+    if (listeners.isEmpty) {
+      _itemListeners.remove(id);
+    }
+  }
+
+  void _notifyItemListener(String id) {
+    if (_disposed) return;
+    final listeners = _itemListeners[id];
+    if (listeners == null || listeners.isEmpty) return;
+    if (listeners.length == 1) {
+      listeners.first();
+      return;
+    }
+    for (final listener in List<VoidCallback>.of(listeners)) {
+      if (_disposed) return;
+      listener();
+    }
+  }
+
+  void _notifyItemListeners(Iterable<String> ids) {
+    if (_disposed || _itemListeners.isEmpty) return;
+    for (final id in ids) {
+      if (_disposed) return;
+      _notifyItemListener(id);
+    }
+  }
 
   /// 是否处于多选模式。
   bool get isSelectionMode => _isSelectionModeNotifier.value;
@@ -55,14 +95,28 @@ class NoteSelectionController extends ChangeNotifier {
   void enter([String? initialId, bool clearExisting = true]) {
     if (_disposed) return;
     var changed = false;
+    List<String>? changedItemIds;
 
     if (clearExisting && _selectedIds.isNotEmpty) {
+      final hadInitial = initialId != null &&
+          initialId.isNotEmpty &&
+          _selectedIds.contains(initialId);
+      changedItemIds = <String>[
+        for (final id in _selectedIds)
+          if (id != initialId) id,
+      ];
       _selectedIds.clear();
-      changed = true;
+      if (hadInitial) {
+        _selectedIds.add(initialId);
+      }
+      if (changedItemIds.isNotEmpty) {
+        changed = true;
+      }
     }
 
     if (initialId != null && initialId.isNotEmpty) {
       if (_selectedIds.add(initialId)) {
+        (changedItemIds ??= <String>[]).add(initialId);
         changed = true;
       }
     }
@@ -72,6 +126,9 @@ class NoteSelectionController extends ChangeNotifier {
       changed = true;
     }
 
+    if (changedItemIds != null && changedItemIds.isNotEmpty) {
+      _notifyItemListeners(changedItemIds);
+    }
     if (changed) {
       notifyListeners();
     }
@@ -84,9 +141,14 @@ class NoteSelectionController extends ChangeNotifier {
     final hadSelection = _selectedIds.isNotEmpty;
     if (!hadMode && !hadSelection) return;
 
+    final removedIds =
+        hadSelection ? List<String>.of(_selectedIds) : const <String>[];
     _selectedIds.clear();
     if (hadMode) {
       _isSelectionModeNotifier.value = false;
+    }
+    if (removedIds.isNotEmpty) {
+      _notifyItemListeners(removedIds);
     }
     notifyListeners();
   }
@@ -101,6 +163,7 @@ class NoteSelectionController extends ChangeNotifier {
     } else {
       _selectedIds.add(id);
     }
+    _notifyItemListener(id);
     notifyListeners();
   }
 
@@ -109,16 +172,18 @@ class NoteSelectionController extends ChangeNotifier {
   /// 返回本次实际新增勾选的数量。
   int selectIds(Iterable<String> ids) {
     if (_disposed || !isSelectionMode) return 0;
-    var addedCount = 0;
+    List<String>? addedIds;
     for (final id in ids) {
       if (id.isNotEmpty && _selectedIds.add(id)) {
-        addedCount++;
+        (addedIds ??= <String>[]).add(id);
       }
     }
-    if (addedCount > 0) {
+    if (addedIds != null) {
+      _notifyItemListeners(addedIds);
       notifyListeners();
+      return addedIds.length;
     }
-    return addedCount;
+    return 0;
   }
 
   /// 批量移除指定 ID 的选中状态（例如单条或批量删除/恢复后调用）。
@@ -126,16 +191,18 @@ class NoteSelectionController extends ChangeNotifier {
   /// 返回实际被移除的数量。
   int removeIds(Iterable<String> ids) {
     if (_disposed || _selectedIds.isEmpty) return 0;
-    var removedCount = 0;
+    List<String>? removedIds;
     for (final id in ids) {
       if (_selectedIds.remove(id)) {
-        removedCount++;
+        (removedIds ??= <String>[]).add(id);
       }
     }
-    if (removedCount > 0) {
+    if (removedIds != null) {
+      _notifyItemListeners(removedIds);
       notifyListeners();
+      return removedIds.length;
     }
-    return removedCount;
+    return 0;
   }
 
   /// 切换「全选当前已加载项 / 清空已加载项」。
@@ -145,13 +212,14 @@ class NoteSelectionController extends ChangeNotifier {
     if (validIds.isEmpty) return;
 
     if (isAllLoadedSelected(validIds)) {
-      var removed = false;
+      List<String>? removedIds;
       for (final id in validIds) {
         if (_selectedIds.remove(id)) {
-          removed = true;
+          (removedIds ??= <String>[]).add(id);
         }
       }
-      if (removed) {
+      if (removedIds != null) {
+        _notifyItemListeners(removedIds);
         notifyListeners();
       }
     } else {
@@ -162,7 +230,9 @@ class NoteSelectionController extends ChangeNotifier {
   /// 清空所有已选中的 ID，保持多选模式开启。
   void clearSelection() {
     if (_disposed || _selectedIds.isEmpty) return;
+    final removedIds = List<String>.of(_selectedIds);
     _selectedIds.clear();
+    _notifyItemListeners(removedIds);
     notifyListeners();
   }
 
@@ -171,17 +241,27 @@ class NoteSelectionController extends ChangeNotifier {
   /// 可选当 [exitIfEmpty] 为 `true` 且裁剪后 [validIds] 本身为空时自动退出多选模式。
   void pruneNotIn(Set<String> validIds, {bool exitIfEmpty = false}) {
     if (_disposed) return;
-    final beforeLen = _selectedIds.length;
-    _selectedIds.removeWhere((id) => !validIds.contains(id));
-    final removedAny = _selectedIds.length != beforeLen;
+    List<String>? removedIds;
+    _selectedIds.removeWhere((id) {
+      if (!validIds.contains(id)) {
+        (removedIds ??= <String>[]).add(id);
+        return true;
+      }
+      return false;
+    });
 
+    final removed = removedIds;
     if (exitIfEmpty && validIds.isEmpty && isSelectionMode) {
       _isSelectionModeNotifier.value = false;
+      if (removed != null) {
+        _notifyItemListeners(removed);
+      }
       notifyListeners();
       return;
     }
 
-    if (removedAny) {
+    if (removed != null) {
+      _notifyItemListeners(removed);
       notifyListeners();
     }
   }
@@ -189,6 +269,7 @@ class NoteSelectionController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _itemListeners.clear();
     _isSelectionModeNotifier.dispose();
     super.dispose();
   }

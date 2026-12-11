@@ -126,6 +126,19 @@ class NoteTag {
     };
   }
 
+  /// 判断当前标签与 [other] 的展示相关字段是否完全一致（零临时分配）。
+  ///
+  /// [operator ==] 与 [hashCode] 保持仅按 [id] 比对的集合去重语义；
+  /// 上游重查标签后通过本方法区分标签展示内容是否真实变化，从而复用未变更实例。
+  bool hasSameDisplayContentAs(NoteTag other) {
+    if (identical(this, other)) return true;
+    return id == other.id &&
+        name == other.name &&
+        isDefault == other.isDefault &&
+        iconName == other.iconName &&
+        icon == other.icon;
+  }
+
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;

@@ -14,6 +14,8 @@ class HomePageController extends ChangeNotifier {
 
   int _currentIndex;
   List<NoteTag> _tags = const [];
+  UnmodifiableListView<NoteTag> _tagsView =
+      UnmodifiableListView<NoteTag>(const []);
   List<String> _selectedTagIds = const [];
   bool _isLoadingTags = true;
   String _sortType = 'time';
@@ -29,7 +31,7 @@ class HomePageController extends ChangeNotifier {
   bool isHandlingExcerptIntent = false;
 
   int get currentIndex => _currentIndex;
-  UnmodifiableListView<NoteTag> get tags => UnmodifiableListView(_tags);
+  UnmodifiableListView<NoteTag> get tags => _tagsView;
   UnmodifiableListView<String> get selectedTagIds =>
       UnmodifiableListView(_selectedTagIds);
   bool get isLoadingTags => _isLoadingTags;
@@ -77,26 +79,77 @@ class HomePageController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Loads tags as one state transition and ignores an older overlapping load.
+  /// 加载标签并在已持有标签的后台刷新路径中复用等价实例，避免无实质变化时的重复通知。
   Future<void> loadTags(
     Future<List<NoteTag>> Function() fetchTags,
   ) async {
     final generation = ++_tagLoadGeneration;
-    if (!_isLoadingTags) {
+    final hasExistingTags = _tags.isNotEmpty;
+    if (!hasExistingTags && !_isLoadingTags) {
       _isLoadingTags = true;
       notifyListeners();
     }
 
+    var tagsChanged = false;
     try {
-      final tags = await fetchTags();
+      final fetchedTags = await fetchTags();
       if (_disposed || generation != _tagLoadGeneration) return;
-      _tags = List<NoteTag>.unmodifiable(tags);
+      final reconciled = _reconcileTags(_tags, fetchedTags);
+      if (!identical(reconciled, _tags)) {
+        _tags = reconciled;
+        _tagsView = UnmodifiableListView<NoteTag>(_tags);
+        tagsChanged = true;
+      }
     } finally {
       if (!_disposed && generation == _tagLoadGeneration) {
+        final loadingChanged = _isLoadingTags;
         _isLoadingTags = false;
-        notifyListeners();
+        if (loadingChanged || tagsChanged) {
+          notifyListeners();
+        }
       }
     }
+  }
+
+  /// 按 ID 复用展示内容未变的既有标签实例；顺序与展示内容完全一致时原样返回 [existing]。
+  static List<NoteTag> _reconcileTags(
+    List<NoteTag> existing,
+    List<NoteTag> incoming,
+  ) {
+    if (identical(existing, incoming)) return existing;
+    if (existing.isEmpty) {
+      return incoming.isEmpty ? existing : List<NoteTag>.unmodifiable(incoming);
+    }
+    if (incoming.isEmpty) {
+      return const <NoteTag>[];
+    }
+
+    if (existing.length == incoming.length) {
+      var allSameOrderAndContent = true;
+      for (var i = 0; i < incoming.length; i++) {
+        if (!existing[i].hasSameDisplayContentAs(incoming[i])) {
+          allSameOrderAndContent = false;
+          break;
+        }
+      }
+      if (allSameOrderAndContent) {
+        return existing;
+      }
+    }
+
+    final existingById = <String, NoteTag>{
+      for (final tag in existing) tag.id: tag,
+    };
+    final resolved = List<NoteTag>.generate(
+      incoming.length,
+      (index) {
+        final next = incoming[index];
+        final prev = existingById[next.id];
+        return prev != null && prev.hasSameDisplayContentAs(next) ? prev : next;
+      },
+      growable: false,
+    );
+    return List<NoteTag>.unmodifiable(resolved);
   }
 
   @override
