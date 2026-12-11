@@ -76,6 +76,7 @@ class DatabaseSchemaLifecycle {
           // 任何适配器的区间内，只能在这里按当前定义补齐，否则校验会直接失败。
           await _repair.ensureCurrentStructure(transaction);
         }
+        await _backfill.backfillPromotedExtAttributesInExecutor(transaction);
         await _validation.validateTransaction(transaction);
       });
       logDebug('数据库升级成功完成');
@@ -110,6 +111,9 @@ class DatabaseSchemaLifecycle {
 
   Future<void> repairOutOfDomainSentiment(Database? database) =>
       _backfill.repairOutOfDomainSentiment(database);
+
+  Future<int> backfillPromotedExtAttributes(Database? database) =>
+      _backfill.backfillPromotedExtAttributes(database);
 
   Future<void> cleanupLegacyTagIdsColumn(Database database) =>
       _backfill.cleanupLegacyTagIdsColumn(database);

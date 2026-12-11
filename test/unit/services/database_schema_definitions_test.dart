@@ -24,11 +24,15 @@ void main() {
 
   group('DatabaseSchemaDefinitions Constants & Pure Functions', () {
     test('schemaVersion is defined and positive', () {
-      expect(DatabaseSchemaDefinitions.schemaVersion, equals(21));
+      expect(DatabaseSchemaDefinitions.schemaVersion, equals(22));
     });
 
-    test('poiNameColumn constant', () {
+    test('poiNameColumn and extAttributesColumn constants', () {
       expect(DatabaseSchemaDefinitions.poiNameColumn, equals('poi_name'));
+      expect(
+        DatabaseSchemaDefinitions.extAttributesColumn,
+        equals('ext_attributes'),
+      );
     });
 
     test('requiredTables contains all core database tables', () {
@@ -157,6 +161,7 @@ void main() {
           'favorite_count',
           'is_deleted',
           'deleted_at',
+          'ext_attributes',
         ]),
       );
 

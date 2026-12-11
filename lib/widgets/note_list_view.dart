@@ -1105,6 +1105,11 @@ class NoteListViewState extends State<NoteListView>
       _isLifecycleActive = false;
       _initialLoadSafetyTimer?.cancel();
       _initialLoadSafetyTimer = null;
+      // 后台态分页查询会被数据库生命周期门控拒绝，挂起空闲预取，回到前台再继续。
+      if (_idlePrefetchTimer?.isActive ?? false) {
+        _idlePrefetchTimer?.cancel();
+        _pendingIdlePrefetchOnActive = true;
+      }
       if (!_initialDataLoaded) {
         _initialLoadSuspendedByLifecycle = true;
         logDebug(
@@ -1127,6 +1132,10 @@ class NoteListViewState extends State<NoteListView>
 
     _pendingResumeRefreshOnActive = false;
     _performResumeDatabaseRecovery();
+    if (_pendingIdlePrefetchOnActive) {
+      _pendingIdlePrefetchOnActive = false;
+      _scheduleIdlePrefetch();
+    }
 
     // 后台例行 trim 现在只把 imageCache **淘汰**到一个小额度而不是清空
     // （见 [AppWidgetsBinding]），但额度之外的那些还是掉了；用户回来往回滑，

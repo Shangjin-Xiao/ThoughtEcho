@@ -66,9 +66,11 @@ void main() {
         'id': 'quote-from-json-1',
         'content': 'Deserialized note',
         'date': '2026-05-20T10:30:00.000Z',
+        'future_ext_flag': true,
       });
 
       expect(quote.hasCachedParsedDateForTest, isTrue);
+      expect(quote.extAttributes, equals({'future_ext_flag': true}));
       expect(Quote.debugDateParseCountForTest, equals(1));
 
       final tried = quote.tryParsedDate;
@@ -102,9 +104,11 @@ void main() {
         id: 'quote-validated-1',
         content: 'Validated note',
         date: '2026-05-20T10:30:00.000Z',
+        extAttributes: const {'future_ext_key': 'v22'},
       );
 
       expect(quote.hasCachedParsedDateForTest, isTrue);
+      expect(quote.extAttributes, equals({'future_ext_key': 'v22'}));
       expect(quote.tryParsedDate, DateTime.parse('2026-05-20T10:30:00.000Z'));
       expect(Quote.debugDateParseCountForTest, equals(1));
 

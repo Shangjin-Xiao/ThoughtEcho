@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:thoughtecho/services/ai_analysis_database_service.dart';
 import 'package:thoughtecho/services/assistant_data_sync_service.dart';
 import 'package:thoughtecho/services/biometric_service.dart';
+import 'package:thoughtecho/services/database_schema_manager.dart';
 import 'package:thoughtecho/services/database_service.dart';
 import 'package:thoughtecho/utils/backup_media_processor.dart';
 import 'package:thoughtecho/services/settings_service.dart';
@@ -277,8 +278,9 @@ class BackupService {
       final appDir = await getApplicationDocumentsDirectory();
       final appPath = appDir.path;
 
-      // 写入JSON头部
+      // 写入JSON头部（含 schema_version 元数据标记）
       sink.write('{"version":"$_backupVersion",');
+      sink.write('"schema_version":${DatabaseSchemaManager.schemaVersion},');
       sink.write('"createdAt":"${DateTime.now().toIso8601String()}",');
       sink.write('"device_id":"$deviceId",');
       sink.write('"notes":{');
