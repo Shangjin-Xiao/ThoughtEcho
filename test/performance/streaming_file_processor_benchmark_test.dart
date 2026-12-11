@@ -74,8 +74,17 @@ void main() {
     expect(StreamingFileProcessor.lastFlushCountForTesting, equals(1));
     expect(lastCurrent, equals(fileSize));
     expect(lastTotal, equals(fileSize));
-    // 50MB / 512KB = 100 块；节流后回调次数应严格受时间节流控制
-    expect(callbackCount, lessThan(50));
+    // 按 50ms 节流间隔结合实际耗时计算允许回调上限（含终态 100% 通知），避免慢盘误报
+    final chunkCount = (fileSize /
+            StreamingFileProcessor.getOptimalChunkSizeForTesting(fileSize))
+        .ceil();
+    final maxExpectedCallbacks = (stopwatch.elapsedMilliseconds ~/ 50) + 2;
+    expect(
+      callbackCount,
+      lessThanOrEqualTo(
+        maxExpectedCallbacks < chunkCount ? maxExpectedCallbacks : chunkCount,
+      ),
+    );
     expect(await File(targetPath).length(), equals(fileSize));
   });
 
