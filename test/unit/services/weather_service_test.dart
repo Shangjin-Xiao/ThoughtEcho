@@ -1,6 +1,7 @@
 /// Basic unit tests for WeatherService
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -739,6 +740,128 @@ void main() {
       expect(spyLogService.errorCalls.length, equals(1));
       expect(spyLogService.errorCalls.single.error, isNotNull);
       expect(spyLogService.errorCalls.single.stackTrace, isNotNull);
+    });
+
+    test(
+        'stale overlapping forceRefresh failure does not overwrite newer successful weather state',
+        () async {
+      const latitude = 30.25;
+      const longitude = 120.15;
+
+      final firstRequestCompleter = Completer<HttpResponse>();
+      var callCount = 0;
+
+      when(mockCacheManager.initialize()).thenAnswer((_) async => {});
+      when(mockCacheManager.saveWeatherData(any)).thenAnswer((_) async => {});
+      when(mockCacheManager.loadWeatherDataIgnoreExpiry(
+        latitude: anyNamed('latitude'),
+        longitude: anyNamed('longitude'),
+      )).thenAnswer((_) async => null);
+
+      when(mockNetworkService.get(
+        any,
+        timeoutSeconds: anyNamed('timeoutSeconds'),
+      )).thenAnswer((_) {
+        callCount++;
+        if (callCount == 1) {
+          return firstRequestCompleter.future;
+        }
+        return Future.value(
+          HttpResponse(
+            json.encode({
+              'current': {
+                'temperature_2m': 24.0,
+                'weather_code': 0,
+                'wind_speed_10m': 3.5,
+              },
+            }),
+            200,
+            headers: {},
+          ),
+        );
+      });
+
+      final firstFuture = weatherService.refreshWeather(latitude, longitude);
+      await Future<void>.delayed(Duration.zero);
+
+      await weatherService.refreshWeather(latitude, longitude);
+      expect(weatherService.state, equals(WeatherServiceState.success));
+      expect(weatherService.temperatureValue, equals(24.0));
+
+      firstRequestCompleter.completeError(
+        DioException(
+          requestOptions:
+              RequestOptions(path: 'https://api.open-meteo.com/v1/forecast'),
+          type: DioExceptionType.receiveTimeout,
+          message: 'Stale timeout',
+        ),
+      );
+      await firstFuture;
+
+      expect(weatherService.state, equals(WeatherServiceState.success));
+      expect(weatherService.hasData, isTrue);
+      expect(weatherService.temperatureValue, equals(24.0));
+      expect(spyLogService.errorCalls, isEmpty);
+      expect(spyLogService.warningCalls, isEmpty);
+    });
+
+    test(
+        'stale overlapping response for previous coordinates does not overwrite newer weather data or cache',
+        () async {
+      final firstRequestCompleter = Completer<HttpResponse>();
+      var callCount = 0;
+
+      when(mockCacheManager.initialize()).thenAnswer((_) async => {});
+      when(mockCacheManager.saveWeatherData(any)).thenAnswer((_) async => {});
+
+      when(mockNetworkService.get(
+        any,
+        timeoutSeconds: anyNamed('timeoutSeconds'),
+      )).thenAnswer((_) {
+        callCount++;
+        if (callCount == 1) {
+          return firstRequestCompleter.future;
+        }
+        return Future.value(
+          HttpResponse(
+            json.encode({
+              'current': {
+                'temperature_2m': 27.0,
+                'weather_code': 1,
+                'wind_speed_10m': 2.0,
+              },
+            }),
+            200,
+            headers: {},
+          ),
+        );
+      });
+
+      final firstFuture = weatherService.refreshWeather(30.25, 120.15);
+      await Future<void>.delayed(Duration.zero);
+
+      await weatherService.refreshWeather(31.25, 121.45);
+      expect(weatherService.state, equals(WeatherServiceState.success));
+      expect(weatherService.temperatureValue, equals(27.0));
+
+      firstRequestCompleter.complete(
+        HttpResponse(
+          json.encode({
+            'current': {
+              'temperature_2m': 12.0,
+              'weather_code': 61,
+              'wind_speed_10m': 5.0,
+            },
+          }),
+          200,
+          headers: {},
+        ),
+      );
+      await firstFuture;
+
+      expect(weatherService.state, equals(WeatherServiceState.success));
+      expect(weatherService.temperatureValue, equals(27.0));
+      verify(mockCacheManager.saveWeatherData(any)).called(1);
     });
   });
 }

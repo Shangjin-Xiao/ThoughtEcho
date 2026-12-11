@@ -483,13 +483,14 @@ class LocationService extends ChangeNotifier {
 
   Future<void> _getAddressFromLatLngInternal({
     int nominatimTimeoutSeconds = 15,
+    int? tokenOverride,
   }) async {
     if (_currentPosition == null) {
       logDebug('没有位置信息，无法获取地址');
       return;
     }
 
-    final token = ++_geocodeToken;
+    final token = tokenOverride ?? ++_geocodeToken;
 
     try {
       logDebug('开始通过经纬度获取地址信息...');
@@ -1697,14 +1698,18 @@ class LocationService extends ChangeNotifier {
 
     try {
       logDebug('尝试解析离线位置...');
+      final token = ++_geocodeToken;
       var timedOut = false;
       await _getAddressFromLatLngInternal(
         nominatimTimeoutSeconds: nominatimTimeoutSeconds,
+        tokenOverride: token,
       ).timeout(
         timeout,
         onTimeout: () {
           timedOut = true;
-          ++_geocodeToken;
+          if (_geocodeToken == token) {
+            ++_geocodeToken;
+          }
           logDebug('解析离线位置超时(${timeout.inMilliseconds}ms)');
         },
       );

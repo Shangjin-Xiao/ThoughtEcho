@@ -33,6 +33,7 @@ class WeatherService extends ChangeNotifier {
   bool _isInitialized = false;
   Future<void>? _initFuture;
   final Map<String, Future<void>> _pendingWeatherRequests = {};
+  int _requestSequence = 0;
 
   // Getters
   WeatherData? get currentWeatherData => _currentWeatherData;
@@ -130,8 +131,11 @@ class WeatherService extends ChangeNotifier {
     bool forceRefresh = false,
     Duration? timeout,
   }) async {
+    final requestSeq = ++_requestSequence;
+
     try {
       await _ensureInitialized();
+      if (requestSeq != _requestSequence) return;
 
       _setState(WeatherServiceState.loading);
       _lastError = null;
@@ -142,6 +146,7 @@ class WeatherService extends ChangeNotifier {
           latitude: latitude,
           longitude: longitude,
         );
+        if (requestSeq != _requestSequence) return;
 
         if (cachedData != null && cachedData.isValid) {
           _currentWeatherData = cachedData;
@@ -157,17 +162,24 @@ class WeatherService extends ChangeNotifier {
         longitude,
         timeout: timeout ?? const Duration(seconds: 15),
       );
-
-      _currentWeatherData = weatherData;
+      if (requestSeq != _requestSequence) return;
 
       // 保存到缓存
       if (weatherData.isValid) {
         await _cacheManager.saveWeatherData(weatherData);
+        if (requestSeq != _requestSequence) return;
+        _currentWeatherData = weatherData;
         _setState(WeatherServiceState.success);
       } else {
+        _currentWeatherData = weatherData;
         _setState(WeatherServiceState.error);
       }
     } catch (e, stackTrace) {
+      if (requestSeq != _requestSequence) {
+        logDebug('忽略已过期的天气请求失败: $e');
+        return;
+      }
+
       _lastError = e.toString();
 
       // P2: API 失败时尝试使用过期缓存作为降级（总比空白好）
@@ -176,6 +188,7 @@ class WeatherService extends ChangeNotifier {
           latitude: latitude,
           longitude: longitude,
         );
+        if (requestSeq != _requestSequence) return;
         if (expiredCache != null && expiredCache.isValid) {
           _currentWeatherData = expiredCache;
           _setState(WeatherServiceState.cached);
@@ -186,8 +199,11 @@ class WeatherService extends ChangeNotifier {
           return;
         }
       } catch (_) {
+        if (requestSeq != _requestSequence) return;
         // 过期缓存加载也失败，走原始错误逻辑
       }
+
+      if (requestSeq != _requestSequence) return;
 
       if (_isTransientNetworkError(e)) {
         logWarning(
