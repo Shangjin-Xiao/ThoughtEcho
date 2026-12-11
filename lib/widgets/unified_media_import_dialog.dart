@@ -25,6 +25,10 @@ class UnifiedMediaImportDialog extends StatefulWidget {
   final String mediaType; // 'image', 'video', 'audio'
   final Function(String filePath) onMediaImported;
 
+  /// 仅供测试验证单次导入过程中的进度通知次数受节流约束
+  @visibleForTesting
+  static int progressUpdateCountForTesting = 0;
+
   const UnifiedMediaImportDialog({
     super.key,
     required this.mediaType,
@@ -36,22 +40,55 @@ class UnifiedMediaImportDialog extends StatefulWidget {
       _UnifiedMediaImportDialogState();
 }
 
+/// 导入进度不可变快照，供局部 ValueListenableBuilder 刷新使用
+@immutable
+class _ImportProgressSnapshot {
+  final double progress;
+  final String statusMessage;
+
+  const _ImportProgressSnapshot({
+    this.progress = 0.0,
+    this.statusMessage = '',
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _ImportProgressSnapshot &&
+          runtimeType == other.runtimeType &&
+          progress == other.progress &&
+          statusMessage == other.statusMessage;
+
+  @override
+  int get hashCode => Object.hash(progress, statusMessage);
+}
+
 class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
   AppLocalizations get l10n => AppLocalizations.of(context);
 
   bool _isImporting = false;
-  double _progress = 0.0;
-  String _statusMessage = '';
+  final ValueNotifier<_ImportProgressSnapshot> _progressNotifier =
+      ValueNotifier(const _ImportProgressSnapshot());
   lfm.CancelToken? _cancelToken;
   CancelToken? _downloadCancelToken;
 
   // Bound decoded bytes, including gzip expansion, before any disk write.
   static const int _maxUrlDownloadBytes = 100 * 1024 * 1024;
 
+  // 网址下载进度 UI 刷新节流间隔（60ms，约 16.7 Hz）
+  static const int _downloadProgressThrottleMs = 60;
+
+  @override
+  void initState() {
+    super.initState();
+    UnifiedMediaImportDialog.progressUpdateCountForTesting = 0;
+  }
+
   @override
   void dispose() {
     _cancelToken?.cancel();
     _downloadCancelToken?.cancel();
+    _progressNotifier.dispose();
     super.dispose();
   }
 
@@ -143,44 +180,50 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
   }
 
   Widget _buildImportProgress() {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        // 进度指示器
-        LinearProgressIndicator(
-          value: _progress,
-          backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
-          valueColor: AlwaysStoppedAnimation<Color>(
-            Theme.of(context).colorScheme.primary,
-          ),
-        ),
-        const SizedBox(height: 16),
-
-        // 进度文本
-        Text(
-          '${(_progress * 100).toStringAsFixed(1)}%',
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        const SizedBox(height: 8),
-
-        // 状态消息
-        if (_statusMessage.isNotEmpty) ...[
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.surfaceContainerLow,
-              borderRadius:
-                  BorderRadius.circular(AppShapeTokens.of(context).cardRadius),
+    return ValueListenableBuilder<_ImportProgressSnapshot>(
+      valueListenable: _progressNotifier,
+      builder: (context, snapshot, _) {
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // 进度指示器
+            LinearProgressIndicator(
+              value: snapshot.progress,
+              backgroundColor:
+                  Theme.of(context).colorScheme.surfaceContainerLow,
+              valueColor: AlwaysStoppedAnimation<Color>(
+                Theme.of(context).colorScheme.primary,
+              ),
             ),
-            child: Text(
-              _statusMessage,
-              style: Theme.of(context).textTheme.bodySmall,
-              textAlign: TextAlign.center,
+            const SizedBox(height: 16),
+
+            // 进度文本
+            Text(
+              '${(snapshot.progress * 100).toStringAsFixed(1)}%',
+              style: Theme.of(context).textTheme.titleMedium,
             ),
-          ),
-        ],
-      ],
+            const SizedBox(height: 8),
+
+            // 状态消息
+            if (snapshot.statusMessage.isNotEmpty) ...[
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(
+                      AppShapeTokens.of(context).cardRadius),
+                ),
+                child: Text(
+                  snapshot.statusMessage,
+                  style: Theme.of(context).textTheme.bodySmall,
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
+          ],
+        );
+      },
     );
   }
 
@@ -202,10 +245,9 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
   /// 从文件导入
   Future<void> _importFromFile() async {
     try {
+      _updateProgressState(progress: 0.0, statusMessage: l10n.selectingFile);
       setState(() {
         _isImporting = true;
-        _progress = 0.0;
-        _statusMessage = l10n.selectingFile;
         _cancelToken = lfm.LargeFileManager.createCancelToken();
       });
 
@@ -244,10 +286,7 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
       // 立即验证选择的文件
       logDebug('文件选择成功，路径: ${file.path}');
 
-      setState(() {
-        _statusMessage = l10n.validatingFile;
-        _progress = 0.1;
-      });
+      _updateProgressState(progress: 0.1, statusMessage: l10n.validatingFile);
 
       final filePath = file.path!; // 我们已经在上面检查过了
 
@@ -279,10 +318,10 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
         );
       }
 
-      setState(() {
-        _statusMessage = l10n.checkingFileCompatibility;
-        _progress = 0.2;
-      });
+      _updateProgressState(
+        progress: 0.2,
+        statusMessage: l10n.checkingFileCompatibility,
+      );
 
       // 检查文件是否可以处理
       final canProcess = await lfm.LargeFileManager.canProcessFile(filePath);
@@ -291,10 +330,7 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
         throw Exception(l10n.fileUnreadable);
       }
 
-      setState(() {
-        _statusMessage = l10n.importingFile;
-        _progress = 0.3;
-      });
+      _updateProgressState(progress: 0.3, statusMessage: l10n.importingFile);
 
       // 使用内存保护的文件保存（直接保存到媒体目录）
       final String? savedPath =
@@ -331,10 +367,7 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
       );
 
       if (savedPath != null && mounted) {
-        setState(() {
-          _progress = 1.0;
-          _statusMessage = l10n.importComplete;
-        });
+        _updateProgressState(progress: 1.0, statusMessage: l10n.importComplete);
 
         _completeImport(savedPath);
       } else {
@@ -351,10 +384,12 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
   /// 从相机导入
   Future<void> _importFromCamera() async {
     try {
+      _updateProgressState(
+        progress: 0.0,
+        statusMessage: '${_getCameraAction()}...',
+      );
       setState(() {
         _isImporting = true;
-        _progress = 0.0;
-        _statusMessage = '${_getCameraAction()}...';
       });
 
       final ImagePicker picker = ImagePicker();
@@ -384,11 +419,11 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
         return;
       }
 
-      setState(() {
-        _statusMessage =
-            l10n.processingMedia(_getMediaTypeName(widget.mediaType));
-        _progress = 0.5;
-      });
+      _updateProgressState(
+        progress: 0.5,
+        statusMessage:
+            l10n.processingMedia(_getMediaTypeName(widget.mediaType)),
+      );
 
       // 保存文件（直接保存到媒体目录）
       final String? savedPath =
@@ -408,10 +443,7 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
       );
 
       if (savedPath != null && mounted) {
-        setState(() {
-          _progress = 1.0;
-          _statusMessage = l10n.importComplete;
-        });
+        _updateProgressState(progress: 1.0, statusMessage: l10n.importComplete);
 
         _completeImport(savedPath);
       }
@@ -469,10 +501,9 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
     final cancelToken = lfm.LargeFileManager.createCancelToken();
     final downloadCancelToken = CancelToken();
     try {
+      _updateProgressState(progress: 0.0, statusMessage: l10n.downloadingFile);
       setState(() {
         _isImporting = true;
-        _progress = 0.0;
-        _statusMessage = l10n.downloadingFile;
         _cancelToken = cancelToken;
         _downloadCancelToken = downloadCancelToken;
       });
@@ -489,10 +520,10 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
       );
 
       if (savedPath != null && mounted && !cancelToken.isCancelled) {
-        setState(() {
-          _progress = 1.0;
-          _statusMessage = l10n.downloadComplete;
-        });
+        _updateProgressState(
+          progress: 1.0,
+          statusMessage: l10n.downloadComplete,
+        );
 
         _completeImport(savedPath);
       }
@@ -515,10 +546,9 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
   /// 重置状态
   void _resetState() {
     if (mounted) {
+      _progressNotifier.value = const _ImportProgressSnapshot();
       setState(() {
         _isImporting = false;
-        _progress = 0.0;
-        _statusMessage = '';
         _cancelToken = null;
         _downloadCancelToken = null;
       });
@@ -531,13 +561,22 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
     AppSnackBar.error(context, message);
   }
 
+  /// 合并更新进度与状态（仅驱动局部 ValueListenableBuilder，不重建整个弹窗）
+  void _updateProgressState({double? progress, String? statusMessage}) {
+    if (!mounted) return;
+    final current = _progressNotifier.value;
+    final next = _ImportProgressSnapshot(
+      progress: progress ?? current.progress,
+      statusMessage: statusMessage ?? current.statusMessage,
+    );
+    if (next == current) return;
+    UnifiedMediaImportDialog.progressUpdateCountForTesting++;
+    _progressNotifier.value = next;
+  }
+
   /// 更新进度
   void _updateProgress(double progress) {
-    if (mounted) {
-      setState(() {
-        _progress = progress;
-      });
-    }
+    _updateProgressState(progress: progress);
   }
 
   void _completeImport(String savedPath) {
@@ -550,11 +589,7 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
 
   /// 更新状态消息
   void _updateStatus(String status) {
-    if (mounted) {
-      setState(() {
-        _statusMessage = status;
-      });
-    }
+    _updateProgressState(statusMessage: status);
   }
 
   /// 获取媒体类型名称
@@ -687,6 +722,8 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
                     -1
                 : -1;
         var received = 0;
+        var lastUiUpdateMs = 0;
+        final downloadStopwatch = Stopwatch()..start();
         await for (final chunk in response.data!.stream) {
           cancelToken.throwIfCancelled();
           if (chunk.length > _maxUrlDownloadBytes - received) {
@@ -696,48 +733,39 @@ class _UnifiedMediaImportDialogState extends State<UnifiedMediaImportDialog> {
           await output.writeFrom(chunk);
           received += chunk.length;
           cancelToken.throwIfCancelled();
-          if (total > 0) {
-            _updateProgress((received / total).clamp(0.0, 1.0) * 0.8);
+
+          // 将进度与已下载体积合并为单次节流更新，避免每网络分片触发重绘风暴
+          final elapsedMs = downloadStopwatch.elapsedMilliseconds;
+          if (elapsedMs - lastUiUpdateMs >= _downloadProgressThrottleMs) {
+            lastUiUpdateMs = elapsedMs;
+            final nextProgress = total > 0
+                ? (received / total).clamp(0.0, 1.0) * 0.8
+                : _progressNotifier.value.progress;
+            _updateProgressState(
+              progress: nextProgress,
+              statusMessage:
+                  '${l10n.downloadingFile} ${(received / 1024 / 1024).toStringAsFixed(1)}MB',
+            );
           }
-          _updateStatus(
-            '${l10n.downloadingFile} ${(received / 1024 / 1024).toStringAsFixed(1)}MB',
-          );
         }
+        // 流下载正常完成后执行单次刷盘，保证持久化重命名前数据完整落盘
+        await output.flush();
       } finally {
         await output.close();
       }
 
       cancelToken.throwIfCancelled();
-      _updateStatus(l10n.savingFile);
-      _updateProgress(0.9);
+      _updateProgressState(progress: 0.9, statusMessage: l10n.savingFile);
 
-      String? savedPath;
-      switch (widget.mediaType) {
-        case 'image':
-          savedPath = await MediaFileService.saveImage(
-            tempFile.path,
-            onProgress: (progress) => _updateProgress(0.9 + progress * 0.1),
-            cancelToken: cancelToken,
-          );
-          break;
-        case 'video':
-          savedPath = await MediaFileService.saveVideo(
-            tempFile.path,
-            onProgress: (progress) => _updateProgress(0.9 + progress * 0.1),
-            onStatusUpdate: (status) {
-              if (!cancelToken.isCancelled) _updateStatus(status);
-            },
-            cancelToken: cancelToken,
-          );
-          break;
-        case 'audio':
-          savedPath = await MediaFileService.saveAudio(
-            tempFile.path,
-            onProgress: (progress) => _updateProgress(0.9 + progress * 0.1),
-            cancelToken: cancelToken,
-          );
-          break;
-      }
+      final savedPath = await MediaFileService.importDownloadedMedia(
+        tempFile.path,
+        mediaType: widget.mediaType,
+        onProgress: (progress) => _updateProgress(0.9 + progress * 0.1),
+        onStatusUpdate: (status) {
+          if (!cancelToken.isCancelled) _updateStatus(status);
+        },
+        cancelToken: cancelToken,
+      );
       if (cancelToken.isCancelled && savedPath != null) {
         await File(savedPath).delete();
       }

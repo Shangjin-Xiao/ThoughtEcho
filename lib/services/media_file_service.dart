@@ -307,6 +307,96 @@ class MediaFileService {
     }
   }
 
+  /// 将已下载的暂存媒体持久化到永久媒体目录
+  ///
+  /// 优先尝试同文件系统原子重命名，消除二次全量复制；
+  /// 跨文件系统失败时自动回退到优化后的流式复制流程。
+  static Future<String?> importDownloadedMedia(
+    String sourcePath, {
+    required String mediaType,
+    Function(double progress)? onProgress,
+    Function(String status)? onStatusUpdate,
+    CancelToken? cancelToken,
+  }) async {
+    try {
+      cancelToken?.throwIfCancelled();
+
+      final String subfolder;
+      switch (mediaType) {
+        case 'image':
+          subfolder = _imagesFolder;
+          break;
+        case 'video':
+          subfolder = _videosFolder;
+          break;
+        case 'audio':
+          subfolder = _audiosFolder;
+          break;
+        default:
+          return null;
+      }
+
+      final sourceFile = File(sourcePath);
+      if (!await sourceFile.exists()) {
+        throw Exception('源文件不存在: $sourcePath');
+      }
+
+      final targetDir = await _getMediaDirectory(subfolder);
+      final fileName =
+          '${DateTime.now().millisecondsSinceEpoch}_${path.basename(sourcePath)}';
+      final targetPath = path.join(targetDir.path, fileName);
+
+      // 优先尝试同文件系统原子重命名，避免大文件二次全量拷贝
+      try {
+        cancelToken?.throwIfCancelled();
+        await sourceFile.rename(targetPath);
+        onProgress?.call(1.0);
+        logDebug('已通过原子重命名持久化下载媒体: $targetPath');
+        return targetPath;
+      } on FileSystemException catch (e) {
+        logDebug('同盘原子重命名失败，回退至流式复制: $e');
+      }
+
+      // 跨文件系统回退到单次刷盘流式复制
+      final fileSize = await sourceFile.length();
+      if (!await StreamingFileProcessor.hasEnoughDiskSpace(
+        targetPath,
+        fileSize,
+      )) {
+        throw Exception('磁盘空间不足');
+      }
+
+      await StreamingFileProcessor.copyFileStreaming(
+        sourcePath,
+        targetPath,
+        onProgress: (current, total) {
+          cancelToken?.throwIfCancelled();
+          if (onProgress != null && total > 0) {
+            onProgress(current / total);
+          }
+        },
+        onStatusUpdate: (status) {
+          onStatusUpdate?.call(status);
+          logDebug('下载媒体持久化状态: $status');
+        },
+        shouldCancel: () => cancelToken?.isCancelled == true,
+      );
+
+      if (!await StreamingFileProcessor.verifyFileCopy(
+        sourcePath,
+        targetPath,
+      )) {
+        throw Exception('下载媒体复制验证失败');
+      }
+
+      logDebug('下载媒体持久化成功: $targetPath');
+      return targetPath;
+    } catch (e) {
+      logDebug('持久化下载媒体失败: $e');
+      return null;
+    }
+  }
+
   /// 使用LargeFileManager替代原有的复制逻辑，已迁移到上面的方法中
   /// 保留一些辅助方法用于向后兼容和其他功能
 
