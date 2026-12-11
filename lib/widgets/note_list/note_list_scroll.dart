@@ -821,7 +821,9 @@ extension _NoteListScrollExtension on NoteListViewState {
     Duration delay = const Duration(milliseconds: 600),
   }) {
     _idlePrefetchTimer?.cancel();
-    if (!widget.isActive) {
+    // 应用不在前台（inactive/hidden/paused）时分页查询会被生命周期门控拒绝，
+    // 推迟到回到前台再预取，避免后台定时器触发注定失败的查询。
+    if (!widget.isActive || !_isLifecycleActive) {
       _pendingIdlePrefetchOnActive = true;
       return;
     }
@@ -831,7 +833,7 @@ extension _NoteListScrollExtension on NoteListViewState {
 
   void _runIdlePrefetchTick() {
     if (!mounted || !_hasMore) return;
-    if (!widget.isActive) {
+    if (!widget.isActive || !_isLifecycleActive) {
       _pendingIdlePrefetchOnActive = true;
       return;
     }
@@ -1196,6 +1198,23 @@ extension _NoteListScrollExtension on NoteListViewState {
       _cancelLoadMorePerfCapture('加载失败: $e');
       _resetLoadMoreGate();
       _idlePrefetchTimer?.cancel();
+      // 查询进行中应用切到后台：数据库层的前台生命周期门控会主动以
+      // TimeoutException 中止分页查询。这是预期的暂停而非故障（没有数据丢失，
+      // 游标与已加载列表保持不变），回到前台后重新预取即可，不上报错误、不弹提示。
+      // 与 DatabaseService._loadMoreQuotesInternal / handleInitialError 的处理一致。
+      if (e is TimeoutException && !_isLifecycleActive) {
+        logDebug(
+          '应用处于非活跃生命周期，分页加载已暂停，回到前台后继续: $e',
+          source: 'NoteListView',
+        );
+        _pendingIdlePrefetchOnActive = true;
+        if (mounted) {
+          _updateState(() {
+            _isLoading = false;
+          });
+        }
+        return false;
+      }
       logErrorOnce(
         '加载更多数据失败: $e',
         error: e,
