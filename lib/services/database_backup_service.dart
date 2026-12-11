@@ -100,8 +100,9 @@ class DatabaseBackupService {
           categoryData['is_default'] ??= 0;
 
           // 白名单过滤：去除本地 schema 不认识的字段，防止恶意备份字段影响 SQL 结构
-          final filteredCategoryData =
-              _filterKnownCategoryColumns(categoryData);
+          final filteredCategoryData = _filterKnownCategoryColumns(
+            categoryData,
+          );
 
           // 添加到batch
           processedCategories.add(filteredCategoryData);
@@ -206,7 +207,9 @@ class DatabaseBackupService {
           }
 
           // 若传入 ext_attributes 中包含已晋升为本地已知列的字段，先提升至顶层参与值域收敛
-          _promoteKnownColumnsFromExtAttributes(quoteData);
+          final promotedSanitized = _promoteKnownColumnsFromExtAttributes(
+            quoteData,
+          );
 
           // 确保必要字段存在
           quoteData['id'] ??= _uuid.v4();
@@ -217,7 +220,10 @@ class DatabaseBackupService {
 
           // 值域收敛：外来数据里应用词汇表之外的值必须在入库前处理掉，否则这条
           // 笔记要么存不回去、要么连整页都读不出来（见 [_sanitizeQuoteValues]）。
-          final replaced = _sanitizeQuoteValues(quoteData);
+          final replaced = <String, Object?>{
+            ...promotedSanitized,
+            ..._sanitizeQuoteValues(quoteData),
+          };
           // 计的是**字段数**而不是笔记数：同一条笔记的 sentiment、color_hex、date
           // 可能一起被清洗，报成 1 会瞒掉另外两处。合并路径用的也是 replaced.length。
           sanitizedFieldCount += replaced.length;
@@ -308,8 +314,10 @@ class DatabaseBackupService {
                 conflictAlgorithm: ConflictAlgorithm.ignore,
               );
             } else {
-              final valuePlaceholders =
-                  List.filled(chunk.length, '(?, ?)').join(', ');
+              final valuePlaceholders = List.filled(
+                chunk.length,
+                '(?, ?)',
+              ).join(', ');
               final args = <Object?>[];
               for (final relation in chunk) {
                 args.addAll([relation['quote_id'], relation['tag_id']]);
@@ -646,9 +654,7 @@ class DatabaseBackupService {
             isAbsolute(mediaPath) ? mediaPath : join(appPath, mediaPath),
           );
           if (candidatePath != appPath &&
-              !candidatePath.startsWith(
-                '$appPath${Platform.pathSeparator}',
-              )) {
+              !candidatePath.startsWith('$appPath${Platform.pathSeparator}')) {
             continue;
           }
           candidatePaths.add(candidatePath);
@@ -1048,12 +1054,13 @@ class DatabaseBackupService {
     }
   }
 
-  /// 将传入 `ext_attributes` 中已晋升为本地已知列的键提升至顶层（仅当顶层缺失、为空或为默认值时）。
-  static void _promoteKnownColumnsFromExtAttributes(
+  /// 将传入 `ext_attributes` 中已晋升为本地已知列的键提升至顶层（仅当顶层缺失、为空或为默认值时），
+  /// 并返回因类型转换失败而被丢弃的字段映射，供导入清洗统计记录。
+  static Map<String, Object?> _promoteKnownColumnsFromExtAttributes(
     Map<String, dynamic> quoteData,
   ) {
     final rawExt = quoteData['ext_attributes'];
-    if (rawExt == null) return;
+    if (rawExt == null) return const <String, Object?>{};
 
     Map<String, dynamic>? decodedExt;
     if (rawExt is Map) {
@@ -1065,12 +1072,15 @@ class DatabaseBackupService {
           decodedExt = decoded.map((k, v) => MapEntry(k.toString(), v));
         }
       } catch (_) {
-        return;
+        return const <String, Object?>{};
       }
     }
-    if (decodedExt == null || decodedExt.isEmpty) return;
+    if (decodedExt == null || decodedExt.isEmpty) {
+      return const <String, Object?>{};
+    }
 
     var promoted = false;
+    final sanitized = <String, Object?>{};
     final remaining = <String, dynamic>{};
     for (final entry in decodedExt.entries) {
       final key = entry.key;
@@ -1086,6 +1096,8 @@ class DatabaseBackupService {
           );
           if (coerced != null) {
             quoteData[key] = coerced;
+          } else if (entry.value != null) {
+            sanitized[key] = entry.value;
           }
         }
         promoted = true;
@@ -1098,6 +1110,7 @@ class DatabaseBackupService {
       quoteData['ext_attributes'] =
           remaining.isEmpty ? null : Quote.encodeExtAttributesColumn(remaining);
     }
+    return sanitized;
   }
 
   /// 清洗并打包 quoteData：已知列原样保留，未识别的未知扩展字段无损收容并合并到
@@ -1111,14 +1124,16 @@ class DatabaseBackupService {
     final unknownFields = <String, dynamic>{};
     final mergedExt = <String, dynamic>{};
 
-    final existingExt =
-        Quote.parseExtAttributesColumn(existingExtAttributesRaw);
+    final existingExt = Quote.parseExtAttributesColumn(
+      existingExtAttributesRaw,
+    );
     if (existingExt != null) {
       mergedExt.addAll(existingExt);
     }
 
-    final payloadExt =
-        Quote.parseExtAttributesColumn(quoteData['ext_attributes']);
+    final payloadExt = Quote.parseExtAttributesColumn(
+      quoteData['ext_attributes'],
+    );
     if (payloadExt != null) {
       mergedExt.addAll(payloadExt);
     }
@@ -1157,13 +1172,14 @@ class DatabaseBackupService {
           fallbackRemote ??
           fallbackPayload ??
           fallbackUnknown;
-      if (encodedExt != null) {
-        logWarning(
-          'LWW 合并后 ext_attributes 超过 ${Quote.maxExtAttributesBytes} 字节上限，'
-          '已回退保留既有的合法扩展属性 (quoteId=${_logSafeValue(quoteData['id'])})',
-          source: 'DatabaseBackupService',
-        );
-      }
+      logWarning(
+        encodedExt != null
+            ? 'LWW 合并后 ext_attributes 超过 ${Quote.maxExtAttributesBytes} 字节上限，'
+                '已回退保留既有的合法扩展属性 (quoteId=${_logSafeValue(quoteData['id'])})'
+            : 'LWW 合并后 ext_attributes 超过 ${Quote.maxExtAttributesBytes} 字节上限，'
+                '没有可保留的合法扩展属性，已丢弃 (quoteId=${_logSafeValue(quoteData['id'])})',
+        source: 'DatabaseBackupService',
+      );
     }
 
     filtered['ext_attributes'] = encodedExt;
@@ -1239,7 +1255,9 @@ class DatabaseBackupService {
         }
 
         // 若传入 ext_attributes 中包含已晋升为本地已知列的字段，先提升至顶层参与值域收敛
-        _promoteKnownColumnsFromExtAttributes(quoteData);
+        final promotedSanitized = _promoteKnownColumnsFromExtAttributes(
+          quoteData,
+        );
 
         // 提取并解析 tag_ids (字符串或列表)，稍后写入 quote_tags
         final rawTagIds = quoteData['tag_ids'];
@@ -1296,7 +1314,10 @@ class DatabaseBackupService {
         //   被外层 catch 吞成「跳过这条笔记」，收敛根本没机会跑；
         // - date 是非法字符串时，非法值会先被抄进 last_modified，收敛只修 date，
         //   非法的 last_modified 照样写进库——而 LWW 比较用的正是它。
-        final replaced = _sanitizeQuoteValues(quoteData);
+        final replaced = <String, Object?>{
+          ...promotedSanitized,
+          ..._sanitizeQuoteValues(quoteData),
+        };
         if (replaced.isNotEmpty) {
           reportBuilder.addSanitizedField(replaced.length);
           sanitizedFieldCount += replaced.length;
@@ -1455,16 +1476,17 @@ class DatabaseBackupService {
               final chunk = tagIdList.sublist(i, end);
               if (chunk.length == 1) {
                 batch.insert(
-                  'quote_tags',
-                  {
-                    'quote_id': quoteId,
-                    'tag_id': chunk.first,
-                  },
-                  conflictAlgorithm: ConflictAlgorithm.ignore,
-                );
+                    'quote_tags',
+                    {
+                      'quote_id': quoteId,
+                      'tag_id': chunk.first,
+                    },
+                    conflictAlgorithm: ConflictAlgorithm.ignore);
               } else {
-                final valuePlaceholders =
-                    List.filled(chunk.length, '(?, ?)').join(', ');
+                final valuePlaceholders = List.filled(
+                  chunk.length,
+                  '(?, ?)',
+                ).join(', ');
                 final args = <Object?>[];
                 for (final tagId in chunk) {
                   args.addAll([quoteId, tagId]);
