@@ -184,6 +184,8 @@ class TemporaryMediaService {
     try {
       logDebug('开始移动临时文件到永久目录: $tempPath');
 
+      cancelToken?.throwIfCancelled();
+
       final tempFile = File(tempPath);
       if (!await tempFile.exists()) {
         throw Exception('临时文件不存在: $tempPath');
@@ -231,9 +233,25 @@ class TemporaryMediaService {
 
       // 检查目标文件是否已存在
       if (await File(permanentPath).exists()) {
-        logDebug('永久文件已存在，直接删除临时文件: $permanentPath');
-        await tempFile.delete();
+        logDebug('永久文件已存在，跳过复制: $permanentPath');
+        if (deleteSource) {
+          await tempFile.delete();
+        }
+        onProgress?.call(1.0);
         return permanentPath;
+      }
+
+      // 允许删除源文件时，优先尝试同文件系统原子重命名，毫秒级完成迁移
+      if (deleteSource) {
+        try {
+          cancelToken?.throwIfCancelled();
+          await tempFile.rename(permanentPath);
+          onProgress?.call(1.0);
+          logDebug('文件已通过原子重命名移动到永久目录: $permanentPath');
+          return permanentPath;
+        } on FileSystemException catch (e) {
+          logDebug('同文件系统原子重命名失败，回退至流式复制: $e');
+        }
       }
 
       final fileSize = await tempFile.length();
@@ -246,7 +264,7 @@ class TemporaryMediaService {
         throw Exception('磁盘空间不足');
       }
 
-      // 使用流式处理器移动文件
+      // 使用流式处理器移动文件（deleteSource == false 或跨文件系统回退路径）
       await StreamingFileProcessor.copyFileStreaming(
         tempPath,
         permanentPath,

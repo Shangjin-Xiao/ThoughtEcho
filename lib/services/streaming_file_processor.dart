@@ -1,22 +1,36 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import '../utils/app_logger.dart';
 
 /// 真正的流式文件处理器
 ///
 /// 基于最佳实践，彻底解决大文件OOM问题：
-/// 1. 使用固定大小的缓冲区
+/// 1. 使用固定大小的缓冲区（上限 1 MB）
 /// 2. 分块读取，避免一次性加载整个文件
-/// 3. 实时内存监控和压力释放
+/// 3. 单次末尾刷盘，避免逐块同步刷盘开销
 /// 4. 支持取消操作
-/// 5. 详细的进度报告
+/// 5. 节流进度报告并确保终态 100% 回调
 class StreamingFileProcessor {
-  // 根据设备内存动态调整的缓冲区大小
-  static const int _smallChunkSize = 32 * 1024; // 32KB - 低内存设备
-  static const int _mediumChunkSize = 64 * 1024; // 64KB - 中等内存设备
-  static const int _largeChunkSize = 128 * 1024; // 128KB - 高内存设备
-  static const int _maxChunkSize = 256 * 1024; // 256KB - 最大块大小
+  // 根据文件大小动态调整的固定缓冲区大小（严格限制 <= 1 MB 防止 OOM）
+  static const int _smallChunkSize = 256 * 1024; // 256KB - 小于 10MB 文件
+  static const int _mediumChunkSize = 512 * 1024; // 512KB - 10MB-100MB 文件
+  static const int _largeChunkSize = 1024 * 1024; // 1MB - 100MB 以上文件
+  static const int _maxChunkSize = 1024 * 1024; // 1MB - 最大块大小上限
+
+  // 进度回调最小节流间隔（50ms，即最高 20 Hz）
+  static const int _progressThrottleMs = 50;
+
+  // 仅供测试验证刷盘次数与复制调用次数的诊断计数
+  @visibleForTesting
+  static int lastFlushCountForTesting = 0;
+
+  @visibleForTesting
+  static int copyInvocationCountForTesting = 0;
+
+  @visibleForTesting
+  static int getOptimalChunkSizeForTesting(int fileSize) =>
+      _getOptimalChunkSize(fileSize);
 
   /// 流式复制文件（防OOM版本）
   static Future<void> copyFileStreaming(
@@ -28,9 +42,15 @@ class StreamingFileProcessor {
   }) async {
     RandomAccessFile? sourceFile;
     RandomAccessFile? targetFile;
+    lastFlushCountForTesting = 0;
+    copyInvocationCountForTesting++;
 
     try {
       onStatusUpdate?.call('正在准备文件复制...');
+
+      if (shouldCancel?.call() == true) {
+        throw Exception('操作已取消');
+      }
 
       // 检查源文件
       final source = File(sourcePath);
@@ -47,7 +67,7 @@ class StreamingFileProcessor {
       final target = File(targetPath);
       await target.parent.create(recursive: true);
 
-      // 根据文件大小和可用内存选择合适的块大小
+      // 根据文件大小选择合适的固定缓冲区
       final chunkSize = _getOptimalChunkSize(totalSize);
       logDebug('使用块大小: ${(chunkSize / 1024).toStringAsFixed(1)}KB');
 
@@ -56,6 +76,9 @@ class StreamingFileProcessor {
       targetFile = await target.open(mode: FileMode.write);
 
       int copiedBytes = 0;
+      int lastReportedBytes = 0;
+      int lastProgressReportMs = 0;
+      final progressStopwatch = Stopwatch()..start();
       final buffer = Uint8List(chunkSize);
 
       onStatusUpdate?.call('正在复制文件...');
@@ -75,20 +98,35 @@ class StreamingFileProcessor {
         final bytesRead = await sourceFile.readInto(buffer, 0, bytesToRead);
         if (bytesRead == 0) break;
 
-        // 写入数据块
+        // 写入数据块（不在循环内逐块 flush）
         await targetFile.writeFrom(buffer, 0, bytesRead);
-        await targetFile.flush(); // 确保数据写入磁盘
 
         copiedBytes += bytesRead;
 
-        // 报告进度
-        onProgress?.call(copiedBytes, totalSize);
-
-        // 每复制一定量数据后，短暂休息让系统回收内存
-        if (copiedBytes % (chunkSize * 10) == 0) {
-          await Future.delayed(const Duration(milliseconds: 1));
-          await _checkMemoryPressure();
+        // 按时间间隔节流报告中间进度，避免主 Isolate 高频回调
+        if (onProgress != null && copiedBytes < totalSize) {
+          final elapsedMs = progressStopwatch.elapsedMilliseconds;
+          if (elapsedMs - lastProgressReportMs >= _progressThrottleMs) {
+            lastProgressReportMs = elapsedMs;
+            lastReportedBytes = copiedBytes;
+            onProgress(copiedBytes, totalSize);
+          }
         }
+      }
+
+      if (shouldCancel?.call() == true) {
+        throw Exception('操作已取消');
+      }
+
+      // 写入循环正常结束后执行单次刷盘，确保数据完整落盘
+      await targetFile.flush();
+      lastFlushCountForTesting++;
+
+      // 强制补发终态 100% 进度回调，保持与上游逻辑和既有测试一致
+      if (onProgress != null &&
+          totalSize > 0 &&
+          lastReportedBytes < copiedBytes) {
+        onProgress(copiedBytes, totalSize);
       }
 
       onStatusUpdate?.call('文件复制完成');
@@ -119,7 +157,7 @@ class StreamingFileProcessor {
   /// 流式读取文件内容（用于文本文件）
   static Stream<String> readFileAsStream(
     String filePath, {
-    int chunkSize = _mediumChunkSize,
+    int chunkSize = _smallChunkSize,
   }) async* {
     final file = File(filePath);
     if (!await file.exists()) {
@@ -135,34 +173,20 @@ class StreamingFileProcessor {
     }
   }
 
-  /// 获取最优的块大小
+  /// 获取最优的块大小（区间 256KB-1MB）
   static int _getOptimalChunkSize(int fileSize) {
-    // 根据文件大小动态调整块大小
     if (fileSize < 10 * 1024 * 1024) {
-      // 小于10MB的文件
+      // 小于 10MB 的文件
       return _smallChunkSize;
     } else if (fileSize < 100 * 1024 * 1024) {
-      // 10MB-100MB的文件
+      // 10MB-100MB 的文件
       return _mediumChunkSize;
     } else if (fileSize < 500 * 1024 * 1024) {
-      // 100MB-500MB的文件
+      // 100MB-500MB 的文件
       return _largeChunkSize;
     } else {
-      // 超过500MB的文件
+      // 超过 500MB 的文件，严格封顶 1MB
       return _maxChunkSize;
-    }
-  }
-
-  /// 检查内存压力并在必要时触发垃圾回收
-  static Future<void> _checkMemoryPressure() async {
-    // 这里可以添加内存监控逻辑
-    // 目前简单地触发垃圾回收
-    try {
-      // 在Dart中，我们无法直接控制垃圾回收
-      // 但可以通过短暂延迟让系统有机会回收内存
-      await Future.delayed(const Duration(microseconds: 500));
-    } catch (e) {
-      // 忽略内存检查错误
     }
   }
 

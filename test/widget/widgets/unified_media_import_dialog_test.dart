@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as path;
 import 'package:thoughtecho/gen_l10n/app_localizations.dart';
+import 'package:thoughtecho/services/streaming_file_processor.dart';
 import 'package:thoughtecho/widgets/unified_media_import_dialog.dart';
 
 import '../../test_harness.dart';
@@ -232,4 +233,52 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets(
+      'throttles progress updates during multi-chunk URL download and avoids redundant copy',
+      (tester) async {
+    // 256 个 16KB 分片 = 4MB，验证下载期进度更新被节流且持久化走同盘原子重命名
+    const chunkCount = 256;
+    const chunkSize = 16 * 1024;
+    final chunk = Uint8List.fromList(
+      List<int>.generate(chunkSize, (i) => i & 0xFF),
+    );
+    const totalSize = chunkCount * chunkSize;
+
+    server.listen((request) async {
+      request.response.contentLength = totalSize;
+      for (var i = 0; i < chunkCount; i++) {
+        request.response.add(chunk);
+      }
+      await request.response.close();
+    });
+
+    final copyCountBefore =
+        StreamingFileProcessor.copyInvocationCountForTesting;
+    await openImport(tester);
+    await pumpUntil(tester, () => imported.isNotEmpty);
+
+    await tester.runAsync(() async {
+      final savedFile = File(imported.single);
+      expect(await savedFile.length(), equals(totalSize));
+      expect(
+        await Directory.systemTemp
+            .list()
+            .where((entry) => path.basename(entry.path).endsWith(fileName))
+            .toList(),
+        isEmpty,
+      );
+    });
+    // 同文件系统场景应直接原子重命名，不触发二次全量 StreamingFileProcessor.copyFileStreaming
+    expect(
+      StreamingFileProcessor.copyInvocationCountForTesting,
+      equals(copyCountBefore),
+    );
+    // 256 个分片在节流与合并更新下，通知次数远低于 256 次（旧实现每分片触发 2 次 setState 即 512+ 次）
+    expect(
+      UnifiedMediaImportDialog.progressUpdateCountForTesting,
+      lessThan(chunkCount ~/ 4),
+    );
+    await tester.pumpAndSettle(const Duration(seconds: 4));
+  });
 }
