@@ -42,12 +42,7 @@ class DatabaseSchemaDefinitions {
   };
 
   static final Set<String> requiredQuoteColumns = Set<String>.unmodifiable(
-    <String>{
-      'id',
-      'content',
-      'date',
-      ...repairableQuoteColumns.keys,
-    },
+    <String>{'id', 'content', 'date', ...repairableQuoteColumns.keys},
   );
 
   static const List<String> quoteIndexStatements = <String>[
@@ -194,7 +189,10 @@ class DatabaseSchemaDefinitions {
   String quotesTableSql(String tableName) {
     if (tableName != 'quotes' && tableName != 'quotes_new') {
       throw ArgumentError.value(
-          tableName, 'tableName', 'Unsupported schema table');
+        tableName,
+        'tableName',
+        'Unsupported schema table',
+      );
     }
 
     return '''
@@ -242,12 +240,113 @@ class DatabaseSchemaDefinitions {
   ) async {
     if (tableName != 'quotes' && tableName != 'categories') {
       throw ArgumentError.value(
-          tableName, 'tableName', 'Unsupported schema table');
+        tableName,
+        'tableName',
+        'Unsupported schema table',
+      );
     }
     final tableInfo = await executor.rawQuery(
       'SELECT * FROM pragma_table_info(?)',
       [tableName],
     );
     return tableInfo.map((column) => column['name'] as String).toSet();
+  }
+
+  /// 判断 `quotes` 表的物理列或导入顶层字段是否处于“空值或默认值”状态。
+  ///
+  /// 用于启动回填与备份/同步导入时的字段晋升判定，确保 `category_id: ""`、
+  /// `favorite_count: 0`、`is_deleted: 0/false` 等默认值不会遮蔽 `ext_attributes`
+  /// 中携带的真实值。
+  static bool isQuoteColumnEmptyOrDefault(String column, Object? currentValue) {
+    if (currentValue == null) return true;
+    if (column == 'category_id') {
+      return currentValue is String && currentValue.isEmpty;
+    }
+    if (column == 'favorite_count' || column == 'is_deleted') {
+      if (currentValue is bool) return !currentValue;
+      if (currentValue is num) return currentValue == 0;
+      if (currentValue is String) {
+        final normalized = currentValue.trim().toLowerCase();
+        return normalized == '0' ||
+            (column == 'is_deleted' && normalized == 'false');
+      }
+      return false;
+    }
+    return false;
+  }
+
+  /// 将从 `ext_attributes` 晋升出的字段值安全收敛为对应 `quotes` 物理列的类型。
+  static Object? coercePromotedQuoteColumnValue(
+    String column,
+    Object? rawValue,
+  ) {
+    if (rawValue == null) return null;
+    switch (column) {
+      case 'latitude':
+      case 'longitude':
+        if (rawValue is num) {
+          final d = rawValue.toDouble();
+          return d.isFinite ? d : null;
+        }
+        if (rawValue is String) {
+          final d = double.tryParse(rawValue.trim());
+          return (d != null && d.isFinite) ? d : null;
+        }
+        return null;
+      case 'favorite_count':
+        if (rawValue is num) {
+          if (!rawValue.isFinite) return null;
+          final count = rawValue.toInt();
+          return count >= 0 ? count : 0;
+        }
+        if (rawValue is String) {
+          final count = int.tryParse(rawValue.trim());
+          return (count != null && count >= 0) ? count : null;
+        }
+        return null;
+      case 'is_deleted':
+        if (rawValue is bool) return rawValue ? 1 : 0;
+        if (rawValue is num) {
+          if (!rawValue.isFinite) return null;
+          return rawValue == 0 ? 0 : 1;
+        }
+        if (rawValue is String) {
+          final lower = rawValue.trim().toLowerCase();
+          if (lower == '1' || lower == 'true') return 1;
+          if (lower == '0' || lower == 'false') return 0;
+        }
+        return null;
+      case 'date':
+      case 'last_modified':
+      case 'deleted_at':
+        if (rawValue is String) {
+          final trimmed = rawValue.trim();
+          return (trimmed.isNotEmpty && Quote.isValidDate(trimmed))
+              ? trimmed
+              : null;
+        }
+        return null;
+      case 'keywords':
+        if (rawValue is String) return rawValue;
+        if (rawValue is List) {
+          final joined = rawValue
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .join(',');
+          return joined.isEmpty ? null : joined;
+        }
+        return null;
+      case 'sentiment':
+        return Quote.normalizeSentiment(rawValue);
+      case 'color_hex':
+        if (rawValue is String && Quote.isValidColorHex(rawValue.trim())) {
+          return rawValue.trim();
+        }
+        return null;
+      default:
+        if (rawValue is String) return rawValue;
+        if (rawValue is num || rawValue is bool) return rawValue.toString();
+        return null;
+    }
   }
 }

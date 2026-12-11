@@ -907,8 +907,13 @@ Future<int> _backfillPromotedExtAttributesInExecutor(
       if (!promotableColumns.contains(key)) continue;
 
       promotedKeys.add(key);
-      if (_isPhysicalColumnEmptyOrDefault(key, row[key])) {
-        final coerced = _coercePromotedColumnValue(key, entry.value);
+      if (DatabaseSchemaDefinitions.isQuoteColumnEmptyOrDefault(
+          key, row[key])) {
+        final coerced =
+            DatabaseSchemaDefinitions.coercePromotedQuoteColumnValue(
+          key,
+          entry.value,
+        );
         if (coerced != null) {
           updates[key] = coerced;
         }
@@ -937,72 +942,4 @@ Future<int> _backfillPromotedExtAttributesInExecutor(
     logDebug('已从 ext_attributes 回填并清理 $updatedRowCount 条笔记的晋升字段');
   }
   return updatedRowCount;
-}
-
-bool _isPhysicalColumnEmptyOrDefault(String column, Object? currentValue) {
-  if (currentValue == null) return true;
-  if (column == 'category_id') {
-    return currentValue is String && currentValue.isEmpty;
-  }
-  if (column == 'favorite_count' || column == 'is_deleted') {
-    return currentValue == 0 || currentValue == '0';
-  }
-  return false;
-}
-
-Object? _coercePromotedColumnValue(String column, Object? rawValue) {
-  if (rawValue == null) return null;
-  switch (column) {
-    case 'latitude':
-    case 'longitude':
-      if (rawValue is num) {
-        final d = rawValue.toDouble();
-        return d.isFinite ? d : null;
-      }
-      if (rawValue is String) {
-        final d = double.tryParse(rawValue.trim());
-        return (d != null && d.isFinite) ? d : null;
-      }
-      return null;
-    case 'favorite_count':
-      if (rawValue is num) {
-        final count = rawValue.toInt();
-        return count >= 0 ? count : 0;
-      }
-      if (rawValue is String) {
-        final count = int.tryParse(rawValue.trim());
-        return (count != null && count >= 0) ? count : null;
-      }
-      return null;
-    case 'is_deleted':
-      if (rawValue is bool) return rawValue ? 1 : 0;
-      if (rawValue is num) return rawValue.toInt() == 0 ? 0 : 1;
-      if (rawValue is String) {
-        final lower = rawValue.trim().toLowerCase();
-        if (lower == '1' || lower == 'true') return 1;
-        if (lower == '0' || lower == 'false') return 0;
-      }
-      return null;
-    case 'keywords':
-      if (rawValue is String) return rawValue;
-      if (rawValue is List) {
-        final joined = rawValue
-            .map((e) => e.toString().trim())
-            .where((e) => e.isNotEmpty)
-            .join(',');
-        return joined.isEmpty ? null : joined;
-      }
-      return null;
-    case 'sentiment':
-      return Quote.normalizeSentiment(rawValue);
-    case 'color_hex':
-      if (rawValue is String && Quote.isValidColorHex(rawValue.trim())) {
-        return rawValue.trim();
-      }
-      return null;
-    default:
-      if (rawValue is String) return rawValue;
-      if (rawValue is num || rawValue is bool) return rawValue.toString();
-      return null;
-  }
 }
