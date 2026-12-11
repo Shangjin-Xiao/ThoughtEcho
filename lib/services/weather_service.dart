@@ -32,7 +32,8 @@ class WeatherService extends ChangeNotifier {
 
   bool _isInitialized = false;
   Future<void>? _initFuture;
-  final Map<String, Future<void>> _pendingWeatherRequests = {};
+  final Map<String, ({int seq, Future<void> future})> _pendingWeatherRequests =
+      {};
   int _requestSequence = 0;
 
   // Getters
@@ -92,29 +93,34 @@ class WeatherService extends ChangeNotifier {
   }) async {
     final requestKey = _buildRequestKey(latitude, longitude);
 
-    // 如果同一坐标已有进行中的请求且不是强制刷新，复用
+    // 如果同一坐标已有进行中的有效请求且不是强制刷新，复用
     if (!forceRefresh) {
-      final pendingRequest = _pendingWeatherRequests[requestKey];
-      if (pendingRequest != null) {
-        return pendingRequest;
+      final pending = _pendingWeatherRequests[requestKey];
+      if (pending != null && pending.seq == _requestSequence) {
+        return pending.future;
       }
     }
 
+    final requestSeq = ++_requestSequence;
     final requestFuture = _doGetWeatherData(
       latitude,
       longitude,
+      requestSeq: requestSeq,
       forceRefresh: forceRefresh,
       timeout: timeout,
     );
 
     // 记录当前坐标的进行中请求，避免不同坐标间互相复用
-    _pendingWeatherRequests[requestKey] = requestFuture;
+    _pendingWeatherRequests[requestKey] = (
+      seq: requestSeq,
+      future: requestFuture,
+    );
 
     try {
       await requestFuture;
     } finally {
       // 仅移除当前这次请求，避免覆盖并发中的更新请求
-      if (identical(_pendingWeatherRequests[requestKey], requestFuture)) {
+      if (_pendingWeatherRequests[requestKey]?.seq == requestSeq) {
         _pendingWeatherRequests.remove(requestKey);
       }
     }
@@ -128,11 +134,10 @@ class WeatherService extends ChangeNotifier {
   Future<void> _doGetWeatherData(
     double latitude,
     double longitude, {
+    required int requestSeq,
     bool forceRefresh = false,
     Duration? timeout,
   }) async {
-    final requestSeq = ++_requestSequence;
-
     try {
       await _ensureInitialized();
       if (requestSeq != _requestSequence) return;

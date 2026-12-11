@@ -863,5 +863,93 @@ void main() {
       expect(weatherService.temperatureValue, equals(27.0));
       verify(mockCacheManager.saveWeatherData(any)).called(1);
     });
+
+    test(
+        're-requesting coordinates A after B supersedes A starts a fresh request instead of reusing stale pending A',
+        () async {
+      final firstACompleter = Completer<HttpResponse>();
+      var callCount = 0;
+
+      when(mockCacheManager.initialize()).thenAnswer((_) async => {});
+      when(mockCacheManager.loadWeatherData(
+        latitude: anyNamed('latitude'),
+        longitude: anyNamed('longitude'),
+      )).thenAnswer((_) async => null);
+      when(mockCacheManager.saveWeatherData(any)).thenAnswer((_) async => {});
+
+      when(mockNetworkService.get(
+        any,
+        timeoutSeconds: anyNamed('timeoutSeconds'),
+      )).thenAnswer((_) {
+        callCount++;
+        if (callCount == 1) {
+          // Slow request for A
+          return firstACompleter.future;
+        }
+        if (callCount == 2) {
+          // Request for B
+          return Future.value(
+            HttpResponse(
+              json.encode({
+                'current': {
+                  'temperature_2m': 15.0,
+                  'weather_code': 3,
+                  'wind_speed_10m': 4.0,
+                },
+              }),
+              200,
+              headers: {},
+            ),
+          );
+        }
+        // Fresh request for A
+        return Future.value(
+          HttpResponse(
+            json.encode({
+              'current': {
+                'temperature_2m': 29.0,
+                'weather_code': 0,
+                'wind_speed_10m': 1.5,
+              },
+            }),
+            200,
+            headers: {},
+          ),
+        );
+      });
+
+      // 1. Start A (in-flight)
+      final firstAFuture = weatherService.getWeatherData(30.25, 120.15);
+      await Future<void>.delayed(Duration.zero);
+
+      // 2. Request B (supersedes A)
+      await weatherService.getWeatherData(31.25, 121.45);
+      expect(weatherService.temperatureValue, equals(15.0));
+
+      // 3. Request A again (non-forceRefresh) while first A is still pending
+      await weatherService.getWeatherData(30.25, 120.15);
+      expect(weatherService.state, equals(WeatherServiceState.success));
+      expect(weatherService.temperatureValue, equals(29.0));
+
+      // 4. First A finally resolves; must be ignored
+      firstACompleter.complete(
+        HttpResponse(
+          json.encode({
+            'current': {
+              'temperature_2m': 10.0,
+              'weather_code': 61,
+              'wind_speed_10m': 6.0,
+            },
+          }),
+          200,
+          headers: {},
+        ),
+      );
+      await firstAFuture;
+
+      expect(weatherService.state, equals(WeatherServiceState.success));
+      expect(weatherService.temperatureValue, equals(29.0));
+      expect(callCount, equals(3));
+    });
   });
 }
