@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:ui';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:workmanager/workmanager.dart';
 import 'package:thoughtecho/services/database_service.dart';
@@ -355,5 +357,106 @@ Future<void> backgroundPeriodicCheck() async {
     AppLogger.i('后台周期性检查完成');
   } catch (e, stack) {
     AppLogger.e('后台周期性检查失败', error: e, stackTrace: stack);
+  }
+}
+
+final Map<String, DateTime> _recentNotificationFavoriteActions =
+    <String, DateTime>{};
+const Duration _notificationIdFavoriteDedupeWindow = Duration(seconds: 60);
+const Duration _noteOnlyFavoriteDedupeWindow = Duration(seconds: 3);
+
+@visibleForTesting
+void resetRecentNotificationFavoriteActionsForTest() {
+  _recentNotificationFavoriteActions.clear();
+}
+
+void _notifyMainIsolateFavoriteUpdated(String quoteId, int newCount) {
+  try {
+    final SendPort? mainPort = IsolateNameServer.lookupPortByName(
+      SmartPushService.kFavoriteSyncPortName,
+    );
+    mainPort?.send(<String, Object?>{
+      'quoteId': quoteId,
+      'favoriteCount': newCount,
+    });
+  } catch (e) {
+    AppLogger.w('通知主 Isolate 同步珍藏数失败: $e');
+  }
+}
+
+/// Android 通知栏「珍藏」后台静默快捷操作入口
+///
+/// 当用户点击 Android 智能推送通知上的「珍藏」按钮（`showsUserInterface: false`）时，
+/// `ActionBroadcastReceiver` 会在独立后台 Isolate 中直接触发本回调，
+/// 无需拉起应用界面即可将对应笔记的 `favorite_count` +1 并持久化落库；
+/// 若主 Isolate 正在前台或后台运行，则通过 `IsolateNameServer` 实时通知刷新 UI。
+@pragma('vm:entry-point')
+Future<void> smartPushNotificationActionBackgroundHandler(
+  NotificationResponse response,
+) async {
+  await handleSmartPushNotificationBackgroundAction(response);
+}
+
+/// 可测试的后台通知「珍藏」动作核心实现，返回更新后的珍藏数（未执行时返回 `null`）。
+Future<int?> handleSmartPushNotificationBackgroundAction(
+  NotificationResponse response, {
+  Future<int?> Function(String quoteId)? incrementFavorite,
+  void Function(String quoteId, int newCount)? notifyMainIsolate,
+  DateTime Function()? clock,
+  bool skipPlatformBootstrap = false,
+}) async {
+  if (response.actionId != SmartPushService.kFavoriteNotificationActionId) {
+    return null;
+  }
+
+  final parsed = SmartPushService.parseNotificationPayload(
+    response.payload,
+    fallbackNotificationId: response.id,
+  );
+  final noteId = parsed.noteId;
+  if (noteId == null) {
+    AppLogger.w('后台通知珍藏忽略：payload 中缺少有效 noteId (${response.payload})');
+    return null;
+  }
+
+  final now = (clock ?? DateTime.now)();
+  final notificationId = parsed.notificationId;
+  final dedupeKey =
+      notificationId != null ? 'notif:$notificationId:$noteId' : 'note:$noteId';
+  final dedupeWindow = notificationId != null
+      ? _notificationIdFavoriteDedupeWindow
+      : _noteOnlyFavoriteDedupeWindow;
+
+  _recentNotificationFavoriteActions.removeWhere(
+    (_, ts) => now.difference(ts) > _notificationIdFavoriteDedupeWindow,
+  );
+  final lastHandled = _recentNotificationFavoriteActions[dedupeKey];
+  if (lastHandled != null && now.difference(lastHandled) < dedupeWindow) {
+    AppLogger.d('后台通知珍藏防抖跳过重复事件: key=$dedupeKey');
+    return null;
+  }
+  _recentNotificationFavoriteActions[dedupeKey] = now;
+
+  try {
+    if (!skipPlatformBootstrap) {
+      WidgetsFlutterBinding.ensureInitialized();
+      DartPluginRegistrant.ensureInitialized();
+      AppLogger.initialize();
+      await initializeDatabasePlatform();
+    }
+
+    final newCount = await (incrementFavorite ??
+        DatabaseService.incrementFavoriteCountInBackground)(noteId);
+    if (newCount == null) {
+      return null;
+    }
+
+    (notifyMainIsolate ?? _notifyMainIsolateFavoriteUpdated)(noteId, newCount);
+    AppLogger.i('后台通知珍藏完成: noteId=$noteId, favoriteCount=$newCount');
+    return newCount;
+  } catch (e, stack) {
+    _recentNotificationFavoriteActions.remove(dedupeKey);
+    AppLogger.e('后台通知珍藏处理失败: noteId=$noteId', error: e, stackTrace: stack);
+    return null;
   }
 }

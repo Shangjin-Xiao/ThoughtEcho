@@ -196,5 +196,6 @@
   "batchPermanentlyDeleteConfirmation": "{count, plural, =1{¿Eliminar definitivamente la nota seleccionada? Esta acción no se puede deshacer y los archivos adjuntos vinculados sin referencias también podrán eliminarse.} other{¿Eliminar definitivamente las {count} notas seleccionadas? Esta acción no se puede deshacer y los archivos adjuntos vinculados sin referencias también podrán eliminarse.}}",
   "batchCopiedCount": "{count, plural, =1{Texto copiado de 1 nota} other{Texto copiado de {count} notas}}",
   "batchEditTagsTitle": "{count, plural, =1{Editar etiquetas (1 nota)} other{Editar etiquetas ({count} notas)}}",
-  "batchTagsUpdated": "{count, plural, =1{Etiquetas actualizadas para 1 nota} other{Etiquetas actualizadas para {count} notas}}"
+  "batchTagsUpdated": "{count, plural, =1{Etiquetas actualizadas para 1 nota} other{Etiquetas actualizadas para {count} notas}}",
+  "smartPushActionFavorite": "Favorito"
 }

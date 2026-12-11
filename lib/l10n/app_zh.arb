@@ -5227,5 +5227,9 @@
         "type": "int"
       }
     }
+  },
+  "smartPushActionFavorite": "珍藏",
+  "@smartPushActionFavorite": {
+    "description": "智能推送通知上的珍藏快捷操作按钮文案"
   }
 }

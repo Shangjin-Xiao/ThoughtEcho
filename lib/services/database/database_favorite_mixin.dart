@@ -37,8 +37,9 @@ mixin _DatabaseFavoriteMixin on _DatabaseServiceBase {
         _bumpDataMutationEpoch();
         notifyListeners();
         notifyLocalDataChangedForParts();
-        AptabaseHelper.trackEvent(
-            'feature_used', {'action': 'toggle_favorite'});
+        AptabaseHelper.trackEvent('feature_used', {
+          'action': 'toggle_favorite',
+        });
       } else {
         logWarning(
           'Web平台收藏操作失败: 未找到quoteId=$quoteId',
@@ -83,7 +84,7 @@ mixin _DatabaseFavoriteMixin on _DatabaseServiceBase {
 
           // 原子性地增加计数
           final updateCount = await txn.rawUpdate(
-            'UPDATE quotes SET favorite_count = favorite_count + 1, last_modified = ? WHERE id = ?',
+            'UPDATE quotes SET favorite_count = COALESCE(favorite_count, 0) + 1, last_modified = ? WHERE id = ?',
             [DateTime.now().toUtc().toIso8601String(), quoteId],
           );
 
@@ -98,8 +99,9 @@ mixin _DatabaseFavoriteMixin on _DatabaseServiceBase {
               'SELECT favorite_count FROM quotes WHERE id = ?',
               [quoteId],
             );
-            final newCount =
-                _safeParseInt(result.firstOrNull?['favorite_count']);
+            final newCount = _safeParseInt(
+              result.firstOrNull?['favorite_count'],
+            );
             logInfo(
               '收藏操作成功: quoteId=$quoteId, 旧值=$oldCount, 数据库新值=$newCount',
               source: 'IncrementFavorite',
@@ -123,8 +125,9 @@ mixin _DatabaseFavoriteMixin on _DatabaseServiceBase {
         _bumpDataMutationEpoch();
         notifyListeners();
         notifyLocalDataChangedForParts();
-        AptabaseHelper.trackEvent(
-            'feature_used', {'action': 'toggle_favorite'});
+        AptabaseHelper.trackEvent('feature_used', {
+          'action': 'toggle_favorite',
+        });
       } catch (e, stackTrace) {
         logErrorOnce(
           '增加心形点击次数时出错: quoteId=$quoteId, error=$e',
@@ -135,6 +138,53 @@ mixin _DatabaseFavoriteMixin on _DatabaseServiceBase {
         rethrow;
       }
     });
+  }
+
+  /// 同步外部（如通知栏后台 Isolate）已落库的珍藏次数到当前内存缓存并通知 UI 刷新。
+  /// 为避免过期快照覆盖前台最新状态，先从主库读取当前真实 `favorite_count`。
+  @override
+  Future<void> syncExternalFavoriteCount(String quoteId, int newCount) async {
+    if (quoteId.isEmpty || newCount < 0) return;
+
+    final int resolvedCount;
+    try {
+      final db = await safeDatabase;
+      final result = await db.rawQuery(
+        'SELECT favorite_count FROM quotes WHERE id = ? LIMIT 1',
+        [quoteId],
+      );
+      if (result.isEmpty) {
+        logDebug(
+          '同步外部珍藏数跳过: 数据库中未找到 quoteId=$quoteId',
+          source: 'SyncExternalFavorite',
+        );
+        return;
+      }
+      resolvedCount = _safeParseInt(result.first['favorite_count']);
+    } catch (e, stackTrace) {
+      logWarning(
+        '同步外部珍藏数读取主库失败: quoteId=$quoteId, error=$e',
+        source: 'SyncExternalFavorite',
+      );
+      logDebug('$stackTrace', source: 'SyncExternalFavorite');
+      return;
+    }
+
+    if (_isDisposed) return;
+
+    final curIndex = _currentQuotes.indexWhere((q) => q.id == quoteId);
+    if (curIndex != -1) {
+      _currentQuotes[curIndex] = _currentQuotes[curIndex].copyWith(
+        favoriteCount: resolvedCount,
+      );
+      if (_quotesController != null && !_quotesController!.isClosed) {
+        _quotesController!.add(List.from(_currentQuotes));
+      }
+    }
+
+    _bumpDataMutationEpoch();
+    notifyListeners();
+    notifyLocalDataChangedForParts();
   }
 
   /// 重置心形点击次数为0（清除收藏）
@@ -234,8 +284,9 @@ mixin _DatabaseFavoriteMixin on _DatabaseServiceBase {
         _bumpDataMutationEpoch();
         notifyListeners();
         notifyLocalDataChangedForParts();
-        AptabaseHelper.trackEvent(
-            'feature_used', {'action': 'toggle_favorite'});
+        AptabaseHelper.trackEvent('feature_used', {
+          'action': 'toggle_favorite',
+        });
       } catch (e, stackTrace) {
         logErrorOnce(
           '清除收藏时出错: quoteId=$quoteId, error=$e',

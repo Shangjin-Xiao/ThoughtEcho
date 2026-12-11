@@ -5245,5 +5245,6 @@
     }
   },
   "selectionCardSelectedSemantic": "Selected",
-  "selectionCardUnselectedSemantic": "Not selected"
+  "selectionCardUnselectedSemantic": "Not selected",
+  "smartPushActionFavorite": "Favorite"
 }

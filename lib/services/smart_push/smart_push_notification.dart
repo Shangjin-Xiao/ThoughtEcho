@@ -17,6 +17,11 @@ extension SmartPushNotification on SmartPushService {
 
       final response = launchDetails.notificationResponse;
       if (response != null) {
+        if (response.actionId ==
+            SmartPushService.kFavoriteNotificationActionId) {
+          await _handleForegroundFavoriteAction(response);
+          return;
+        }
         AppLogger.i('检测到冷启动通知点击，处理 payload: ${response.payload}');
         final parsed = await _recordNotificationTapState(response);
         unawaited(_performNotificationTapNavigation(parsed));
@@ -44,6 +49,8 @@ extension SmartPushNotification on SmartPushService {
     await _notificationsPlugin.initialize(
       initSettings,
       onDidReceiveNotificationResponse: _onNotificationTap,
+      onDidReceiveBackgroundNotificationResponse:
+          smartPushNotificationActionBackgroundHandler,
     );
 
     // 创建通知频道（Android 8.0+）
@@ -70,9 +77,45 @@ extension SmartPushNotification on SmartPushService {
     unawaited(_handleNotificationTapAsync(response));
   }
 
+  Future<void> _handleForegroundFavoriteAction(
+    NotificationResponse response,
+  ) async {
+    final parsed = SmartPushService.parseNotificationPayload(
+      response.payload,
+      fallbackNotificationId: response.id,
+    );
+    final noteId = parsed.noteId;
+    if (noteId == null) {
+      AppLogger.w('前台通知珍藏忽略：payload 中缺少有效 noteId (${response.payload})');
+      return;
+    }
+
+    try {
+      await _databaseService.incrementFavoriteCount(noteId);
+      if (parsed.notificationId != null) {
+        try {
+          await _notificationsPlugin.cancel(parsed.notificationId!);
+        } catch (e) {
+          AppLogger.w('取消已珍藏通知失败: $e');
+        }
+      }
+      AppLogger.i('前台通知珍藏完成: noteId=$noteId');
+    } catch (e, stack) {
+      AppLogger.w(
+        '前台通知珍藏失败: noteId=$noteId',
+        error: e,
+        stackTrace: stack,
+      );
+    }
+  }
+
   Future<void> _handleNotificationTapAsync(
     NotificationResponse response,
   ) async {
+    if (response.actionId == SmartPushService.kFavoriteNotificationActionId) {
+      await _handleForegroundFavoriteAction(response);
+      return;
+    }
     final parsed = await _recordNotificationTapState(response);
     final shouldRearmIosDailyQuote = !_isDisposed &&
         _isIOS &&
@@ -180,55 +223,20 @@ extension SmartPushNotification on SmartPushService {
   ) async {
     AppLogger.i('通知被点击: ${response.payload}');
 
-    String? noteId;
-    String? contentType;
-    String? routeTarget;
-    int? notificationId = response.id;
-    int? scheduledEpochMs;
+    final parsedPayload = SmartPushService.parseNotificationPayload(
+      response.payload,
+      fallbackNotificationId: response.id,
+    );
+    String? noteId = parsedPayload.noteId;
+    String? contentType = parsedPayload.contentType;
+    String? routeTarget = parsedPayload.routeTarget;
+    int? notificationId = parsedPayload.notificationId;
+    int? scheduledEpochMs = parsedPayload.scheduledEpochMs;
     // SOTA: 记录用户点击交互（正向反馈）
     // payload 格式: "contentType:xxx|noteId:yyy|notificationId:zzz|scheduledEpochMs:ttt" 或 "dailyQuote"
     try {
       final payload = response.payload;
       if (payload != null && payload.isNotEmpty) {
-        if (payload.contains('contentType:')) {
-          // 解析 contentType、noteId、notificationId 与 scheduledEpochMs
-          final parts = payload.split('|');
-          for (final part in parts) {
-            if (part.startsWith('contentType:')) {
-              contentType = part.substring('contentType:'.length);
-            } else if (part.startsWith('noteId:')) {
-              final id = part.substring('noteId:'.length);
-              // 验证 noteId 格式 (UUID)
-              if (RegExp(r'^[0-9a-fA-F-]{32,36}$').hasMatch(id)) {
-                noteId = id;
-              }
-            } else if (part.startsWith('routeTarget:')) {
-              routeTarget = part.substring('routeTarget:'.length);
-            } else if (part.startsWith('notificationId:')) {
-              final parsedId = int.tryParse(
-                part.substring('notificationId:'.length),
-              );
-              if (parsedId != null) {
-                notificationId = parsedId;
-              }
-            } else if (part.startsWith('scheduledEpochMs:')) {
-              final parsedEpochMs = int.tryParse(
-                part.substring('scheduledEpochMs:'.length),
-              );
-              if (parsedEpochMs != null && parsedEpochMs > 0) {
-                scheduledEpochMs = parsedEpochMs;
-              }
-            }
-          }
-        } else if (payload == 'dailyQuote') {
-          contentType = 'dailyQuote';
-        } else {
-          // 兼容旧版本 payload 只有 noteId 的情况，验证格式
-          if (RegExp(r'^[0-9a-fA-F-]{32,36}$').hasMatch(payload)) {
-            noteId = payload;
-          }
-        }
-
         await _reloadSharedStorageIfSupported();
         final tapSettingsGeneration = _settingsMutationGeneration;
         final tapEpoch = _readStoredSettingsEpoch();
@@ -910,7 +918,11 @@ extension SmartPushNotification on SmartPushService {
         android: androidSettings,
         iOS: iosSettings,
       );
-      await _notificationsPlugin.initialize(initSettings);
+      await _notificationsPlugin.initialize(
+        initSettings,
+        onDidReceiveBackgroundNotificationResponse:
+            smartPushNotificationActionBackgroundHandler,
+      );
 
       if (PlatformHelper.isAndroid) {
         final androidPlugin =
@@ -969,6 +981,10 @@ extension SmartPushNotification on SmartPushService {
 
     final body = _buildNotificationBody(note);
 
+    final androidActions = _buildAndroidNoteActions(
+      noteId: note.id,
+      isDailyQuote: contentType == 'dailyQuote',
+    );
     final androidDetails = AndroidNotificationDetails(
       SmartPushService._notificationChannelId,
       SmartPushService._notificationChannelName,
@@ -976,6 +992,7 @@ extension SmartPushNotification on SmartPushService {
       importance: Importance.max,
       priority: Priority.high,
       showWhen: true,
+      actions: androidActions,
       styleInformation: body.length > 50
           ? BigTextStyleInformation(
               body,
@@ -1035,6 +1052,27 @@ extension SmartPushNotification on SmartPushService {
   /// 构建通知正文
   String _buildNotificationBody(Quote note) {
     return SmartPushService.buildNotificationBodyForTest(note);
+  }
+
+  /// 为 Android 笔记推送通知构造「珍藏」后台静默快捷按钮（不拉起应用界面）
+  List<AndroidNotificationAction>? _buildAndroidNoteActions({
+    required String? noteId,
+    bool isDailyQuote = false,
+  }) {
+    if (!_isAndroid ||
+        isDailyQuote ||
+        !SmartPushService.isValidNotificationNoteId(noteId)) {
+      return null;
+    }
+    final l10n = _resolveDailyQuoteLocalizations(_loadStoredAppSettings());
+    return <AndroidNotificationAction>[
+      AndroidNotificationAction(
+        SmartPushService.kFavoriteNotificationActionId,
+        l10n.smartPushActionFavorite,
+        showsUserInterface: false,
+        cancelNotification: true,
+      ),
+    ];
   }
 
   String? _getNotificationSummary(Quote note) {
