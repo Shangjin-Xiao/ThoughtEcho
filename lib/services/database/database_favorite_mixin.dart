@@ -83,7 +83,7 @@ mixin _DatabaseFavoriteMixin on _DatabaseServiceBase {
 
           // 原子性地增加计数
           final updateCount = await txn.rawUpdate(
-            'UPDATE quotes SET favorite_count = favorite_count + 1, last_modified = ? WHERE id = ?',
+            'UPDATE quotes SET favorite_count = COALESCE(favorite_count, 0) + 1, last_modified = ? WHERE id = ?',
             [DateTime.now().toUtc().toIso8601String(), quoteId],
           );
 
@@ -135,6 +135,26 @@ mixin _DatabaseFavoriteMixin on _DatabaseServiceBase {
         rethrow;
       }
     });
+  }
+
+  /// 同步外部（如通知栏后台 Isolate）已落库的珍藏次数到当前内存缓存并通知 UI 刷新
+  @override
+  void syncExternalFavoriteCount(String quoteId, int newCount) {
+    if (quoteId.isEmpty || newCount < 0) return;
+
+    final curIndex = _currentQuotes.indexWhere((q) => q.id == quoteId);
+    if (curIndex != -1) {
+      _currentQuotes[curIndex] = _currentQuotes[curIndex].copyWith(
+        favoriteCount: newCount,
+      );
+      if (_quotesController != null && !_quotesController!.isClosed) {
+        _quotesController!.add(List.from(_currentQuotes));
+      }
+    }
+
+    _bumpDataMutationEpoch();
+    notifyListeners();
+    notifyLocalDataChangedForParts();
   }
 
   /// 重置心形点击次数为0（清除收藏）

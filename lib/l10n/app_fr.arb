@@ -4996,5 +4996,6 @@
   "batchPermanentlyDeleteConfirmation": "{count, plural, =1{Supprimer définitivement la note sélectionnée ? Cette action est irréversible et les pièces jointes liées non référencées pourront également être supprimées.} other{Supprimer définitivement les {count} notes sélectionnées ? Cette action est irréversible et les pièces jointes liées non référencées pourront également être supprimées.}}",
   "batchCopiedCount": "{count, plural, =1{Texte copié depuis 1 note} other{Texte copié depuis {count} notes}}",
   "batchEditTagsTitle": "{count, plural, =1{Modifier les étiquettes (1 note)} other{Modifier les étiquettes ({count} notes)}}",
-  "batchTagsUpdated": "{count, plural, =1{Étiquettes mises à jour pour 1 note} other{Étiquettes mises à jour pour {count} notes}}"
+  "batchTagsUpdated": "{count, plural, =1{Étiquettes mises à jour pour 1 note} other{Étiquettes mises à jour pour {count} notes}}",
+  "smartPushActionFavorite": "Favori"
 }

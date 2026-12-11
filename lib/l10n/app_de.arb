@@ -196,5 +196,6 @@
   "batchPermanentlyDeleteConfirmation": "{count, plural, =1{Die ausgewählte Notiz endgültig löschen? Dies kann nicht rückgängig gemacht werden und nicht mehr referenzierte Anhänge können ebenfalls entfernt werden.} other{Die {count} ausgewählten Notizen endgültig löschen? Dies kann nicht rückgängig gemacht werden und nicht mehr referenzierte Anhänge können ebenfalls entfernt werden.}}",
   "batchCopiedCount": "{count, plural, =1{Text aus 1 Notiz kopiert} other{Text aus {count} Notizen kopiert}}",
   "batchEditTagsTitle": "{count, plural, =1{Tags bearbeiten (1 Notiz)} other{Tags bearbeiten ({count} Notizen)}}",
-  "batchTagsUpdated": "{count, plural, =1{Tags für 1 Notiz aktualisiert} other{Tags für {count} Notizen aktualisiert}}"
+  "batchTagsUpdated": "{count, plural, =1{Tags für 1 Notiz aktualisiert} other{Tags für {count} Notizen aktualisiert}}",
+  "smartPushActionFavorite": "Favorisieren"
 }

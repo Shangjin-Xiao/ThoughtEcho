@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
+import 'dart:ui' show IsolateNameServer;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -91,6 +93,12 @@ class SmartPushService extends ChangeNotifier {
   static const Duration _resumeRefreshMinInterval = Duration(hours: 6);
   static const String _notificationChannelId = 'smart_push_channel';
   static const String _notificationChannelName = '智能推送';
+  static const String kFavoriteNotificationActionId =
+      'smart_push_favorite_note';
+  static const String kFavoriteSyncPortName =
+      'thoughtecho_smart_push_favorite_sync_v1';
+  static final RegExp _notificationNoteIdPattern =
+      RegExp(r'^[0-9a-fA-F-]{32,36}$');
   static const String _scheduledTimesKey = 'smart_push_scheduled_times_today';
   static const String _lastDailyQuoteKey = 'smart_push_last_daily_quote';
   static const String _lastDailyQuoteDateKey =
@@ -512,11 +520,56 @@ class SmartPushService extends ChangeNotifier {
     ).catchError((_) {});
   }
 
+  ReceivePort? _favoriteSyncPort;
+
+  void _registerFavoriteSyncPort() {
+    if (_isDisposed) return;
+    _unregisterFavoriteSyncPort();
+    try {
+      final port = ReceivePort();
+      IsolateNameServer.removePortNameMapping(kFavoriteSyncPortName);
+      final registered = IsolateNameServer.registerPortWithName(
+        port.sendPort,
+        kFavoriteSyncPortName,
+      );
+      if (!registered) {
+        port.close();
+        return;
+      }
+      _favoriteSyncPort = port;
+      port.listen((dynamic message) {
+        if (_isDisposed || message is! Map) return;
+        final quoteId = message['quoteId'];
+        final favoriteCount = message['favoriteCount'];
+        if (quoteId is String &&
+            quoteId.isNotEmpty &&
+            favoriteCount is int &&
+            favoriteCount >= 0) {
+          _databaseService.syncExternalFavoriteCount(quoteId, favoriteCount);
+        }
+      });
+    } catch (e) {
+      AppLogger.w('注册通知珍藏跨 Isolate 同步端口失败: $e');
+    }
+  }
+
+  void _unregisterFavoriteSyncPort() {
+    final port = _favoriteSyncPort;
+    _favoriteSyncPort = null;
+    if (port != null) {
+      try {
+        IsolateNameServer.removePortNameMapping(kFavoriteSyncPortName);
+      } catch (_) {}
+      port.close();
+    }
+  }
+
   @override
   void dispose() {
     _isDisposed = true;
     _scheduleGeneration++;
     _settingsMutationGeneration++;
+    _unregisterFavoriteSyncPort();
     _detachDatabaseListener();
     if (_currentInstance == this) {
       _currentInstance = null;
@@ -687,6 +740,71 @@ class SmartPushService extends ChangeNotifier {
     );
   }
 
+  static bool isValidNotificationNoteId(String? noteId) {
+    return noteId != null && _notificationNoteIdPattern.hasMatch(noteId);
+  }
+
+  static ({
+    String? noteId,
+    String? contentType,
+    String? routeTarget,
+    int? notificationId,
+    int? scheduledEpochMs,
+  }) parseNotificationPayload(
+    String? payload, {
+    int? fallbackNotificationId,
+  }) {
+    String? noteId;
+    String? contentType;
+    String? routeTarget;
+    int? notificationId = fallbackNotificationId;
+    int? scheduledEpochMs;
+
+    if (payload != null && payload.isNotEmpty) {
+      if (payload.contains('contentType:')) {
+        final parts = payload.split('|');
+        for (final part in parts) {
+          if (part.startsWith('contentType:')) {
+            contentType = part.substring('contentType:'.length);
+          } else if (part.startsWith('noteId:')) {
+            final id = part.substring('noteId:'.length);
+            if (isValidNotificationNoteId(id)) {
+              noteId = id;
+            }
+          } else if (part.startsWith('routeTarget:')) {
+            routeTarget = part.substring('routeTarget:'.length);
+          } else if (part.startsWith('notificationId:')) {
+            final parsedId = int.tryParse(
+              part.substring('notificationId:'.length),
+            );
+            if (parsedId != null) {
+              notificationId = parsedId;
+            }
+          } else if (part.startsWith('scheduledEpochMs:')) {
+            final parsedEpochMs = int.tryParse(
+              part.substring('scheduledEpochMs:'.length),
+            );
+            if (parsedEpochMs != null && parsedEpochMs > 0) {
+              scheduledEpochMs = parsedEpochMs;
+            }
+          }
+        }
+      } else if (payload == 'dailyQuote') {
+        contentType = 'dailyQuote';
+      } else if (isValidNotificationNoteId(payload)) {
+        noteId = payload;
+      }
+    }
+
+    return (
+      noteId: noteId,
+      contentType: contentType,
+      routeTarget: routeTarget,
+      notificationId: notificationId,
+      scheduledEpochMs: scheduledEpochMs,
+    );
+  }
+
   static String? buildNotificationPayload({
     String? noteId,
     required String contentType,
@@ -841,6 +959,7 @@ class SmartPushService extends ChangeNotifier {
     try {
       await _initializeTimezone();
       await _loadSettings();
+      _registerFavoriteSyncPort();
       await _initializeNotifications();
 
       // 处理冷启动场景：检查 App 是否由通知点击启动

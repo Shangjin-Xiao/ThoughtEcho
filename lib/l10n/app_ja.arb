@@ -5003,5 +5003,6 @@
   "selectionCardSelectedSemantic": "選択済み",
   "selectionCardUnselectedSemantic": "未選択",
   "selectAllLoaded": "読み込み済みをすべて選択",
-  "batchPermanentlyDeleteConfirmation": "選択した{count}件のノートを完全に削除しますか？この操作は取り消せず、他から参照されていない関連添付ファイルも削除される場合があります。"
+  "batchPermanentlyDeleteConfirmation": "選択した{count}件のノートを完全に削除しますか？この操作は取り消せず、他から参照されていない関連添付ファイルも削除される場合があります。",
+  "smartPushActionFavorite": "お気に入り"
 }

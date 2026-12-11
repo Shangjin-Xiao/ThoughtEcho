@@ -679,12 +679,21 @@ extension SmartPushPlatform on SmartPushService {
         }
       }
 
+      final isDailyQuoteContent = isDailyQuote ||
+          (content?.contentType == 'dailyQuote' && content?.noteId == null);
+
+      final androidActions = _buildAndroidNoteActions(
+        noteId: content?.noteId,
+        isDailyQuote: isDailyQuoteContent,
+      );
+
       final androidDetails = AndroidNotificationDetails(
         SmartPushService._notificationChannelId,
         SmartPushService._notificationChannelName,
         channelDescription: '回顾过去的笔记和每日一言',
         importance: Importance.high,
         priority: Priority.high,
+        actions: androidActions,
         styleInformation: content != null && content.body.length > 50
             ? BigTextStyleInformation(content.body)
             : null,
@@ -711,9 +720,6 @@ extension SmartPushPlatform on SmartPushService {
       if (!canScheduleExact) {
         AppLogger.w('精确闹钟权限不可用，使用 inexact 模式调度本地通知（时间可能有 15 分钟误差）');
       }
-
-      final isDailyQuoteContent = isDailyQuote ||
-          (content?.contentType == 'dailyQuote' && content?.noteId == null);
 
       // 构建 payload，确保通知点击时能正确路由并定位到该通知对应的展示内容、通知 ID 与计划触发时间戳（仅跨天复用固定 ID 时附加）
       final scheduledEpochMs =

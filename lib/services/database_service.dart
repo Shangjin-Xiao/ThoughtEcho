@@ -378,6 +378,7 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
   Future<int> autoCleanupExpiredTrash({required int retentionDays});
 
   Future<void> incrementFavoriteCount(String quoteId);
+  void syncExternalFavoriteCount(String quoteId, int newCount);
   Future<void> resetFavoriteCount(String quoteId);
   Future<List<Quote>> getMostFavoritedQuotesThisWeek({int limit = 5});
 
@@ -1448,6 +1449,107 @@ class DatabaseService extends _DatabaseServiceBase
         _DatabaseMigrationMixin {
   static final DatabaseService _instance = DatabaseService._internal();
   factory DatabaseService() => _instance;
+
+  /// 仅供后台静默通知快捷操作（独立 Isolate）使用：
+  /// 以独立连接（`singleInstance: false`）原子递增指定笔记的 `favorite_count`。
+  ///
+  /// - 不会干扰或关闭主 Isolate 的数据库连接；
+  /// - 复用数据库 WAL 模式与 5 秒 `busy_timeout`，保证并发写入安全；
+  /// - 若数据库文件不存在、笔记不存在或已软删除，静默返回 `null`。
+  static Future<int?> incrementFavoriteCountInBackground(
+    String quoteId, {
+    Database? databaseOverride,
+  }) async {
+    if (quoteId.isEmpty) return null;
+
+    Database? db = databaseOverride;
+    final bool ownsConnection = databaseOverride == null;
+
+    try {
+      if (ownsConnection) {
+        DatabasePlatformInit.initialize();
+        final dbPath = await getDatabasesPath();
+        final path = join(dbPath, 'thoughtecho.db');
+        if (!await databaseExists(path)) {
+          logWarning(
+            '后台珍藏跳过: 数据库文件不存在 ()',
+            source: 'IncrementFavoriteBackground',
+          );
+          return null;
+        }
+        db = await openDatabase(
+          path,
+          singleInstance: false,
+          onOpen: (database) async {
+            await database.rawQuery('PRAGMA foreign_keys = ON');
+            await database.rawQuery('PRAGMA busy_timeout = 5000');
+          },
+        );
+      }
+
+      if (db == null) return null;
+
+      return await db.transaction<int?>((txn) async {
+        final existing = await txn.query(
+          'quotes',
+          columns: ['id', 'is_deleted'],
+          where: 'id = ?',
+          whereArgs: [quoteId],
+          limit: 1,
+        );
+        if (existing.isEmpty) {
+          logWarning(
+            '后台珍藏跳过: 笔记不存在 quoteId=',
+            source: 'IncrementFavoriteBackground',
+          );
+          return null;
+        }
+
+        final isDeletedValue = existing.first['is_deleted'];
+        final isDeleted =
+            (isDeletedValue is num && isDeletedValue.toInt() == 1) ||
+                (isDeletedValue is bool && isDeletedValue);
+        if (isDeleted) {
+          logWarning(
+            '后台珍藏跳过: 笔记已删除 quoteId=',
+            source: 'IncrementFavoriteBackground',
+          );
+          return null;
+        }
+
+        final updated = await txn.rawUpdate(
+          'UPDATE quotes SET favorite_count = COALESCE(favorite_count, 0) + 1, last_modified = ? WHERE id = ?',
+          [DateTime.now().toUtc().toIso8601String(), quoteId],
+        );
+        if (updated == 0) {
+          return null;
+        }
+
+        final result = await txn.rawQuery(
+          'SELECT favorite_count FROM quotes WHERE id = ? LIMIT 1',
+          [quoteId],
+        );
+        final rawCount = result.firstOrNull?['favorite_count'];
+        final int newCount;
+        if (rawCount is int) {
+          newCount = rawCount;
+        } else if (rawCount is num) {
+          newCount = rawCount.toInt();
+        } else {
+          newCount = int.tryParse(rawCount?.toString() ?? '') ?? 1;
+        }
+        logInfo(
+          '后台珍藏落库成功: quoteId=, 新值=',
+          source: 'IncrementFavoriteBackground',
+        );
+        return newCount;
+      });
+    } finally {
+      if (ownsConnection && db != null && db.isOpen) {
+        await db.close();
+      }
+    }
+  }
 
   /// 依赖反转：UI 层（QuoteContent 等）在应用启动时注册缓存失效回调。
   /// 数据层不得 import widgets —— 这里只暴露钩子，未注册时为 no-op。

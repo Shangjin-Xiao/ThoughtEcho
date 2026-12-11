@@ -5157,5 +5157,6 @@
   "selectionCardSelectedSemantic": "已選取",
   "selectionCardUnselectedSemantic": "未選取",
   "selectAllLoaded": "全選已載入",
-  "batchPermanentlyDeleteConfirmation": "確定要永久刪除選中的 {count} 則筆記嗎？此操作無法復原，未被引用的關聯附件也會嘗試一併清理。"
+  "batchPermanentlyDeleteConfirmation": "確定要永久刪除選中的 {count} 則筆記嗎？此操作無法復原，未被引用的關聯附件也會嘗試一併清理。",
+  "smartPushActionFavorite": "珍藏"
 }
