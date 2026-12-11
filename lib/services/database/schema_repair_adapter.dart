@@ -187,6 +187,7 @@ class SchemaRepairAdapter {
     }
 
     final quoteColumns = await _definitions.columnNames(executor, 'quotes');
+    final addedQuoteColumns = <String>[];
     for (final entry
         in DatabaseSchemaDefinitions.repairableQuoteColumns.entries) {
       if (!quoteColumns.contains(entry.key)) {
@@ -200,8 +201,16 @@ class SchemaRepairAdapter {
         final safeColName = _quoteIdentifier(colName);
         final query = 'ALTER TABLE quotes ADD COLUMN $safeColName $colDef';
         await executor.execute(query);
+        addedQuoteColumns.add(colName);
         logDebug('数据库结构补齐 quotes.$colName');
       }
+    }
+
+    if (addedQuoteColumns.isNotEmpty) {
+      await _backfillPromotedExtAttributesInExecutor(
+        executor,
+        _definitions,
+      );
     }
 
     final categoryColumns =
@@ -258,6 +267,7 @@ class SchemaDataBackfillAdapter {
         await cleanupLegacyTagIdsColumn(database);
         _verifiedSchemaCatalogExpando[database] = null;
       }
+      await backfillPromotedExtAttributes(database);
       await _checkAndMigrateWeatherData(database);
       await _checkAndMigrateDayPeriodData(database);
       await patchQuotesDayPeriod(database);
@@ -607,6 +617,64 @@ class SchemaDataBackfillAdapter {
     await _legacyTags.cleanup(database);
   }
 
+  /// 检测 `ext_attributes` 中已晋升为正式物理列的同名字段，将其无缝回填到对应正式列，
+  /// 并从 `ext_attributes` 清理已晋升的键以避免重复冗余。
+  ///
+  /// 稳态库（无非空 `ext_attributes` 行）或只读连接（`PRAGMA query_only = ON`）下
+  /// 严禁触发任何写入操作。
+  Future<int> backfillPromotedExtAttributes(Database? database) async {
+    if (database == null) {
+      throw StateError('数据库未初始化，无法执行 ext_attributes 字段回填');
+    }
+
+    try {
+      final columns = await _definitions.columnNames(database, 'quotes');
+      if (!columns.contains(DatabaseSchemaDefinitions.extAttributesColumn)) {
+        return 0;
+      }
+
+      final hasExtRows = await database.rawQuery(
+        'SELECT 1 FROM quotes '
+        "WHERE ${DatabaseSchemaDefinitions.extAttributesColumn} IS NOT NULL "
+        "AND ${DatabaseSchemaDefinitions.extAttributesColumn} != '' "
+        'LIMIT 1',
+      );
+      if (hasExtRows.isEmpty) {
+        return 0;
+      }
+
+      final queryOnlyRows = await database.rawQuery('PRAGMA query_only');
+      final isQueryOnly = queryOnlyRows.isNotEmpty &&
+          (queryOnlyRows.first.values.first == 1 ||
+              queryOnlyRows.first.values.first == true);
+      if (isQueryOnly) {
+        logDebug('只读连接跳过 ext_attributes 字段回填');
+        return 0;
+      }
+
+      var updatedRows = 0;
+      await database.transaction((transaction) async {
+        updatedRows =
+            await backfillPromotedExtAttributesInExecutor(transaction);
+      });
+      return updatedRows;
+    } catch (error, stackTrace) {
+      logError(
+        '回填 ext_attributes 字段失败: $error',
+        error: error,
+        stackTrace: stackTrace,
+        source: 'DatabaseDataBackfill',
+      );
+      rethrow;
+    }
+  }
+
+  /// 在已有事务或执行器内执行 `ext_attributes` 晋升字段回填。
+  Future<int> backfillPromotedExtAttributesInExecutor(
+    DatabaseExecutor executor,
+  ) =>
+      _backfillPromotedExtAttributesInExecutor(executor, _definitions);
+
   Future<void> _ensureBackupColumn(
     Transaction transaction, {
     required String columnName,
@@ -743,7 +811,7 @@ class SchemaLegacyTagAdapter {
         sentiment, keywords, summary, category_id, color_hex, location,
         latitude, longitude, poi_name, weather, temperature, edit_source,
         delta_content, day_period, last_modified, favorite_count, is_deleted,
-        deleted_at
+        deleted_at, ext_attributes
       )
       SELECT
         ${selectExpression('id', "''")},
@@ -770,11 +838,171 @@ class SchemaLegacyTagAdapter {
         ${selectExpression('last_modified', 'NULL')},
         COALESCE(${selectExpression('favorite_count', '0')}, 0),
         COALESCE(${selectExpression('is_deleted', '0')}, 0),
-        ${selectExpression('deleted_at', 'NULL')}
+        ${selectExpression('deleted_at', 'NULL')},
+        ${selectExpression(DatabaseSchemaDefinitions.extAttributesColumn, 'NULL')}
       FROM quotes
     ''');
     await transaction.execute('DROP TABLE quotes');
     await transaction.execute('ALTER TABLE quotes_new RENAME TO quotes');
     await _definitions.ensureQuoteIndexes(transaction);
+  }
+}
+
+/// 扫描 `quotes.ext_attributes` 中已晋升为正式物理列的同名字段，将其回填到对应正式列，
+/// 并从 `ext_attributes` 中清理已晋升的键以避免重复冗余。
+Future<int> _backfillPromotedExtAttributesInExecutor(
+  DatabaseExecutor executor,
+  DatabaseSchemaDefinitions definitions,
+) async {
+  final columns = await definitions.columnNames(executor, 'quotes');
+  if (!columns.contains(DatabaseSchemaDefinitions.extAttributesColumn)) {
+    return 0;
+  }
+
+  final promotableColumns =
+      DatabaseSchemaDefinitions.repairableQuoteColumns.keys
+          .where(
+            (col) =>
+                col != DatabaseSchemaDefinitions.extAttributesColumn &&
+                columns.contains(col),
+          )
+          .toSet();
+  if (promotableColumns.isEmpty) {
+    return 0;
+  }
+
+  final rows = await executor.rawQuery(
+    'SELECT * FROM quotes '
+    "WHERE ${DatabaseSchemaDefinitions.extAttributesColumn} IS NOT NULL "
+    "AND ${DatabaseSchemaDefinitions.extAttributesColumn} != ''",
+  );
+  if (rows.isEmpty) {
+    return 0;
+  }
+
+  final batch = executor.batch();
+  var updatedRowCount = 0;
+
+  for (final row in rows) {
+    final quoteId = row['id'];
+    if (quoteId is! String || quoteId.isEmpty) continue;
+
+    final rawExt = row[DatabaseSchemaDefinitions.extAttributesColumn];
+    if (rawExt is! String || rawExt.trim().isEmpty) continue;
+
+    Map<String, dynamic> decodedExt;
+    try {
+      final decoded = jsonDecode(rawExt);
+      if (decoded is! Map) continue;
+      decodedExt = decoded.map((k, v) => MapEntry(k.toString(), v));
+    } catch (_) {
+      continue;
+    }
+
+    final promotedKeys = <String>[];
+    final updates = <String, Object?>{};
+
+    for (final entry in decodedExt.entries) {
+      final key = entry.key;
+      if (!promotableColumns.contains(key)) continue;
+
+      promotedKeys.add(key);
+      if (_isPhysicalColumnEmptyOrDefault(key, row[key])) {
+        final coerced = _coercePromotedColumnValue(key, entry.value);
+        if (coerced != null) {
+          updates[key] = coerced;
+        }
+      }
+    }
+
+    if (promotedKeys.isEmpty) continue;
+
+    for (final key in promotedKeys) {
+      decodedExt.remove(key);
+    }
+    updates[DatabaseSchemaDefinitions.extAttributesColumn] =
+        Quote.encodeExtAttributesColumn(decodedExt);
+
+    batch.update(
+      'quotes',
+      updates,
+      where: 'id = ?',
+      whereArgs: <Object?>[quoteId],
+    );
+    updatedRowCount++;
+  }
+
+  if (updatedRowCount > 0) {
+    await batch.commit(noResult: true);
+    logDebug('已从 ext_attributes 回填并清理 $updatedRowCount 条笔记的晋升字段');
+  }
+  return updatedRowCount;
+}
+
+bool _isPhysicalColumnEmptyOrDefault(String column, Object? currentValue) {
+  if (currentValue == null) return true;
+  if (column == 'category_id') {
+    return currentValue is String && currentValue.isEmpty;
+  }
+  if (column == 'favorite_count' || column == 'is_deleted') {
+    return currentValue == 0 || currentValue == '0';
+  }
+  return false;
+}
+
+Object? _coercePromotedColumnValue(String column, Object? rawValue) {
+  if (rawValue == null) return null;
+  switch (column) {
+    case 'latitude':
+    case 'longitude':
+      if (rawValue is num) {
+        final d = rawValue.toDouble();
+        return d.isFinite ? d : null;
+      }
+      if (rawValue is String) {
+        final d = double.tryParse(rawValue.trim());
+        return (d != null && d.isFinite) ? d : null;
+      }
+      return null;
+    case 'favorite_count':
+      if (rawValue is num) {
+        final count = rawValue.toInt();
+        return count >= 0 ? count : 0;
+      }
+      if (rawValue is String) {
+        final count = int.tryParse(rawValue.trim());
+        return (count != null && count >= 0) ? count : null;
+      }
+      return null;
+    case 'is_deleted':
+      if (rawValue is bool) return rawValue ? 1 : 0;
+      if (rawValue is num) return rawValue.toInt() == 0 ? 0 : 1;
+      if (rawValue is String) {
+        final lower = rawValue.trim().toLowerCase();
+        if (lower == '1' || lower == 'true') return 1;
+        if (lower == '0' || lower == 'false') return 0;
+      }
+      return null;
+    case 'keywords':
+      if (rawValue is String) return rawValue;
+      if (rawValue is List) {
+        final joined = rawValue
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .join(',');
+        return joined.isEmpty ? null : joined;
+      }
+      return null;
+    case 'sentiment':
+      return Quote.normalizeSentiment(rawValue);
+    case 'color_hex':
+      if (rawValue is String && Quote.isValidColorHex(rawValue.trim())) {
+        return rawValue.trim();
+      }
+      return null;
+    default:
+      if (rawValue is String) return rawValue;
+      if (rawValue is num || rawValue is bool) return rawValue.toString();
+      return null;
   }
 }

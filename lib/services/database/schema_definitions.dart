@@ -2,9 +2,10 @@ part of '../database_schema_manager.dart';
 
 /// The authoritative SQL definitions for the current main notes schema.
 class DatabaseSchemaDefinitions {
-  static const int schemaVersion = 21;
+  static const int schemaVersion = 22;
 
   static const String poiNameColumn = 'poi_name';
+  static const String extAttributesColumn = 'ext_attributes';
 
   static const Set<String> requiredTables = <String>{
     'quotes',
@@ -37,6 +38,7 @@ class DatabaseSchemaDefinitions {
     'favorite_count': 'INTEGER DEFAULT 0',
     'is_deleted': 'INTEGER DEFAULT 0',
     'deleted_at': 'TEXT',
+    extAttributesColumn: 'TEXT',
   };
 
   static final Set<String> requiredQuoteColumns = Set<String>.unmodifiable(
@@ -221,7 +223,8 @@ class DatabaseSchemaDefinitions {
         last_modified TEXT,
         favorite_count INTEGER DEFAULT 0,
         is_deleted INTEGER DEFAULT 0,
-        deleted_at TEXT
+        deleted_at TEXT,
+        ext_attributes TEXT
       )
     ''';
   }

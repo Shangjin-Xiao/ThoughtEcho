@@ -47,7 +47,8 @@ void main() {
             last_modified TEXT,
             favorite_count INTEGER DEFAULT 0,
             is_deleted INTEGER DEFAULT 0,
-            deleted_at TEXT
+            deleted_at TEXT,
+            ext_attributes TEXT
           )
         ''');
       await db.execute('''

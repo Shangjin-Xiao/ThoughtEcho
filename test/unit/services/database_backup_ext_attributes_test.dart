@@ -1,0 +1,442 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:thoughtecho/models/quote_model.dart';
+import 'package:thoughtecho/services/ai_analysis_database_service.dart';
+import 'package:thoughtecho/services/backup_service.dart';
+import 'package:thoughtecho/services/database_backup_service.dart';
+import 'package:thoughtecho/services/database_schema_manager.dart';
+import 'package:thoughtecho/services/database_service.dart';
+import 'package:thoughtecho/services/settings_service.dart';
+
+class _TempPathProvider extends Fake
+    with MockPlatformInterfaceMixin
+    implements PathProviderPlatform {
+  _TempPathProvider(this._dir);
+  final Directory _dir;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => _dir.path;
+
+  @override
+  Future<String?> getApplicationSupportPath() async => _dir.path;
+
+  @override
+  Future<String?> getTemporaryPath() async => _dir.path;
+}
+
+class _FakeExportDb extends Fake implements DatabaseService {
+  _FakeExportDb(this.quotes);
+  final List<Quote> quotes;
+
+  @override
+  Future<List<Map<String, dynamic>>> getAllTagMaps() async => [];
+
+  @override
+  Future<int> getQuotesCount({
+    List<String>? tagIds,
+    String? categoryId,
+    String? searchQuery,
+    List<String>? selectedWeathers,
+    List<String>? selectedDayPeriods,
+    bool excludeHiddenNotes = true,
+    String? dateStart,
+    String? dateEnd,
+    bool includeDeleted = false,
+  }) async =>
+      quotes.length;
+
+  @override
+  Future<List<Quote>> getUserQuotes({
+    List<String>? tagIds,
+    String? categoryId,
+    int offset = 0,
+    int limit = 10,
+    String orderBy = 'date DESC',
+    String? searchQuery,
+    List<String>? selectedWeathers,
+    List<String>? selectedDayPeriods,
+    bool excludeHiddenNotes = true,
+    String? dateStart,
+    String? dateEnd,
+    bool includeDeleted = false,
+  }) async =>
+      offset == 0 ? quotes : const <Quote>[];
+
+  @override
+  Future<List<Map<String, dynamic>>> getTombstonesForBackup() async => [];
+}
+
+class _FakeExportSettings extends Fake implements SettingsService {
+  @override
+  bool get requireBiometricForHidden => false;
+
+  @override
+  String? get localeCode => 'zh';
+
+  @override
+  String getOrCreateDeviceId() => 'test-device-v22';
+
+  @override
+  int get trashRetentionDays => 30;
+
+  @override
+  String get trashRetentionLastModified => '2026-12-01T00:00:00.000Z';
+
+  @override
+  Map<String, dynamic> getAllSettingsForBackup() => {};
+}
+
+class _FakeExportAnalyses extends Fake implements AIAnalysisDatabaseService {
+  @override
+  Future<List<Map<String, dynamic>>> exportAnalysesPage(
+    int offset,
+    int limit,
+  ) async =>
+      [];
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Database db;
+  late DatabaseBackupService backupService;
+  late Directory tempDir;
+
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  });
+
+  setUp(() async {
+    tempDir = await Directory.systemTemp.createTemp('te_ext_attr_test_');
+    PathProviderPlatform.instance = _TempPathProvider(tempDir);
+    db = await databaseFactory.openDatabase(
+      inMemoryDatabasePath,
+      options: OpenDatabaseOptions(singleInstance: false),
+    );
+    await DatabaseSchemaManager().createTables(db);
+    backupService = DatabaseBackupService();
+  });
+
+  tearDown(() async {
+    await db.close();
+    if (await tempDir.exists()) {
+      await tempDir.delete(recursive: true);
+    }
+  });
+
+  group('跨版本备份与 LWW 合并无损保留 ext_attributes 测试', () {
+    test('高版本含未知字段备份导入 -> 本地编辑正文 -> 触发 LWW 合并 -> 再次导出 100% 无损保留', () async {
+      // 1. 高版本（v25）设备导出的备份，包含当前版本未建模的未知扩展字段
+      final highVersionBackup = <String, dynamic>{
+        'version': '2.0',
+        'schema_version': 25,
+        'notes': {
+          'categories': <Map<String, dynamic>>[],
+          'quotes': [
+            {
+              'id': 'quote-cross-ver-1',
+              'content': '高版本手机写入的初始正文',
+              'date': '2026-12-01T08:00:00.000Z',
+              'last_modified': '2026-12-01T08:00:00.000Z',
+              'reading_progress': 0.65,
+              'emotion_vector': [0.2, 0.8],
+              'future_meta': {'source_app': 'v25', 'pinned_rank': 1},
+            },
+          ],
+        },
+      };
+
+      // 2. 低版本（v22）通过 LWW 合并导入
+      final mergeReport1 = await backupService.importDataWithLWWMerge(
+        db,
+        highVersionBackup,
+      );
+      expect(mergeReport1.hasErrors, isFalse);
+      expect(mergeReport1.insertedQuotes, equals(1));
+
+      // 验证未知字段已无损收容入 quotes.ext_attributes
+      final importedRows = await db.query(
+        'quotes',
+        where: 'id = ?',
+        whereArgs: ['quote-cross-ver-1'],
+      );
+      expect(importedRows, hasLength(1));
+      final loadedQuote = Quote.fromJson(
+        Map<String, dynamic>.from(importedRows.first),
+      );
+      expect(loadedQuote.extAttributes?['reading_progress'], equals(0.65));
+      expect(loadedQuote.extAttributes?['emotion_vector'], equals([0.2, 0.8]));
+      expect(
+        loadedQuote.extAttributes?['future_meta'],
+        equals({'source_app': 'v25', 'pinned_rank': 1}),
+      );
+
+      // 3. 低版本用户在平板端离线修改正文并保存回库（模拟 updateQuote -> toDatabaseMap）
+      final locallyEdited = loadedQuote.copyWith(
+        content: '低版本平板修改后的正文',
+        lastModified: '2026-12-01T09:00:00.000Z',
+      );
+      await db.update(
+        'quotes',
+        locallyEdited.toDatabaseMap(),
+        where: 'id = ?',
+        whereArgs: [locallyEdited.id],
+      );
+
+      // 4. 再模拟另一台旧端（不含未知字段）以更新时间戳触发 LWW 覆写更新正文
+      final olderPeerUpdate = <String, dynamic>{
+        'categories': <Map<String, dynamic>>[],
+        'quotes': [
+          {
+            'id': 'quote-cross-ver-1',
+            'content': '另一台旧端再次编辑的正文',
+            'date': '2026-12-01T08:00:00.000Z',
+            'last_modified': '2026-12-01T10:00:00.000Z',
+          },
+        ],
+      };
+      final mergeReport2 = await backupService.importDataWithLWWMerge(
+        db,
+        olderPeerUpdate,
+      );
+      expect(mergeReport2.updatedQuotes, equals(1));
+
+      // 5. 从库中读回并通过 BackupService 再次导出，验证未知字段 100% 保留且包含 schema_version
+      final finalRow = (await db.query(
+        'quotes',
+        where: 'id = ?',
+        whereArgs: ['quote-cross-ver-1'],
+      ))
+          .first;
+      final finalQuote = Quote.fromJson(Map<String, dynamic>.from(finalRow));
+      expect(finalQuote.content, equals('另一台旧端再次编辑的正文'));
+      expect(finalQuote.extAttributes?['reading_progress'], equals(0.65));
+      expect(finalQuote.extAttributes?['emotion_vector'], equals([0.2, 0.8]));
+      expect(
+        finalQuote.extAttributes?['future_meta'],
+        equals({'source_app': 'v25', 'pinned_rank': 1}),
+      );
+
+      final exportService = BackupService(
+        databaseService: _FakeExportDb([finalQuote]),
+        settingsService: _FakeExportSettings(),
+        aiAnalysisDbService: _FakeExportAnalyses(),
+      );
+      final exportedPath = await exportService.exportAllData(
+        includeMediaFiles: false,
+      );
+      final exportedJson = jsonDecode(await File(exportedPath).readAsString())
+          as Map<String, dynamic>;
+
+      expect(
+        exportedJson['schema_version'],
+        equals(DatabaseSchemaManager.schemaVersion),
+      );
+      final exportedQuote = (exportedJson['notes']['quotes'] as List).single
+          as Map<String, dynamic>;
+      expect(exportedQuote['content'], equals('另一台旧端再次编辑的正文'));
+      expect(exportedQuote['reading_progress'], equals(0.65));
+      expect(exportedQuote['emotion_vector'], equals([0.2, 0.8]));
+      expect(
+        exportedQuote['future_meta'],
+        equals({'source_app': 'v25', 'pinned_rank': 1}),
+      );
+      expect(exportedQuote.containsKey('ext_attributes'), isFalse);
+
+      // 6. 验证 WebDAV 行展开工具同样将 ext_attributes 透传到顶层
+      final webdavRow = Map<String, dynamic>.from(finalRow);
+      Quote.unpackExtAttributesIntoMap(webdavRow);
+      expect(webdavRow['reading_progress'], equals(0.65));
+      expect(webdavRow.containsKey('ext_attributes'), isFalse);
+    });
+
+    test('覆盖导入 importDataFromMap 同样无损收容未知扩展字段并兼容无 schema_version 的旧备份',
+        () async {
+      final legacyPayloadWithoutSchemaVersion = <String, dynamic>{
+        'categories': <Map<String, dynamic>>[],
+        'quotes': [
+          {
+            'id': 'quote-clear-import-1',
+            'content': '覆盖导入正文',
+            'date': '2026-12-01T08:00:00.000Z',
+            'future_badge': 'star',
+          },
+        ],
+      };
+
+      expect(
+        DatabaseBackupService.extractPayloadSchemaVersion(
+          legacyPayloadWithoutSchemaVersion,
+        ),
+        isNull,
+      );
+
+      final stats = await backupService.importDataFromMap(
+        db,
+        legacyPayloadWithoutSchemaVersion,
+        clearExisting: true,
+      );
+      expect(stats.skippedEmptyQuotes, equals(0));
+
+      final row = (await db.query(
+        'quotes',
+        where: 'id = ?',
+        whereArgs: ['quote-clear-import-1'],
+      ))
+          .first;
+      final restored = Quote.fromJson(Map<String, dynamic>.from(row));
+      expect(restored.extAttributes, equals({'future_badge': 'star'}));
+    });
+
+    test('extractPayloadSchemaVersion 兼容顶层与 metadata 版本标记', () {
+      expect(
+        DatabaseBackupService.extractPayloadSchemaVersion(
+            {'schema_version': 22}),
+        equals(22),
+      );
+      expect(
+        DatabaseBackupService.extractPayloadSchemaVersion({
+          'metadata': {'schema_version': 24},
+        }),
+        equals(24),
+      );
+      expect(
+        DatabaseBackupService.extractPayloadSchemaVersion({
+          'metadata': {'version': 21},
+        }),
+        equals(21),
+      );
+      expect(
+        DatabaseBackupService.extractPayloadSchemaVersion({'notes': {}}),
+        isNull,
+      );
+    });
+
+    test('真实 SQLite 经 DatabaseService.getUserQuotes 与 BackupService 导出保留扩展属性',
+        () async {
+      final realDbService = DatabaseService();
+      DatabaseService.setTestDatabase(db);
+      addTearDown(DatabaseService.clearTestDatabase);
+      await realDbService.init();
+
+      await realDbService.addQuote(
+        Quote(
+          id: 'quote-real-export-1',
+          content: '真实数据库流式导出正文',
+          date: '2026-12-01T08:00:00.000Z',
+          extAttributes: const {
+            'reading_progress': 0.85,
+            'future_nested': {'tier': 'pro'},
+          },
+        ),
+      );
+
+      final listedQuotes = await realDbService.getUserQuotes(
+        excludeHiddenNotes: false,
+        includeDeleted: true,
+      );
+      expect(listedQuotes, hasLength(1));
+      expect(
+        listedQuotes.first.extAttributes,
+        equals({
+          'reading_progress': 0.85,
+          'future_nested': {'tier': 'pro'},
+        }),
+      );
+
+      final exportService = BackupService(
+        databaseService: realDbService,
+        settingsService: _FakeExportSettings(),
+        aiAnalysisDbService: _FakeExportAnalyses(),
+      );
+      final exportedPath = await exportService.exportAllData(
+        includeMediaFiles: false,
+      );
+      final exportedJson = jsonDecode(await File(exportedPath).readAsString())
+          as Map<String, dynamic>;
+      final exportedQuote = (exportedJson['notes']['quotes'] as List).single
+          as Map<String, dynamic>;
+
+      expect(exportedQuote['id'], equals('quote-real-export-1'));
+      expect(exportedQuote['reading_progress'], equals(0.85));
+      expect(exportedQuote['future_nested'], equals({'tier': 'pro'}));
+      expect(exportedQuote.containsKey('ext_attributes'), isFalse);
+
+      // 将真实导出的备份包作为远端载荷，经 LWW 合并到包含本地其它扩展属性的另一真实 SQLite 库
+      final peerDb = await openDatabase(
+        inMemoryDatabasePath,
+        version: DatabaseSchemaManager.schemaVersion,
+        singleInstance: false,
+      );
+      addTearDown(() async => peerDb.close());
+      await DatabaseSchemaManager().createTables(peerDb);
+
+      await peerDb.insert('quotes', {
+        'id': 'quote-real-export-1',
+        'content': '旧端本地内容',
+        'date': '2026-12-01T08:00:00.000Z',
+        'last_modified': '2026-12-01T08:00:00.000Z',
+        'ext_attributes': jsonEncode({'local_only_flag': 'keep-me'}),
+      });
+
+      // 确保远端 last_modified 更新，触发 LWW 覆盖更新并合并 ext_attributes
+      exportedQuote['content'] = '远端更新后的正文';
+      exportedQuote['last_modified'] = '2026-12-02T10:00:00.000Z';
+
+      await backupService.importDataWithLWWMerge(
+        peerDb,
+        exportedJson,
+      );
+
+      final peerDbService = DatabaseService();
+      DatabaseService.setTestDatabase(peerDb);
+      await peerDbService.init();
+
+      final mergedList = await peerDbService.getUserQuotes(
+        excludeHiddenNotes: false,
+        includeDeleted: true,
+      );
+      expect(mergedList, hasLength(1));
+      expect(mergedList.first.content, equals('远端更新后的正文'));
+      expect(
+        mergedList.first.extAttributes,
+        equals({
+          'local_only_flag': 'keep-me',
+          'reading_progress': 0.85,
+          'future_nested': {'tier': 'pro'},
+        }),
+      );
+
+      // 再次经真实 DatabaseService.updateQuote 修改正文并经 BackupService 导出验证完整往返
+      final updateResult = await peerDbService.updateQuote(
+        mergedList.first.copyWith(content: '合并后再次编辑正文'),
+      );
+      expect(updateResult, equals(QuoteUpdateResult.updated));
+
+      final peerExportService = BackupService(
+        databaseService: peerDbService,
+        settingsService: _FakeExportSettings(),
+        aiAnalysisDbService: _FakeExportAnalyses(),
+      );
+      final roundTripPath = await peerExportService.exportAllData(
+        includeMediaFiles: false,
+      );
+      final roundTripJson = jsonDecode(await File(roundTripPath).readAsString())
+          as Map<String, dynamic>;
+      final roundTripQuote = (roundTripJson['notes']['quotes'] as List).single
+          as Map<String, dynamic>;
+
+      expect(roundTripQuote['content'], equals('合并后再次编辑正文'));
+      expect(roundTripQuote['local_only_flag'], equals('keep-me'));
+      expect(roundTripQuote['reading_progress'], equals(0.85));
+      expect(roundTripQuote['future_nested'], equals({'tier': 'pro'}));
+      expect(roundTripQuote.containsKey('ext_attributes'), isFalse);
+    });
+  });
+}

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart';
@@ -12,6 +13,7 @@ import '../utils/app_logger.dart';
 import '../utils/lww_utils.dart';
 import '../utils/quill_delta_builder.dart';
 import '../utils/string_utils.dart';
+import 'database_schema_manager.dart';
 import 'media_reference_service.dart';
 import 'large_file_manager.dart';
 
@@ -40,6 +42,9 @@ class DatabaseBackupService {
       final actualData = (data.containsKey('notes') && data['notes'] is Map)
           ? Map<String, dynamic>.from(data['notes'] as Map)
           : data;
+
+      // 兼容解析 schema_version 元数据标记（旧版无此字段的备份默认向后兼容）
+      _logRemoteSchemaVersionIfNewer(data);
 
       // 验证数据格式
       if (!actualData.containsKey('categories') ||
@@ -188,6 +193,8 @@ class DatabaseBackupService {
             'lastModified': 'last_modified',
             'isDeleted': 'is_deleted',
             'deletedAt': 'deleted_at',
+            'poiName': 'poi_name',
+            'extAttributes': 'ext_attributes',
           };
 
           // 应用字段名映射
@@ -197,6 +204,9 @@ class DatabaseBackupService {
               quoteData.remove(mapping.key);
             }
           }
+
+          // 若传入 ext_attributes 中包含已晋升为本地已知列的字段，先提升至顶层参与值域收敛
+          _promoteKnownColumnsFromExtAttributes(quoteData);
 
           // 确保必要字段存在
           quoteData['id'] ??= _uuid.v4();
@@ -592,6 +602,9 @@ class DatabaseBackupService {
           ? Map<String, dynamic>.from(data['notes'] as Map)
           : data;
 
+      // 兼容解析 schema_version 元数据标记（旧版无此字段的载荷默认向后兼容）
+      _logRemoteSchemaVersionIfNewer(data);
+
       // 验证数据格式
       if (!actualData.containsKey('categories') ||
           !actualData.containsKey('quotes')) {
@@ -806,8 +819,8 @@ class DatabaseBackupService {
   };
 
   /// quotes 表中本地 schema 已知的列名白名单。
-  /// 同步时若远端数据包含此列表之外的字段（对端版本更新），
-  /// 将静默忽略未知字段以保持向前兼容，而非抛出 SQLite 错误。
+  /// 同步/导入时未落在此白名单内的未知字段（对端版本更新引入的新列）将无损收容并合并
+  /// 至 `ext_attributes` 保留列，而非丢弃或触发 SQLite 未知列错误。
   static const Set<String> _knownQuoteColumns = {
     'id',
     'content',
@@ -837,6 +850,7 @@ class DatabaseBackupService {
     'favorite_count',
     'is_deleted',
     'deleted_at',
+    'ext_attributes',
   };
 
   /// 过滤掉 categoryData 中本地 schema 不认识的字段。
@@ -995,21 +1009,131 @@ class DatabaseBackupService {
     ).trim();
   }
 
-  /// 过滤掉 quoteData 中本地 schema 不认识的字段，
-  /// 记录被忽略的字段名（debug 级别，不含字段值）。
-  Map<String, dynamic> _filterKnownQuoteColumns(
+  /// 提取备份或同步载荷中的 `schema_version`（兼容顶层字段与 `metadata.schema_version`）。
+  static int? extractPayloadSchemaVersion(Map<String, dynamic> data) {
+    int? parseVersion(Object? raw) {
+      if (raw is int) return raw;
+      if (raw is num) return raw.toInt();
+      if (raw is String) return int.tryParse(raw.trim());
+      return null;
+    }
+
+    final topLevel = parseVersion(data['schema_version']);
+    if (topLevel != null && topLevel > 0) {
+      return topLevel;
+    }
+    final metadata = data['metadata'];
+    if (metadata is Map) {
+      final metaSchema = parseVersion(metadata['schema_version']);
+      if (metaSchema != null && metaSchema > 0) {
+        return metaSchema;
+      }
+      final metaVersion = parseVersion(metadata['version']);
+      if (metaVersion != null && metaVersion > 0) {
+        return metaVersion;
+      }
+    }
+    return null;
+  }
+
+  static void _logRemoteSchemaVersionIfNewer(Map<String, dynamic> data) {
+    final remoteSchemaVersion = extractPayloadSchemaVersion(data);
+    if (remoteSchemaVersion != null &&
+        remoteSchemaVersion > DatabaseSchemaManager.schemaVersion) {
+      logDebug(
+        '检测到高版本备份/同步载荷 (schema_version=$remoteSchemaVersion > '
+        '本地 v${DatabaseSchemaManager.schemaVersion})，未知扩展字段将无损收容至 ext_attributes',
+        source: 'DatabaseBackupService',
+      );
+    }
+  }
+
+  /// 将传入 `ext_attributes` 中已晋升为本地已知列的键提升至顶层（仅当顶层缺失或为空时）。
+  static void _promoteKnownColumnsFromExtAttributes(
     Map<String, dynamic> quoteData,
   ) {
-    final unknown =
-        quoteData.keys.where((k) => !_knownQuoteColumns.contains(k)).toList();
-    if (unknown.isEmpty) return quoteData;
-    logDebug(
-      '同步时忽略本地 schema 未知的字段（对端版本可能更新）: $unknown',
-      source: 'DatabaseBackupService',
-    );
-    return Map.fromEntries(
-      quoteData.entries.where((e) => _knownQuoteColumns.contains(e.key)),
-    );
+    final rawExt = quoteData['ext_attributes'];
+    if (rawExt == null) return;
+
+    Map<String, dynamic>? decodedExt;
+    if (rawExt is Map) {
+      decodedExt = rawExt.map((k, v) => MapEntry(k.toString(), v));
+    } else if (rawExt is String && rawExt.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawExt);
+        if (decoded is Map) {
+          decodedExt = decoded.map((k, v) => MapEntry(k.toString(), v));
+        }
+      } catch (_) {
+        return;
+      }
+    }
+    if (decodedExt == null || decodedExt.isEmpty) return;
+
+    var promoted = false;
+    final remaining = <String, dynamic>{};
+    for (final entry in decodedExt.entries) {
+      final key = entry.key;
+      if (_knownQuoteColumns.contains(key) && key != 'ext_attributes') {
+        if (quoteData[key] == null) {
+          quoteData[key] = entry.value;
+        }
+        promoted = true;
+      } else {
+        remaining[key] = entry.value;
+      }
+    }
+
+    if (promoted) {
+      quoteData['ext_attributes'] =
+          remaining.isEmpty ? null : Quote.encodeExtAttributesColumn(remaining);
+    }
+  }
+
+  /// 清洗并打包 quoteData：已知列原样保留，未识别的未知扩展字段无损收容并合并到
+  /// `ext_attributes` 列中（若提供 [existingExtAttributesRaw]，则以本地既有扩展属性为底，
+  /// 再叠加上本次传入的扩展字段，确保 LWW 覆写不丢失高版本元数据）。
+  Map<String, dynamic> _filterKnownQuoteColumns(
+    Map<String, dynamic> quoteData, {
+    Object? existingExtAttributesRaw,
+  }) {
+    final unknownKeys = <String>[];
+    final mergedExt = <String, dynamic>{};
+
+    final existingExt =
+        Quote.parseExtAttributesColumn(existingExtAttributesRaw);
+    if (existingExt != null) {
+      mergedExt.addAll(existingExt);
+    }
+
+    final payloadExt =
+        Quote.parseExtAttributesColumn(quoteData['ext_attributes']);
+    if (payloadExt != null) {
+      mergedExt.addAll(payloadExt);
+    }
+
+    final filtered = <String, dynamic>{};
+    for (final entry in quoteData.entries) {
+      final key = entry.key;
+      if (_knownQuoteColumns.contains(key)) {
+        if (key != 'ext_attributes') {
+          filtered[key] = entry.value;
+        }
+      } else {
+        unknownKeys.add(key);
+        mergedExt[key] = entry.value;
+      }
+    }
+
+    if (unknownKeys.isNotEmpty) {
+      logDebug(
+        '导入/同步时将本地 schema 未知字段无损收容至 ext_attributes: $unknownKeys',
+        source: 'DatabaseBackupService',
+      );
+    }
+
+    filtered['ext_attributes'] = Quote.encodeExtAttributesColumn(mergedExt);
+    return filtered;
   }
 
   /// 合并笔记数据（LWW策略）
@@ -1029,10 +1153,10 @@ class DatabaseBackupService {
         .whereType<String>()
         .toSet();
 
-    // ⚡ Bolt: 预加载本地笔记元数据，避免循环中的 N 次查询
+    // ⚡ Bolt: 预加载本地笔记元数据（含 ext_attributes），避免循环中的 N 次查询
     final existingQuoteRows = await txn.query(
       'quotes',
-      columns: ['id', 'last_modified', 'content'],
+      columns: ['id', 'last_modified', 'content', 'ext_attributes'],
     );
     final Map<String, Map<String, dynamic>> idToQuote = {
       for (final row in existingQuoteRows) (row['id'] as String): row,
@@ -1069,6 +1193,8 @@ class DatabaseBackupService {
           'lastModified': 'last_modified',
           'isDeleted': 'is_deleted',
           'deletedAt': 'deleted_at',
+          'poiName': 'poi_name',
+          'extAttributes': 'ext_attributes',
         };
 
         for (final mapping in fieldMappings.entries) {
@@ -1077,6 +1203,9 @@ class DatabaseBackupService {
             quoteData.remove(mapping.key);
           }
         }
+
+        // 若传入 ext_attributes 中包含已晋升为本地已知列的字段，先提升至顶层参与值域收敛
+        _promoteKnownColumnsFromExtAttributes(quoteData);
 
         // 提取并解析 tag_ids (字符串或列表)，稍后写入 quote_tags
         final rawTagIds = quoteData['tag_ids'];
@@ -1200,14 +1329,11 @@ class DatabaseBackupService {
           }
         }
 
-        // 过滤掉远端数据中本地 schema 不认识的字段，保持向前兼容
-        final filteredData = _filterKnownQuoteColumns(quoteData);
-
-        void clampFutureFieldsAndReport() {
+        void clampFutureFieldsAndReport(Map<String, dynamic> targetData) {
           final clampNow = DateTime.now().toUtc();
           final clampedFields = <String, Object?>{};
           for (final field in const ['last_modified', 'date', 'deleted_at']) {
-            final value = filteredData[field]?.toString();
+            final value = targetData[field]?.toString();
             if (value != null &&
                 value.isNotEmpty &&
                 LWWUtils.isExcessiveFutureTimestamp(value, now: clampNow)) {
@@ -1216,7 +1342,7 @@ class DatabaseBackupService {
                 now: clampNow,
               );
               quoteData[field] = clamped;
-              filteredData[field] = clamped;
+              targetData[field] = clamped;
               clampedFields[field] = value;
             }
           }
@@ -1234,7 +1360,8 @@ class DatabaseBackupService {
         bool inserted = false;
         bool shouldSyncTags = false;
         if (!idToQuote.containsKey(quoteId)) {
-          clampFutureFieldsAndReport();
+          final filteredData = _filterKnownQuoteColumns(quoteData);
+          clampFutureFieldsAndReport(filteredData);
           batch.insert('quotes', filteredData);
           reportBuilder.addInsertedQuote();
           inserted = true;
@@ -1251,7 +1378,12 @@ class DatabaseBackupService {
             checkContentSimilarity: true,
           );
           if (decision.shouldUseRemote) {
-            clampFutureFieldsAndReport();
+            // LWW 覆盖更新时保留本地既有的高版本 ext_attributes 并与远端未知字段无损合并
+            final filteredData = _filterKnownQuoteColumns(
+              quoteData,
+              existingExtAttributesRaw: existingQuote['ext_attributes'],
+            );
+            clampFutureFieldsAndReport(filteredData);
             batch.update(
               'quotes',
               filteredData,
