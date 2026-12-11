@@ -1,5 +1,9 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
 import '../services/network_service.dart';
 import '../services/weather_cache_manager.dart';
 import '../models/weather_data.dart';
@@ -163,8 +167,7 @@ class WeatherService extends ChangeNotifier {
       } else {
         _setState(WeatherServiceState.error);
       }
-    } catch (e) {
-      logError('获取天气数据失败: $e', error: e);
+    } catch (e, stackTrace) {
       _lastError = e.toString();
 
       // P2: API 失败时尝试使用过期缓存作为降级（总比空白好）
@@ -176,16 +179,40 @@ class WeatherService extends ChangeNotifier {
         if (expiredCache != null && expiredCache.isValid) {
           _currentWeatherData = expiredCache;
           _setState(WeatherServiceState.cached);
-          logDebug('API 失败，使用过期缓存降级显示: ${expiredCache.description}');
+          logWarning(
+            '获取天气数据失败，已降级使用过期缓存(${expiredCache.description}): $e',
+            source: 'WeatherService',
+          );
           return;
         }
       } catch (_) {
         // 过期缓存加载也失败，走原始错误逻辑
       }
 
+      if (_isTransientNetworkError(e)) {
+        logWarning(
+          '获取天气数据网络传输异常且无可用缓存: $e',
+          source: 'WeatherService',
+        );
+      } else {
+        logErrorOnce(
+          '获取天气数据失败: $e',
+          error: e,
+          stackTrace: stackTrace,
+          source: 'WeatherService',
+        );
+      }
+
       _currentWeatherData = WeatherData.error();
       _setState(WeatherServiceState.error);
     }
+  }
+
+  bool _isTransientNetworkError(Object error) {
+    if (error is DioException) {
+      return error.type == DioExceptionType.cancel || error.response == null;
+    }
+    return error is TimeoutException || error is SocketException;
   }
 
   /// 从API获取天气数据
@@ -250,7 +277,7 @@ class WeatherService extends ChangeNotifier {
       );
       return weatherData;
     } catch (e) {
-      logError('API获取天气数据失败: $e', error: e);
+      logDebug('API获取天气数据失败: $e', source: 'WeatherService');
       rethrow;
     }
   }

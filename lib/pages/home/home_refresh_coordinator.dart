@@ -30,6 +30,9 @@ class HomeRefreshCoordinator {
   static const Duration _initWeatherTimeout = Duration(seconds: 10);
   static const Duration _initEnvironmentPromptBudget =
       Duration(milliseconds: 150);
+  static const Duration _manualRefreshEnvironmentBudget = Duration(seconds: 3);
+  static const Duration _manualRefreshPositionTimeout = Duration(seconds: 8);
+  static const Duration _manualRefreshWeatherTimeout = Duration(seconds: 10);
 
   bool get _active => isMounted() && context.mounted;
 
@@ -37,24 +40,40 @@ class HomeRefreshCoordinator {
     try {
       logDebug('开始刷新：并发更新环境上下文与每日一言...');
       Future<void>? quoteFuture;
-      await _refreshEnvironmentInternal(
+      Future<void> triggerQuote() {
+        if (quoteFuture != null) return quoteFuture!;
+        final future = refreshQuote();
+        unawaited(future.catchError((Object _) {}));
+        quoteFuture = future;
+        return future;
+      }
+
+      final environmentFuture = _refreshEnvironmentInternal(
         onStatusChecked: () {
           if (_active) {
-            quoteFuture = refreshQuote();
+            triggerQuote();
           }
         },
+        positionTimeout: _manualRefreshPositionTimeout,
+        weatherTimeout: _manualRefreshWeatherTimeout,
+      ).catchError((Object error) {
+        logDebug('后台环境刷新异常: $error');
+      });
+
+      await _waitWithBudget(
+        environmentFuture,
+        _manualRefreshEnvironmentBudget,
       );
-      if (!isMounted() || !context.mounted) {
+      if (!_active) {
         if (quoteFuture != null) {
           await quoteFuture;
         }
         return;
       }
 
-      logDebug('位置和天气信息更新完成，开始刷新提示内容...');
-      quoteFuture ??= refreshQuote();
+      logDebug('环境刷新前台预算结束或已完成，开始刷新提示内容...');
       await Future.wait([
-        quoteFuture!,
+        triggerQuote(),
         refreshPrompt(initialLoad: false),
       ]);
       logDebug('刷新完成');
@@ -85,6 +104,8 @@ class HomeRefreshCoordinator {
 
   Future<void> _refreshEnvironmentInternal({
     VoidCallback? onStatusChecked,
+    Duration? positionTimeout,
+    Duration? weatherTimeout,
   }) async {
     if (!_active) return;
     try {
@@ -103,11 +124,23 @@ class HomeRefreshCoordinator {
         return;
       }
 
-      final acquired = await locationService.acquirePositionWithParallelAddress(
+      final acquiredFuture = locationService.acquirePositionWithParallelAddress(
         skipPermissionRequest: true,
       );
+      final acquired = positionTimeout != null
+          ? await acquiredFuture.timeout(
+              positionTimeout,
+              onTimeout: () {
+                logDebug('刷新位置获取超时(${positionTimeout.inSeconds}s)');
+                return (
+                  position: null,
+                  addressResolution: Future<void>.value(),
+                );
+              },
+            )
+          : await acquiredFuture;
       final position = acquired.position;
-      if (!isMounted() || !context.mounted || position == null) return;
+      if (!_active || position == null) return;
 
       final addressAndOfflineTask = () async {
         await acquired.addressResolution;
@@ -122,9 +155,11 @@ class HomeRefreshCoordinator {
         position.latitude,
         position.longitude,
         forceRefresh: isConnected,
+        timeout: weatherTimeout,
       );
 
       await Future.wait<void>([addressAndOfflineTask, weatherTask]);
+      if (!_active) return;
       logDebug('天气数据刷新完成: ${weatherService.currentWeather}');
     } catch (error) {
       logDebug('刷新位置和天气信息时发生错误: $error');

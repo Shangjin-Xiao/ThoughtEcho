@@ -2,14 +2,91 @@
 library;
 
 import 'dart:convert';
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mockito/mockito.dart';
 
 import 'package:thoughtecho/services/weather_service.dart';
 import 'package:thoughtecho/services/network_service.dart';
+import 'package:thoughtecho/services/unified_log_service.dart';
 import 'package:thoughtecho/services/weather_cache_manager.dart';
 import 'package:thoughtecho/models/weather_data.dart';
+import 'package:thoughtecho/utils/app_logger.dart';
 import 'package:thoughtecho/utils/http_response.dart';
+
+class _RecordingLogCall {
+  const _RecordingLogCall({
+    required this.level,
+    required this.message,
+    this.source,
+    this.error,
+    this.stackTrace,
+  });
+
+  final UnifiedLogLevel level;
+  final String message;
+  final String? source;
+  final Object? error;
+  final StackTrace? stackTrace;
+}
+
+class _SpyUnifiedLogService extends Mock implements UnifiedLogService {
+  final List<_RecordingLogCall> calls = [];
+
+  List<_RecordingLogCall> get errorCalls =>
+      calls.where((c) => c.level == UnifiedLogLevel.error).toList();
+
+  List<_RecordingLogCall> get warningCalls =>
+      calls.where((c) => c.level == UnifiedLogLevel.warning).toList();
+
+  @override
+  void debug(
+    String message, {
+    String? source,
+    Object? error,
+    StackTrace? stackTrace,
+  }) {
+    calls.add(_RecordingLogCall(
+      level: UnifiedLogLevel.debug,
+      message: message,
+      source: source,
+      error: error,
+      stackTrace: stackTrace,
+    ));
+  }
+
+  @override
+  void warning(
+    String message, {
+    String? source,
+    Object? error,
+    StackTrace? stackTrace,
+  }) {
+    calls.add(_RecordingLogCall(
+      level: UnifiedLogLevel.warning,
+      message: message,
+      source: source,
+      error: error,
+      stackTrace: stackTrace,
+    ));
+  }
+
+  @override
+  void error(
+    String message, {
+    String? source,
+    Object? error,
+    StackTrace? stackTrace,
+  }) {
+    calls.add(_RecordingLogCall(
+      level: UnifiedLogLevel.error,
+      message: message,
+      source: source,
+      error: error,
+      stackTrace: stackTrace,
+    ));
+  }
+}
 
 class MockNetworkService extends Mock implements NetworkService {
   @override
@@ -512,6 +589,156 @@ void main() {
           .thenThrow(Exception('Clear cache error'));
 
       expect(() async => await weatherService.clearCache(), returnsNormally);
+    });
+  });
+
+  group('WeatherService Terminal Error Reporting Tests', () {
+    late WeatherService weatherService;
+    late MockNetworkService mockNetworkService;
+    late MockWeatherCacheManager mockCacheManager;
+    late _SpyUnifiedLogService spyLogService;
+
+    setUp(() {
+      mockNetworkService = MockNetworkService();
+      mockCacheManager = MockWeatherCacheManager();
+      spyLogService = _SpyUnifiedLogService();
+
+      NetworkService.instanceForTesting = mockNetworkService;
+      AppLogger.serviceForTesting = spyLogService;
+
+      weatherService = WeatherService()
+        ..cacheManagerForTesting = mockCacheManager;
+    });
+
+    tearDown(() {
+      NetworkService.instanceForTesting = null;
+      AppLogger.initialize();
+    });
+
+    test(
+        'DioException connectionTimeout with valid expired cache degrades to cached and emits 0 error logs',
+        () async {
+      const latitude = 30.25;
+      const longitude = 120.15;
+
+      when(mockCacheManager.initialize()).thenAnswer((_) async => {});
+      when(mockNetworkService.get(
+        any,
+        timeoutSeconds: anyNamed('timeoutSeconds'),
+      )).thenThrow(
+        DioException(
+          requestOptions:
+              RequestOptions(path: 'https://api.open-meteo.com/v1/forecast'),
+          type: DioExceptionType.connectionTimeout,
+          message: 'Connection timed out',
+        ),
+      );
+
+      final expiredCache = WeatherData(
+        key: 'cloudy',
+        description: 'Cloudy',
+        temperature: 18.0,
+        temperatureText: '18°C',
+        iconCode: '03d',
+        timestamp: DateTime.now().subtract(const Duration(hours: 6)),
+        latitude: latitude,
+        longitude: longitude,
+      );
+      when(mockCacheManager.loadWeatherDataIgnoreExpiry(
+        latitude: latitude,
+        longitude: longitude,
+      )).thenAnswer((_) async => expiredCache);
+
+      await weatherService.refreshWeather(latitude, longitude);
+
+      expect(weatherService.state, equals(WeatherServiceState.cached));
+      expect(weatherService.hasData, isTrue);
+      expect(spyLogService.errorCalls, isEmpty);
+      expect(spyLogService.warningCalls.length, equals(1));
+    });
+
+    test(
+        'DioException transport timeout without cache enters error state and downgrades to warning with 0 error logs',
+        () async {
+      const latitude = 30.25;
+      const longitude = 120.15;
+
+      when(mockCacheManager.initialize()).thenAnswer((_) async => {});
+      when(mockNetworkService.get(
+        any,
+        timeoutSeconds: anyNamed('timeoutSeconds'),
+      )).thenThrow(
+        DioException(
+          requestOptions:
+              RequestOptions(path: 'https://api.open-meteo.com/v1/forecast'),
+          type: DioExceptionType.connectionTimeout,
+          message: 'Connection timed out',
+        ),
+      );
+      when(mockCacheManager.loadWeatherDataIgnoreExpiry(
+        latitude: latitude,
+        longitude: longitude,
+      )).thenAnswer((_) async => null);
+
+      await weatherService.refreshWeather(latitude, longitude);
+
+      expect(weatherService.state, equals(WeatherServiceState.error));
+      expect(weatherService.hasData, isFalse);
+      expect(spyLogService.errorCalls, isEmpty);
+      expect(spyLogService.warningCalls.length, equals(1));
+    });
+
+    test(
+        'unexpected malformed API response without cache enters error state and emits exactly 1 deduplicated error log with non-null stackTrace',
+        () async {
+      const latitude = 30.25;
+      const longitude = 120.15;
+
+      when(mockCacheManager.initialize()).thenAnswer((_) async => {});
+      when(mockNetworkService.get(
+        any,
+        timeoutSeconds: anyNamed('timeoutSeconds'),
+      )).thenAnswer(
+        (_) async => HttpResponse('{"unexpected": true}', 200, headers: {}),
+      );
+      when(mockCacheManager.loadWeatherDataIgnoreExpiry(
+        latitude: latitude,
+        longitude: longitude,
+      )).thenAnswer((_) async => null);
+
+      await weatherService.refreshWeather(latitude, longitude);
+
+      expect(weatherService.state, equals(WeatherServiceState.error));
+      expect(weatherService.hasData, isFalse);
+      expect(spyLogService.errorCalls.length, equals(1));
+      expect(spyLogService.errorCalls.single.error, isNotNull);
+      expect(spyLogService.errorCalls.single.stackTrace, isNotNull);
+    });
+
+    test(
+        'non-200 API response without cache enters error state and emits exactly 1 error log',
+        () async {
+      const latitude = 30.25;
+      const longitude = 120.15;
+
+      when(mockCacheManager.initialize()).thenAnswer((_) async => {});
+      when(mockNetworkService.get(
+        any,
+        timeoutSeconds: anyNamed('timeoutSeconds'),
+      )).thenAnswer(
+        (_) async => HttpResponse('Service Unavailable', 503, headers: {}),
+      );
+      when(mockCacheManager.loadWeatherDataIgnoreExpiry(
+        latitude: latitude,
+        longitude: longitude,
+      )).thenAnswer((_) async => null);
+
+      await weatherService.refreshWeather(latitude, longitude);
+
+      expect(weatherService.state, equals(WeatherServiceState.error));
+      expect(spyLogService.errorCalls.length, equals(1));
+      expect(spyLogService.errorCalls.single.error, isNotNull);
+      expect(spyLogService.errorCalls.single.stackTrace, isNotNull);
     });
   });
 }
