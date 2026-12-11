@@ -9,12 +9,18 @@ class SmartPushFilterInput {
   final DateTime now;
   final Set<String> recentlyPushedIds;
   final Set<String> todayPushedIds;
+  final String? currentLocation;
+  final String? currentWeather;
+  final Set<WeatherFilterType> weatherFilters;
 
   SmartPushFilterInput({
     required this.candidates,
     required this.now,
     required this.recentlyPushedIds,
     this.todayPushedIds = const {},
+    this.currentLocation,
+    this.currentWeather,
+    this.weatherFilters = const {},
   });
 }
 
@@ -24,11 +30,15 @@ class SmartPushFilterResult {
   final List<Quote> sameTimeQuotes;
   final List<Quote> monthAgoQuotes;
   final List<Quote> weekAgoQuotes;
+  final List<Quote> sameLocationQuotes;
+  final List<Quote> sameWeatherQuotes;
   final List<Quote> randomQuotes;
   final Quote? selectedYearAgo;
   final Quote? selectedSameTime;
   final Quote? selectedMonthAgo;
   final Quote? selectedWeekAgo;
+  final Quote? selectedSameLocation;
+  final Quote? selectedSameWeather;
   final Quote? selectedRandom;
 
   SmartPushFilterResult({
@@ -36,11 +46,15 @@ class SmartPushFilterResult {
     required this.sameTimeQuotes,
     required this.monthAgoQuotes,
     required this.weekAgoQuotes,
+    this.sameLocationQuotes = const [],
+    this.sameWeatherQuotes = const [],
     required this.randomQuotes,
     this.selectedYearAgo,
     this.selectedSameTime,
     this.selectedMonthAgo,
     this.selectedWeekAgo,
+    this.selectedSameLocation,
+    this.selectedSameWeather,
     this.selectedRandom,
   });
 }
@@ -59,20 +73,42 @@ class TypedSmartPushCandidate {
   });
 }
 
-/// Top-level function for compute() — runs all smart push filters in isolate.
+/// Top-level function for compute() — runs all smart push filters in isolate
+/// via a single-pass O(N) [SmartPushCandidateIndex].
 SmartPushFilterResult runSmartPushFilters(SmartPushFilterInput input) {
   final random = Random();
+  final hasLocationCriteria =
+      input.currentLocation != null && input.currentLocation!.trim().isNotEmpty;
+  final hasWeatherCriteria = input.weatherFilters.isNotEmpty ||
+      (input.currentWeather != null && input.currentWeather!.isNotEmpty);
 
-  final yearAgoQuotes = filterYearAgoToday(input.candidates, input.now);
-  final sameTimeQuotes = filterSameTimeOfDay(input.candidates, input.now);
-  final monthAgoQuotes = filterMonthAgoToday(input.candidates, input.now);
-  final weekAgoQuotes = filterWeekAgoToday(input.candidates, input.now);
+  final candidateIndex = SmartPushCandidateIndex(
+    notes: input.candidates,
+    currentLocation: input.currentLocation,
+    currentWeather: input.currentWeather,
+    weatherFilters: input.weatherFilters,
+    indexLocation: hasLocationCriteria,
+    indexWeather: hasWeatherCriteria,
+  );
+
+  final yearAgoQuotes = candidateIndex.yearAgoToday(input.now);
+  final sameTimeQuotes = candidateIndex.sameTimeOfDay(input.now);
+  final monthAgoQuotes = candidateIndex.monthAgoToday(input.now);
+  final weekAgoQuotes = candidateIndex.weekAgoToday(input.now);
+  final sameLocationQuotes = hasLocationCriteria
+      ? candidateIndex.sameLocationNotes(input.now)
+      : const <Quote>[];
+  final sameWeatherQuotes = hasWeatherCriteria
+      ? candidateIndex.sameWeatherNotes(input.now)
+      : const <Quote>[];
 
   return SmartPushFilterResult(
     yearAgoQuotes: yearAgoQuotes,
     sameTimeQuotes: sameTimeQuotes,
     monthAgoQuotes: monthAgoQuotes,
     weekAgoQuotes: weekAgoQuotes,
+    sameLocationQuotes: sameLocationQuotes,
+    sameWeatherQuotes: sameWeatherQuotes,
     randomQuotes: const [],
     selectedYearAgo: selectUnpushedNote(
       yearAgoQuotes,
@@ -98,6 +134,22 @@ SmartPushFilterResult runSmartPushFilters(SmartPushFilterInput input) {
       random,
       strictExcludedIds: input.todayPushedIds,
     ),
+    selectedSameLocation: sameLocationQuotes.isNotEmpty
+        ? selectUnpushedNote(
+            sameLocationQuotes,
+            input.recentlyPushedIds,
+            random,
+            strictExcludedIds: input.todayPushedIds,
+          )
+        : null,
+    selectedSameWeather: sameWeatherQuotes.isNotEmpty
+        ? selectUnpushedNote(
+            sameWeatherQuotes,
+            input.recentlyPushedIds,
+            random,
+            strictExcludedIds: input.todayPushedIds,
+          )
+        : null,
     selectedRandom: null,
   );
 }
@@ -521,8 +573,15 @@ List<TypedSmartPushCandidate> buildTypedCandidates({
   Set<WeatherFilterType> weatherFilters = const {},
   Map<String, double>? smartContentTypeScores,
 }) {
-  return _assembleTypedCandidates(
-    totalNoteCount: notes.length,
+  final candidateIndex = SmartPushCandidateIndex(
+    notes: notes,
+    currentLocation: currentLocation,
+    currentWeather: currentWeather,
+    weatherFilters: weatherFilters,
+    indexLocation: enabledPastNoteTypes.contains(PastNoteType.sameLocation),
+    indexWeather: enabledPastNoteTypes.contains(PastNoteType.sameWeather),
+  );
+  return candidateIndex.buildTypedCandidates(
     now: now,
     enabledPastNoteTypes: enabledPastNoteTypes,
     recentPushedIds: recentPushedIds,
@@ -530,16 +589,6 @@ List<TypedSmartPushCandidate> buildTypedCandidates({
     strictExcludedIds: strictExcludedIds,
     requiredTagIds: requiredTagIds,
     smartContentTypeScores: smartContentTypeScores,
-    yearAgoSource: () => filterYearAgoToday(notes, now),
-    monthAgoSource: () => filterMonthAgoToday(notes, now),
-    weekAgoSource: () => filterWeekAgoToday(notes, now),
-    locationSource: () => filterSameLocationNotes(notes, now, currentLocation),
-    weatherSource: () => filterSameWeatherNotes(
-      notes,
-      now,
-      currentWeather: currentWeather,
-      weatherFilters: weatherFilters,
-    ),
   );
 }
 

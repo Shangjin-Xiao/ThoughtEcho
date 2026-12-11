@@ -283,6 +283,43 @@ extension SmartPushScheduling on SmartPushService {
         // 持久化今日实际调度的时间（供后台周期性检查使用）
         await _persistScheduledTimes(slotsToSchedule);
 
+        // 在单次重排周期内按需懒加载一次候选快照与单趟索引，供 iOS、桌面端及 Android 精确闹钟降级跨槽共享
+        SmartPushCandidateIndex? sharedCandidateIndex;
+        var sharedCandidateIndexLoaded = false;
+
+        Future<({SmartPushCandidateIndex? index, bool valid})>
+            loadSharedCandidateIndex() async {
+          if (!sharedCandidateIndexLoaded) {
+            sharedCandidateIndexLoaded = true;
+            try {
+              final allNotes =
+                  await _databaseService.getQuotesForSmartPush(limit: 5000);
+              if (!await _isScheduleContextStillValid(
+                generation: generation,
+                expectedEpoch: expectedEpoch,
+                expectedScheduleEpoch: expectedScheduleEpoch,
+                fromBackground: fromBackground,
+              )) {
+                return (index: null, valid: false);
+              }
+              sharedCandidateIndex =
+                  await _buildCandidateIndexForTypedSelection(allNotes);
+              if (!await _isScheduleContextStillValid(
+                generation: generation,
+                expectedEpoch: expectedEpoch,
+                expectedScheduleEpoch: expectedScheduleEpoch,
+                fromBackground: fromBackground,
+              )) {
+                return (index: null, valid: false);
+              }
+            } catch (e) {
+              AppLogger.w('预计算推送内容失败', error: e);
+              sharedCandidateIndex = null;
+            }
+          }
+          return (index: sharedCandidateIndex, valid: true);
+        }
+
         for (int i = 0; i < slotsToSchedule.length; i++) {
           if (!await _isScheduleContextStillValid(
             generation: generation,
@@ -296,7 +333,15 @@ extension SmartPushScheduling on SmartPushService {
           final scheduledDate = _nextInstanceOfTime(slot.hour, slot.minute);
           final id = i; // 0-9
 
-          await _scheduleSingleAlarm(id, scheduledDate, slot);
+          final stillValid = await _scheduleSingleAlarm(
+            id,
+            scheduledDate,
+            slot,
+            sharedCandidateIndexLoader: loadSharedCandidateIndex,
+          );
+          if (!stillValid) {
+            return;
+          }
         }
       }
 
@@ -2632,10 +2677,49 @@ extension SmartPushScheduling on SmartPushService {
     }
   }
 
+  /// 从已构建的候选索引中为指定时间点选择预计算推送内容
+  _PushContent? _selectPrecomputedContentFromIndex(
+    SmartPushCandidateIndex? candidateIndex, {
+    DateTime? referenceTime,
+  }) {
+    if (candidateIndex == null || candidateIndex.totalCount == 0) {
+      return null;
+    }
+    try {
+      final candidates = _buildTypedCandidatesFromIndex(
+        candidateIndex,
+        nowOverride: referenceTime,
+      );
+      if (candidates.isNotEmpty) {
+        final candidate = candidates.first;
+        final note = candidate.note;
+        return _PushContent(
+          title: candidate.title,
+          body: _buildNotificationBody(note),
+          noteId: note.id,
+          sourceNoteId: note.id,
+          contentType: candidate.contentType,
+          priority: candidate.priority.toDouble(),
+        );
+      }
+      return null;
+    } catch (e) {
+      AppLogger.w('预计算推送内容失败', error: e);
+      return null;
+    }
+  }
+
   /// 预计算推送内容
   Future<_PushContent?> _getPrecomputedContent({
     DateTime? referenceTime,
+    SmartPushCandidateIndex? candidateIndex,
   }) async {
+    if (candidateIndex != null) {
+      return _selectPrecomputedContentFromIndex(
+        candidateIndex,
+        referenceTime: referenceTime,
+      );
+    }
     try {
       final candidates = await getTypedCandidateNotes(
         nowOverride: referenceTime,

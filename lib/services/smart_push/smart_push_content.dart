@@ -42,12 +42,19 @@ extension SmartPushContentSelection on SmartPushService {
       return _SmartSelectResult.empty();
     }
 
-    // 在 Isolate 中运行纯筛选操作，释放主线程
+    // 进入后台计算前预先解析当前位置与天气参数（服务异常时按降级护栏返回 null，不中断调度）
+    final currentLocation = await _loadCurrentLocationForMatching();
+    final currentWeather = _loadCurrentWeatherForMatching();
+
+    // 在 Isolate 中通过单趟 SmartPushCandidateIndex 完成全部 6 个维度的筛选，释放主线程
     final filterInput = SmartPushFilterInput(
       candidates: allNotes,
       now: now,
       recentlyPushedIds: _settings.recentlyPushedNoteIds.toSet(),
       todayPushedIds: todayPushedIds,
+      currentLocation: currentLocation,
+      currentWeather: currentWeather,
+      weatherFilters: _settings.filterWeatherTypes,
     );
 
     SmartPushFilterResult filterResult;
@@ -59,13 +66,8 @@ extension SmartPushContentSelection on SmartPushService {
       filterResult = runSmartPushFilters(filterInput);
     }
 
-    // 异步筛选器并行执行
-    final asyncResults = await Future.wait([
-      _filterSameLocation(allNotes),
-      _filterSameWeather(allNotes),
-    ]);
-    final sameLocationNotes = asyncResults[0];
-    final sameWeatherNotes = asyncResults[1];
+    final sameLocationNotes = filterResult.sameLocationQuotes;
+    final sameWeatherNotes = filterResult.sameWeatherQuotes;
 
     // 记录详细的筛选结果（使用 warning 级别确保后台可见）
     AppLogger.w(
@@ -86,7 +88,7 @@ extension SmartPushContentSelection on SmartPushService {
     // 1. 那年今日（最高优先级 - 有纪念意义）
     if (filterResult.selectedYearAgo != null) {
       final note = filterResult.selectedYearAgo!;
-      final noteDate = DateTime.tryParse(note.date);
+      final noteDate = note.tryParsedDate;
       final years = noteDate != null ? now.year - noteDate.year : 1;
       availableContent['yearAgoToday'] = _ContentCandidate(
         note: note,
@@ -100,32 +102,27 @@ extension SmartPushContentSelection on SmartPushService {
     }
 
     // 2. 相同地点的笔记（动态 priority）
-    if (sameLocationNotes.isNotEmpty) {
-      final note = _selectUnpushedNote(
-        sameLocationNotes,
-        strictExcludedIds: todayPushedIds,
+    if (filterResult.selectedSameLocation != null) {
+      final note = filterResult.selectedSameLocation!;
+      final locationPriority = calcLocationPriority(
+        sameLocationNotes.length,
+        allNotes.length,
       );
-      if (note != null) {
-        final locationPriority = calcLocationPriority(
-          sameLocationNotes.length,
-          allNotes.length,
-        );
-        availableContent['sameLocation'] = _ContentCandidate(
+      availableContent['sameLocation'] = _ContentCandidate(
+        note: note,
+        title: pickSameLocationTitle(_random),
+        priority: scoreSmartPushCandidate(
+          basePriority: locationPriority,
           note: note,
-          title: pickSameLocationTitle(_random),
-          priority: scoreSmartPushCandidate(
-            basePriority: locationPriority,
-            note: note,
-            contentTypeScore: contentTypeScores['sameLocation'] ?? 0.5,
-          ).round(),
-        );
-      }
+          contentTypeScore: contentTypeScores['sameLocation'] ?? 0.5,
+        ).round(),
+      );
     }
 
     // 3. 往月今日
     if (filterResult.selectedMonthAgo != null) {
       final note = filterResult.selectedMonthAgo!;
-      final noteDate = DateTime.tryParse(note.date);
+      final noteDate = note.tryParsedDate;
       String title = '📅 往月今日';
       if (noteDate != null) {
         final monthsDiff =
@@ -160,22 +157,17 @@ extension SmartPushContentSelection on SmartPushService {
     }
 
     // 5. 相同天气的笔记
-    if (sameWeatherNotes.isNotEmpty) {
-      final note = _selectUnpushedNote(
-        sameWeatherNotes,
-        strictExcludedIds: todayPushedIds,
-      );
-      if (note != null) {
-        availableContent['sameWeather'] = _ContentCandidate(
+    if (filterResult.selectedSameWeather != null) {
+      final note = filterResult.selectedSameWeather!;
+      availableContent['sameWeather'] = _ContentCandidate(
+        note: note,
+        title: '🌤️ 同样的天气',
+        priority: scoreSmartPushCandidate(
+          basePriority: 40,
           note: note,
-          title: '🌤️ 同样的天气',
-          priority: scoreSmartPushCandidate(
-            basePriority: 40,
-            note: note,
-            contentTypeScore: contentTypeScores['sameWeather'] ?? 0.5,
-          ).round(),
-        );
-      }
+          contentTypeScore: contentTypeScores['sameWeather'] ?? 0.5,
+        ).round(),
+      );
     }
 
     // 6. 每日一言（低优先级可选推送，每天最多1条）
@@ -198,7 +190,7 @@ extension SmartPushContentSelection on SmartPushService {
     // 7. 此时此刻（最低优先级兜底 - 仅当今日无推送且7天内无其他笔记可推时）
     if (filterResult.selectedSameTime != null) {
       final note = filterResult.selectedSameTime!;
-      final noteDate = DateTime.tryParse(note.date);
+      final noteDate = note.tryParsedDate;
       final title = noteDate != null
           ? pickSameTimeOfDayTitle(_random, noteDate, now)
           : '⏰ 此刻的回忆';
@@ -321,7 +313,7 @@ extension SmartPushContentSelection on SmartPushService {
   /// 生成推送标题
   String _generateTitle(Quote note) {
     final now = DateTime.now();
-    final noteDate = DateTime.tryParse(note.date);
+    final noteDate = note.tryParsedDate;
 
     if (noteDate != null) {
       // 那年今日
@@ -421,48 +413,55 @@ extension SmartPushContentSelection on SmartPushService {
     return typedCandidates.map((candidate) => candidate.note).toList();
   }
 
+  Future<SmartPushCandidateIndex> _buildCandidateIndexForTypedSelection(
+    List<Quote> allNotes,
+  ) async {
+    final enabledTypes = _settings.enabledPastNoteTypes;
+    final needLocation =
+        allNotes.isNotEmpty && enabledTypes.contains(PastNoteType.sameLocation);
+    final needWeather =
+        allNotes.isNotEmpty && enabledTypes.contains(PastNoteType.sameWeather);
+    final currentLocation =
+        needLocation ? await _loadCurrentLocationForMatching() : null;
+    final currentWeather =
+        needWeather ? _loadCurrentWeatherForMatching() : null;
+
+    return SmartPushCandidateIndex(
+      notes: allNotes,
+      currentLocation: currentLocation,
+      currentWeather: currentWeather,
+      weatherFilters: _settings.filterWeatherTypes,
+      indexLocation: needLocation,
+      indexWeather: needWeather,
+    );
+  }
+
+  List<TypedSmartPushCandidate> _buildTypedCandidatesFromIndex(
+    SmartPushCandidateIndex candidateIndex, {
+    DateTime? nowOverride,
+  }) {
+    if (candidateIndex.totalCount == 0) return [];
+    final now = nowOverride ?? _now();
+    return candidateIndex.buildTypedCandidates(
+      now: now,
+      enabledPastNoteTypes: _settings.enabledPastNoteTypes,
+      recentPushedIds: _settings.recentlyPushedNoteIds.toSet(),
+      random: _random,
+      requiredTagIds: _settings.filterTagIds,
+    );
+  }
+
   Future<List<TypedSmartPushCandidate>> getTypedCandidateNotes({
     DateTime? nowOverride,
   }) async {
     final allNotes = await _databaseService.getQuotesForSmartPush(limit: 5000);
     if (allNotes.isEmpty) return [];
 
-    final now = nowOverride ?? _now();
-    final currentLocation = await _loadCurrentLocationForMatching();
-    final currentWeather = _loadCurrentWeatherForMatching();
-
-    return buildTypedCandidates(
-      notes: allNotes,
-      now: now,
-      enabledPastNoteTypes: _settings.enabledPastNoteTypes,
-      recentPushedIds: _settings.recentlyPushedNoteIds.toSet(),
-      random: _random,
-      requiredTagIds: _settings.filterTagIds,
-      currentLocation: currentLocation,
-      currentWeather: currentWeather,
-      weatherFilters: _settings.filterWeatherTypes,
-    );
-  }
-
-  /// 筛选相同地点的笔记
-  Future<List<Quote>> _filterSameLocation(List<Quote> notes) async {
-    try {
-      final currentLocation = await _loadCurrentLocationForMatching();
-      return filterSameLocationNotes(notes, DateTime.now(), currentLocation);
-    } catch (e) {
-      AppLogger.w('位置筛选失败: $e');
-      return [];
-    }
-  }
-
-  /// 筛选相同天气的笔记
-  Future<List<Quote>> _filterSameWeather(List<Quote> notes) async {
-    final currentWeather = _loadCurrentWeatherForMatching();
-    return filterSameWeatherNotes(
-      notes,
-      DateTime.now(),
-      currentWeather: currentWeather,
-      weatherFilters: _settings.filterWeatherTypes,
+    final candidateIndex =
+        await _buildCandidateIndexForTypedSelection(allNotes);
+    return _buildTypedCandidatesFromIndex(
+      candidateIndex,
+      nowOverride: nowOverride,
     );
   }
 

@@ -554,11 +554,31 @@ extension SmartPushPlatform on SmartPushService {
   }
 
   /// 调度单个 Alarm
-  Future<void> _scheduleSingleAlarm(
+  ///
+  /// 返回 `false` 表示在异步加载共享候选快照期间调度上下文已失效，调用方应立即中止本轮重排。
+  Future<bool> _scheduleSingleAlarm(
     int idIndex,
     tz.TZDateTime scheduledDate,
-    PushTimeSlot slot,
-  ) async {
+    PushTimeSlot slot, {
+    Future<({SmartPushCandidateIndex? index, bool valid})> Function()?
+        sharedCandidateIndexLoader,
+  }) async {
+    Future<({bool valid, _PushContent? content, bool allowLookup})>
+        resolveSharedContent() async {
+      if (sharedCandidateIndexLoader == null) {
+        return (valid: true, content: null, allowLookup: true);
+      }
+      final loaded = await sharedCandidateIndexLoader();
+      if (!loaded.valid) {
+        return (valid: false, content: null, allowLookup: false);
+      }
+      final precomputed = _selectPrecomputedContentFromIndex(
+        loaded.index,
+        referenceTime: scheduledDate,
+      );
+      return (valid: true, content: precomputed, allowLookup: false);
+    }
+
     // 1. Android: 优先使用 AlarmManager 实现精确定时
     if (_isAndroid) {
       // 先检查精确闹钟权限
@@ -579,12 +599,15 @@ extension SmartPushPlatform on SmartPushService {
           AppLogger.i(
             '已设定常规 Alarm: $scheduledDate (ID: ${SmartPushService._androidAlarmId + idIndex})',
           );
-          return; // 成功，直接返回
+          return true; // 成功，直接返回
         } catch (e) {
           AppLogger.e('设定常规 Alarm 失败', error: e);
           // 继续降级到本地通知
         }
       }
+
+      final resolved = await resolveSharedContent();
+      if (!resolved.valid) return false;
 
       final notificationId =
           SmartPushService.deterministicPreScheduledNotificationId(
@@ -595,13 +618,25 @@ extension SmartPushPlatform on SmartPushService {
         notificationId,
         scheduledDate,
         slot,
+        precomputedContent: resolved.content,
+        allowContentLookup: resolved.allowLookup,
         canScheduleExactOverride: canScheduleExact,
       );
+      return true;
     }
     // 2. iOS: 使用 WorkManager 注册后台任务
     else if (_isIOS) {
+      final resolved = await resolveSharedContent();
+      if (!resolved.valid) return false;
+
       // iOS 使用本地通知作为用户可见的提醒
-      await _scheduleLocalNotification(idIndex, scheduledDate, slot);
+      await _scheduleLocalNotification(
+        idIndex,
+        scheduledDate,
+        slot,
+        precomputedContent: resolved.content,
+        allowContentLookup: resolved.allowLookup,
+      );
 
       // 同时注册 WorkManager 任务以执行后台逻辑（如数据刷新）
       // 注意：iOS 不支持精确定时执行代码，这里注册的是一次性任务，
@@ -626,10 +661,21 @@ extension SmartPushPlatform on SmartPushService {
       } catch (e) {
         AppLogger.w('注册 iOS 后台任务失败', error: e);
       }
+      return true;
     }
     // 3. 其他平台：仅本地通知
     else {
-      await _scheduleLocalNotification(idIndex, scheduledDate, slot);
+      final resolved = await resolveSharedContent();
+      if (!resolved.valid) return false;
+
+      await _scheduleLocalNotification(
+        idIndex,
+        scheduledDate,
+        slot,
+        precomputedContent: resolved.content,
+        allowContentLookup: resolved.allowLookup,
+      );
+      return true;
     }
   }
 

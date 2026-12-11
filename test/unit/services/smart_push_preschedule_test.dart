@@ -5899,6 +5899,229 @@ void main() {
         expect(notificationsPlugin.scheduledCalls, isNotEmpty);
       },
     );
+
+    test(
+      'iOS 3-slot reschedule queries candidate notes exactly once and shares index across all slots',
+      () async {
+        databaseService.notes = [
+          Quote(
+            id: 'ios-year-note',
+            content: '去年今日的 iOS 共享索引测试笔记。',
+            date: localTime(2025, 5, 10, 9, 0).toIso8601String(),
+          ),
+          Quote(
+            id: 'ios-month-note',
+            content: '往月今日的 iOS 共享索引测试笔记。',
+            date: localTime(2026, 4, 10, 12, 0).toIso8601String(),
+          ),
+        ];
+
+        final service = SmartPushService(
+          databaseService: databaseService,
+          locationService: LocationService(),
+          mmkvService: storage,
+          notificationsPlugin: notificationsPlugin,
+          isAndroidOverride: false,
+          isIOSOverride: true,
+          timeZoneOverride: 'Etc/GMT-8',
+          nowProvider: () => currentNow,
+        );
+        addTearDown(service.dispose);
+
+        await service.saveSettings(
+          const SmartPushSettings(
+            enabled: true,
+            pushMode: PushMode.custom,
+            enabledPastNoteTypes: <PastNoteType>{
+              PastNoteType.yearAgoToday,
+              PastNoteType.monthAgoToday,
+            },
+            dailyQuotePushEnabled: false,
+            pushTimeSlots: <PushTimeSlot>[
+              PushTimeSlot(hour: 9, minute: 0, label: '早'),
+              PushTimeSlot(hour: 13, minute: 0, label: '中'),
+              PushTimeSlot(hour: 20, minute: 0, label: '晚'),
+            ],
+          ),
+        );
+        await service.waitForPendingScheduleForTest();
+
+        expect(
+          databaseService.queryCount,
+          equals(1),
+          reason:
+              'iOS 3-slot scheduleNextPush must query getQuotesForSmartPush exactly once',
+        );
+        expect(notificationsPlugin.scheduledCalls, hasLength(3));
+        for (final call in notificationsPlugin.scheduledCalls) {
+          expect(call.payload, contains('noteId:ios-year-note'));
+        }
+      },
+    );
+
+    test(
+      'desktop 3-slot reschedule queries candidate notes exactly once and shares index across all slots',
+      () async {
+        databaseService.notes = [
+          Quote(
+            id: 'desktop-year-note',
+            content: '去年今日的桌面端共享索引测试笔记。',
+            date: localTime(2025, 5, 10, 9, 0).toIso8601String(),
+          ),
+        ];
+
+        final service = SmartPushService(
+          databaseService: databaseService,
+          locationService: LocationService(),
+          mmkvService: storage,
+          notificationsPlugin: notificationsPlugin,
+          isAndroidOverride: false,
+          isIOSOverride: false,
+          timeZoneOverride: 'Etc/GMT-8',
+          nowProvider: () => currentNow,
+        );
+        addTearDown(service.dispose);
+
+        await service.saveSettings(
+          const SmartPushSettings(
+            enabled: true,
+            pushMode: PushMode.custom,
+            enabledPastNoteTypes: <PastNoteType>{PastNoteType.yearAgoToday},
+            dailyQuotePushEnabled: false,
+            pushTimeSlots: <PushTimeSlot>[
+              PushTimeSlot(hour: 9, minute: 0, label: '早'),
+              PushTimeSlot(hour: 13, minute: 0, label: '中'),
+              PushTimeSlot(hour: 20, minute: 0, label: '晚'),
+            ],
+          ),
+        );
+        await service.waitForPendingScheduleForTest();
+
+        expect(
+          databaseService.queryCount,
+          equals(1),
+          reason:
+              'Desktop 3-slot scheduleNextPush must query getQuotesForSmartPush exactly once',
+        );
+        expect(notificationsPlugin.scheduledCalls, hasLength(3));
+        for (final call in notificationsPlugin.scheduledCalls) {
+          expect(call.payload, contains('noteId:desktop-year-note'));
+        }
+      },
+    );
+
+    test(
+      'iOS multi-slot reschedule aborts immediately when settings change mid-query',
+      () async {
+        databaseService.notes = [
+          Quote(
+            id: 'ios-abort-note',
+            content: '用于验证异步查库期间设置变更后旧任务立即中止的笔记。',
+            date: localTime(2025, 5, 10, 9, 0).toIso8601String(),
+          ),
+        ];
+        final barrier = Completer<void>();
+        databaseService.pendingQueryBarrier = barrier;
+
+        final service = SmartPushService(
+          databaseService: databaseService,
+          locationService: LocationService(),
+          mmkvService: storage,
+          notificationsPlugin: notificationsPlugin,
+          isAndroidOverride: false,
+          isIOSOverride: true,
+          timeZoneOverride: 'Etc/GMT-8',
+          nowProvider: () => currentNow,
+        );
+        addTearDown(service.dispose);
+
+        final firstSave = service.saveSettings(
+          const SmartPushSettings(
+            enabled: true,
+            pushMode: PushMode.custom,
+            enabledPastNoteTypes: <PastNoteType>{PastNoteType.yearAgoToday},
+            dailyQuotePushEnabled: false,
+            pushTimeSlots: <PushTimeSlot>[
+              PushTimeSlot(hour: 9, minute: 0, label: '早'),
+              PushTimeSlot(hour: 13, minute: 0, label: '中'),
+              PushTimeSlot(hour: 20, minute: 0, label: '晚'),
+            ],
+          ),
+        );
+
+        // 等待第一次重排进入数据库查询屏障
+        while (databaseService.queryCount == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+
+        // 在查库期间关闭推送，触发新代际并解除屏障
+        final disableSave = service.saveSettings(
+          const SmartPushSettings(
+            enabled: false,
+            dailyQuotePushEnabled: false,
+          ),
+        );
+        barrier.complete();
+
+        await Future.wait([firstSave, disableSave]);
+        await service.waitForPendingScheduleForTest();
+
+        expect(databaseService.queryCount, equals(1));
+        expect(
+          notificationsPlugin.scheduledCalls,
+          isEmpty,
+          reason:
+              'Stale iOS reschedule must abort after DB query without writing notifications',
+        );
+      },
+    );
+
+    test(
+      'foreground previewPush in smart mode resolves weather filter via single-pass computation and degrades gracefully without location',
+      () async {
+        final wallNow = DateTime.now();
+        databaseService.notes = [
+          Quote(
+            id: 'smart-rain-note',
+            content: '雨天回忆笔记，用于验证前台智能选文离线单趟筛选天气维度。',
+            date: DateTime(
+              wallNow.year,
+              wallNow.month,
+              wallNow.day,
+              10,
+              0,
+            ).subtract(const Duration(days: 15)).toIso8601String(),
+            weather: '小雨',
+          ),
+        ];
+
+        final service = SmartPushService(
+          databaseService: databaseService,
+          locationService: LocationService(),
+          mmkvService: storage,
+          notificationsPlugin: notificationsPlugin,
+          isAndroidOverride: false,
+          isIOSOverride: false,
+          timeZoneOverride: 'Etc/GMT-8',
+          nowProvider: () => currentNow,
+        );
+        addTearDown(service.dispose);
+
+        await service.saveSettings(
+          const SmartPushSettings(
+            enabled: true,
+            pushMode: PushMode.smart,
+            filterWeatherTypes: <WeatherFilterType>{WeatherFilterType.rain},
+            dailyQuotePushEnabled: false,
+          ),
+        );
+        await service.waitForPendingScheduleForTest();
+
+        final preview = await service.previewPush();
+        expect(preview, isNotNull);
+        expect(preview!.id, equals('smart-rain-note'));
+      },
+    );
   });
 }
 

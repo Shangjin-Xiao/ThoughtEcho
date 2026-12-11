@@ -517,5 +517,79 @@ void main() {
         equals(['loc-1']),
       );
     });
+
+    test(
+        'runSmartPushFilters evaluates all 6 dimensions in a single pass and respects todayPushedIds',
+        () {
+      final notes = <Quote>[
+        _quote(
+          id: 'year-1',
+          date: DateTime(2025, 3, 13, 9, 0),
+        ),
+        _quote(
+          id: 'month-1',
+          date: DateTime(2026, 2, 13, 9, 0),
+        ),
+        _quote(
+          id: 'week-1',
+          date: DateTime(2026, 3, 6, 9, 0),
+        ),
+        _quote(
+          id: 'time-1',
+          date: DateTime(2026, 1, 5, 9, 10),
+        ),
+        _quote(
+          id: 'loc-pushed-today',
+          date: DateTime(2025, 11, 2, 14, 0),
+          location: '中国,示例省,示例市,示例区',
+        ),
+        _quote(
+          id: 'loc-eligible',
+          date: DateTime(2025, 11, 3, 14, 0),
+          location: '中国,示例省,示例市,示例区',
+        ),
+        _quote(
+          id: 'loc-today-excluded',
+          date: DateTime(2026, 3, 13, 8, 0),
+          location: '中国,示例省,示例市,示例区',
+        ),
+        _quote(
+          id: 'weather-rain',
+          date: DateTime(2025, 10, 4, 15, 0),
+          weather: '小雨',
+        ),
+        _quote(
+          id: 'weather-sun',
+          date: DateTime(2025, 10, 5, 15, 0),
+          weather: '晴',
+        ),
+      ];
+
+      final result = runSmartPushFilters(
+        SmartPushFilterInput(
+          candidates: notes,
+          now: now,
+          recentlyPushedIds: const {},
+          todayPushedIds: const {'loc-pushed-today'},
+          currentLocation: '中国,示例省,示例市,示例区',
+          currentWeather: '晴',
+          weatherFilters: const {WeatherFilterType.rain},
+        ),
+      );
+
+      expect(result.yearAgoQuotes.map((n) => n.id), equals(['year-1']));
+      expect(result.monthAgoQuotes.map((n) => n.id),
+          containsAll(['year-1', 'month-1']));
+      expect(result.weekAgoQuotes.map((n) => n.id), equals(['week-1']));
+      expect(result.sameTimeQuotes.map((n) => n.id), contains('time-1'));
+      expect(
+        result.sameLocationQuotes.map((n) => n.id),
+        equals(['loc-pushed-today', 'loc-eligible']),
+      );
+      expect(result.selectedSameLocation?.id, equals('loc-eligible'));
+      expect(
+          result.sameWeatherQuotes.map((n) => n.id), equals(['weather-rain']));
+      expect(result.selectedSameWeather?.id, equals('weather-rain'));
+    });
   });
 }
