@@ -330,6 +330,218 @@ void main() {
     await tester.pump(const Duration(milliseconds: 20));
     expect(timeline, containsAll(<String>['address-done', 'weather-done']));
   });
+
+  testWidgets(
+      'refresh completes prompt and returns within 3s budget when weather hangs over 15s, then finishes weather in background without re-triggering prompt',
+      (tester) async {
+    final timeline = <String>[];
+    final weatherGate = Completer<void>();
+    final weather = _GatedWeather(timeline, gate: weatherGate.future);
+    var refreshCompleted = false;
+    var promptCalls = 0;
+    var quoteCalls = 0;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<ConnectivityService>.value(
+            value: _Connectivity(timeline),
+          ),
+          ChangeNotifierProvider<LocationService>.value(
+            value: _SlowGrantedLocation(timeline, Future<void>.value()),
+          ),
+          ChangeNotifierProvider<WeatherService>.value(value: weather),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) {
+                final coordinator = HomeRefreshCoordinator(
+                  context: context,
+                  isMounted: () => true,
+                  refreshQuote: () async {
+                    quoteCalls++;
+                    timeline.add('quote-done');
+                  },
+                  refreshPrompt: ({bool initialLoad = false}) async {
+                    promptCalls++;
+                    timeline.add(initialLoad ? 'prompt-initial' : 'prompt');
+                  },
+                );
+                return ElevatedButton(
+                  onPressed: () {
+                    unawaited(
+                      coordinator
+                          .refresh()
+                          .whenComplete(() => refreshCompleted = true),
+                    );
+                  },
+                  child: const Text('slow-weather-refresh'),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('slow-weather-refresh'));
+    await tester.pump(const Duration(seconds: 2));
+
+    expect(refreshCompleted, isFalse);
+    expect(timeline, contains('quote-done'));
+    expect(timeline, isNot(contains('prompt')));
+    expect(timeline, isNot(contains('weather-done')));
+
+    // Exceed 3s foreground budget: prompt runs and refresh() completes so RefreshIndicator dismisses.
+    await tester.pump(const Duration(seconds: 1, milliseconds: 50));
+
+    expect(refreshCompleted, isTrue);
+    expect(timeline, contains('prompt'));
+    expect(timeline, isNot(contains('weather-done')));
+    expect(weather.lastTimeout, equals(const Duration(seconds: 10)));
+    expect(promptCalls, equals(1));
+    expect(quoteCalls, equals(1));
+
+    // Simulate slow weather finally finishing at 16s in the background.
+    await tester.pump(const Duration(seconds: 13));
+    weatherGate.complete();
+    await tester.pump(const Duration(milliseconds: 20));
+
+    expect(timeline, contains('weather-done'));
+    // Background completion must not trigger duplicate prompt or quote refreshes.
+    expect(promptCalls, equals(1));
+    expect(quoteCalls, equals(1));
+  });
+
+  testWidgets(
+      'refresh completes within 3s budget when location hangs over 15s and bounds background position wait',
+      (tester) async {
+    final timeline = <String>[];
+    final locationGate = Completer<void>();
+    var refreshCompleted = false;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<ConnectivityService>.value(
+            value: _Connectivity(timeline),
+          ),
+          ChangeNotifierProvider<LocationService>.value(
+            value: _SlowGrantedLocation(timeline, locationGate.future),
+          ),
+          ChangeNotifierProvider<WeatherService>.value(
+            value: _RecordingWeather(timeline),
+          ),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) {
+                final coordinator = HomeRefreshCoordinator(
+                  context: context,
+                  isMounted: () => true,
+                  refreshQuote: () async => timeline.add('quote-done'),
+                  refreshPrompt: ({bool initialLoad = false}) async {
+                    timeline.add(initialLoad ? 'prompt-initial' : 'prompt');
+                  },
+                );
+                return ElevatedButton(
+                  onPressed: () {
+                    unawaited(
+                      coordinator
+                          .refresh()
+                          .whenComplete(() => refreshCompleted = true),
+                    );
+                  },
+                  child: const Text('slow-location-refresh'),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('slow-location-refresh'));
+    await tester.pump(const Duration(seconds: 3, milliseconds: 50));
+
+    expect(refreshCompleted, isTrue);
+    expect(timeline, containsAll(<String>['quote-done', 'prompt']));
+    expect(timeline, isNot(contains('location-done')));
+
+    // Advance past 8s manual position timeout so background task finishes cleanly without pending timers.
+    await tester.pump(const Duration(seconds: 6));
+    expect(timeline, isNot(contains('weather-done')));
+
+    locationGate.complete();
+    await tester.pump(const Duration(milliseconds: 20));
+  });
+
+  testWidgets(
+      'background environment refresh does not throw when host widget is disposed mid-flight',
+      (tester) async {
+    final timeline = <String>[];
+    final weatherGate = Completer<void>();
+    var mounted = true;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<ConnectivityService>.value(
+            value: _Connectivity(timeline),
+          ),
+          ChangeNotifierProvider<LocationService>.value(
+            value: _SlowGrantedLocation(timeline, Future<void>.value()),
+          ),
+          ChangeNotifierProvider<WeatherService>.value(
+            value: _GatedWeather(timeline, gate: weatherGate.future),
+          ),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) {
+                final coordinator = HomeRefreshCoordinator(
+                  context: context,
+                  isMounted: () => mounted,
+                  refreshQuote: () async => timeline.add('quote-done'),
+                  refreshPrompt: ({bool initialLoad = false}) async {
+                    timeline.add('prompt');
+                  },
+                );
+                return ElevatedButton(
+                  onPressed: () => unawaited(coordinator.refresh()),
+                  child: const Text('dispose-mid-refresh'),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('dispose-mid-refresh'));
+    await tester.pump(const Duration(seconds: 3, milliseconds: 50));
+    expect(timeline, contains('prompt'));
+
+    // Unmount host widget while background weather refresh is still pending.
+    mounted = false;
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    // Complete background work after unmount; must not throw FlutterError or uncaught exception.
+    weatherGate.complete();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(tester.takeException(), isNull);
+    expect(timeline, contains('weather-done'));
+  });
 }
 
 class _MutableConnectivity extends ChangeNotifier

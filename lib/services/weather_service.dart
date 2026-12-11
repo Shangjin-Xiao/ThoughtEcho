@@ -1,5 +1,9 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
 import '../services/network_service.dart';
 import '../services/weather_cache_manager.dart';
 import '../models/weather_data.dart';
@@ -28,7 +32,9 @@ class WeatherService extends ChangeNotifier {
 
   bool _isInitialized = false;
   Future<void>? _initFuture;
-  final Map<String, Future<void>> _pendingWeatherRequests = {};
+  final Map<String, ({int seq, Future<void> future})> _pendingWeatherRequests =
+      {};
+  int _requestSequence = 0;
 
   // Getters
   WeatherData? get currentWeatherData => _currentWeatherData;
@@ -87,29 +93,34 @@ class WeatherService extends ChangeNotifier {
   }) async {
     final requestKey = _buildRequestKey(latitude, longitude);
 
-    // 如果同一坐标已有进行中的请求且不是强制刷新，复用
+    // 如果同一坐标已有进行中的有效请求且不是强制刷新，复用
     if (!forceRefresh) {
-      final pendingRequest = _pendingWeatherRequests[requestKey];
-      if (pendingRequest != null) {
-        return pendingRequest;
+      final pending = _pendingWeatherRequests[requestKey];
+      if (pending != null && pending.seq == _requestSequence) {
+        return pending.future;
       }
     }
 
+    final requestSeq = ++_requestSequence;
     final requestFuture = _doGetWeatherData(
       latitude,
       longitude,
+      requestSeq: requestSeq,
       forceRefresh: forceRefresh,
       timeout: timeout,
     );
 
     // 记录当前坐标的进行中请求，避免不同坐标间互相复用
-    _pendingWeatherRequests[requestKey] = requestFuture;
+    _pendingWeatherRequests[requestKey] = (
+      seq: requestSeq,
+      future: requestFuture,
+    );
 
     try {
       await requestFuture;
     } finally {
       // 仅移除当前这次请求，避免覆盖并发中的更新请求
-      if (identical(_pendingWeatherRequests[requestKey], requestFuture)) {
+      if (_pendingWeatherRequests[requestKey]?.seq == requestSeq) {
         _pendingWeatherRequests.remove(requestKey);
       }
     }
@@ -123,11 +134,13 @@ class WeatherService extends ChangeNotifier {
   Future<void> _doGetWeatherData(
     double latitude,
     double longitude, {
+    required int requestSeq,
     bool forceRefresh = false,
     Duration? timeout,
   }) async {
     try {
       await _ensureInitialized();
+      if (requestSeq != _requestSequence) return;
 
       _setState(WeatherServiceState.loading);
       _lastError = null;
@@ -138,6 +151,7 @@ class WeatherService extends ChangeNotifier {
           latitude: latitude,
           longitude: longitude,
         );
+        if (requestSeq != _requestSequence) return;
 
         if (cachedData != null && cachedData.isValid) {
           _currentWeatherData = cachedData;
@@ -153,18 +167,24 @@ class WeatherService extends ChangeNotifier {
         longitude,
         timeout: timeout ?? const Duration(seconds: 15),
       );
-
-      _currentWeatherData = weatherData;
+      if (requestSeq != _requestSequence) return;
 
       // 保存到缓存
       if (weatherData.isValid) {
         await _cacheManager.saveWeatherData(weatherData);
+        if (requestSeq != _requestSequence) return;
+        _currentWeatherData = weatherData;
         _setState(WeatherServiceState.success);
       } else {
+        _currentWeatherData = weatherData;
         _setState(WeatherServiceState.error);
       }
-    } catch (e) {
-      logError('获取天气数据失败: $e', error: e);
+    } catch (e, stackTrace) {
+      if (requestSeq != _requestSequence) {
+        logDebug('忽略已过期的天气请求失败: $e');
+        return;
+      }
+
       _lastError = e.toString();
 
       // P2: API 失败时尝试使用过期缓存作为降级（总比空白好）
@@ -173,19 +193,47 @@ class WeatherService extends ChangeNotifier {
           latitude: latitude,
           longitude: longitude,
         );
+        if (requestSeq != _requestSequence) return;
         if (expiredCache != null && expiredCache.isValid) {
           _currentWeatherData = expiredCache;
           _setState(WeatherServiceState.cached);
-          logDebug('API 失败，使用过期缓存降级显示: ${expiredCache.description}');
+          logWarning(
+            '获取天气数据失败，已降级使用过期缓存(${expiredCache.description}): $e',
+            source: 'WeatherService',
+          );
           return;
         }
       } catch (_) {
+        if (requestSeq != _requestSequence) return;
         // 过期缓存加载也失败，走原始错误逻辑
+      }
+
+      if (requestSeq != _requestSequence) return;
+
+      if (_isTransientNetworkError(e)) {
+        logWarning(
+          '获取天气数据网络传输异常且无可用缓存: $e',
+          source: 'WeatherService',
+        );
+      } else {
+        logErrorOnce(
+          '获取天气数据失败: $e',
+          error: e,
+          stackTrace: stackTrace,
+          source: 'WeatherService',
+        );
       }
 
       _currentWeatherData = WeatherData.error();
       _setState(WeatherServiceState.error);
     }
+  }
+
+  bool _isTransientNetworkError(Object error) {
+    if (error is DioException) {
+      return error.type == DioExceptionType.cancel || error.response == null;
+    }
+    return error is TimeoutException || error is SocketException;
   }
 
   /// 从API获取天气数据
@@ -250,7 +298,7 @@ class WeatherService extends ChangeNotifier {
       );
       return weatherData;
     } catch (e) {
-      logError('API获取天气数据失败: $e', error: e);
+      logDebug('API获取天气数据失败: $e', source: 'WeatherService');
       rethrow;
     }
   }

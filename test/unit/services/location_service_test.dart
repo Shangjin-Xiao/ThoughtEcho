@@ -470,6 +470,183 @@ void main() {
       }
     });
   });
+
+  group('LocationService Offline Resolution Timeout', () {
+    test(
+        'resolveOfflineLocation returns false within timeout cap when Nominatim hangs',
+        () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+
+      expect(
+        LocationService.offlineLocationResolutionTimeoutForTesting,
+        equals(const Duration(seconds: 8)),
+      );
+
+      GeocodingPlatform? originalGeocoding;
+      try {
+        originalGeocoding = GeocodingPlatform.instance;
+      } catch (_) {
+        originalGeocoding = null;
+      }
+
+      final hangingNetwork = _HangingNominatimNetworkService();
+      NetworkService.instanceForTesting = hangingNetwork;
+      GeocodingPlatform.instance = _EmptyMockGeocodingPlatform();
+      LocationService.offlineLocationResolutionTimeoutForTesting =
+          const Duration(milliseconds: 60);
+
+      try {
+        final service = LocationService();
+        service.setCoordinates(
+          30.25,
+          120.15,
+          address: LocationService.kAddressPending,
+        );
+        expect(service.isOfflineLocation, isTrue);
+
+        final stopwatch = Stopwatch()..start();
+        final resolved = await service.resolveOfflineLocation();
+        stopwatch.stop();
+
+        expect(resolved, isFalse);
+        expect(stopwatch.elapsed, lessThan(const Duration(seconds: 2)));
+        expect(hangingNetwork.lastTimeoutSeconds, equals(1));
+        expect(service.isOfflineLocation, isTrue);
+      } finally {
+        LocationService.offlineLocationResolutionTimeoutForTesting =
+            const Duration(seconds: 8);
+        NetworkService.instanceForTesting = null;
+        if (originalGeocoding != null) {
+          GeocodingPlatform.instance = originalGeocoding;
+        }
+      }
+    });
+
+    test(
+        'stale resolveOfflineLocation timeout does not invalidate a newer geocode query',
+        () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+
+      GeocodingPlatform? originalGeocoding;
+      try {
+        originalGeocoding = GeocodingPlatform.instance;
+      } catch (_) {
+        originalGeocoding = null;
+      }
+
+      final firstNetworkCompleter = Completer<HttpResponse>();
+      final secondNetworkCompleter = Completer<HttpResponse>();
+      final network = _QueuedNominatimNetworkService([
+        firstNetworkCompleter,
+        secondNetworkCompleter,
+      ]);
+
+      NetworkService.instanceForTesting = network;
+      GeocodingPlatform.instance = _EmptyMockGeocodingPlatform();
+      LocationService.offlineLocationResolutionTimeoutForTesting =
+          const Duration(milliseconds: 60);
+
+      try {
+        final service = LocationService();
+        service.setCoordinates(
+          30.25,
+          120.15,
+          address: LocationService.kAddressPending,
+        );
+
+        final firstResolveFuture = service.resolveOfflineLocation();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        // Start a newer geocode query before the first offline resolve times out
+        service.setCoordinates(
+          31.25,
+          121.45,
+          address: LocationService.kAddressPending,
+        );
+        final newerQueryFuture = service.getAddressFromLatLng();
+
+        // Wait for the first offline resolve to hit its 60ms timeout
+        final firstResolved = await firstResolveFuture;
+        expect(firstResolved, isFalse);
+
+        // Complete the newer query after the older one timed out
+        secondNetworkCompleter.complete(
+          HttpResponse(
+            '{"address":{"country":"MockCountry","state":"MockProvince","city":"MockCity","suburb":"MockDistrict"}}',
+            200,
+            headers: {},
+          ),
+        );
+        await newerQueryFuture;
+
+        expect(service.isOfflineLocation, isFalse);
+        expect(service.city, equals('MockCity'));
+        expect(service.province, equals('MockProvince'));
+      } finally {
+        LocationService.offlineLocationResolutionTimeoutForTesting =
+            const Duration(seconds: 8);
+        NetworkService.instanceForTesting = null;
+        if (originalGeocoding != null) {
+          GeocodingPlatform.instance = originalGeocoding;
+        }
+      }
+    });
+  });
+}
+
+class _QueuedNominatimNetworkService implements NetworkService {
+  _QueuedNominatimNetworkService(this._completers);
+
+  final List<Completer<HttpResponse>> _completers;
+  int _index = 0;
+
+  @override
+  Future<HttpResponse> get(
+    String url, {
+    Map<String, String>? headers,
+    int? timeoutSeconds,
+  }) {
+    if (_index < _completers.length) {
+      return _completers[_index++].future;
+    }
+    return Completer<HttpResponse>().future;
+  }
+
+  @override
+  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _HangingNominatimNetworkService implements NetworkService {
+  int? lastTimeoutSeconds;
+
+  @override
+  Future<HttpResponse> get(
+    String url, {
+    Map<String, String>? headers,
+    int? timeoutSeconds,
+  }) {
+    lastTimeoutSeconds = timeoutSeconds;
+    return Completer<HttpResponse>().future;
+  }
+
+  @override
+  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _EmptyMockGeocodingPlatform extends GeocodingPlatform
+    with MockPlatformInterfaceMixin {
+  @override
+  Future<void> setLocaleIdentifier(String localeIdentifier) async {}
+
+  @override
+  Future<List<Placemark>> placemarkFromCoordinates(
+    double latitude,
+    double longitude, {
+    String? localeIdentifier,
+  }) async =>
+      const <Placemark>[];
 }
 
 class _SequenceMockGeolocatorPlatform extends GeolocatorPlatform

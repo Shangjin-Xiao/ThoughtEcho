@@ -479,13 +479,18 @@ class LocationService extends ChangeNotifier {
 
   // 根据经纬度获取地址信息
   // 优先级：缓存 → 系统SDK → Nominatim在线 → 系统SDK部分结果
-  Future<void> getAddressFromLatLng() async {
+  Future<void> getAddressFromLatLng() => _getAddressFromLatLngInternal();
+
+  Future<void> _getAddressFromLatLngInternal({
+    int nominatimTimeoutSeconds = 15,
+    int? tokenOverride,
+  }) async {
     if (_currentPosition == null) {
       logDebug('没有位置信息，无法获取地址');
       return;
     }
 
-    final token = ++_geocodeToken;
+    final token = tokenOverride ?? ++_geocodeToken;
 
     try {
       logDebug('开始通过经纬度获取地址信息...');
@@ -522,7 +527,11 @@ class LocationService extends ChangeNotifier {
       Map<String, String?>? onlineResult;
       Map<String, String?>? mergedResult;
       try {
-        onlineResult = await _reverseGeocodeWithNominatim(lat, lon);
+        onlineResult = await _reverseGeocodeWithNominatim(
+          lat,
+          lon,
+          timeoutSeconds: nominatimTimeoutSeconds,
+        );
         if (token != _geocodeToken) return;
         if (onlineResult != null) {
           mergedResult = _mergeAddressResult(
@@ -781,8 +790,9 @@ class LocationService extends ChangeNotifier {
   /// Nominatim 在线反向地理编码，返回地址 Map 或 null
   Future<Map<String, String?>?> _reverseGeocodeWithNominatim(
     double latitude,
-    double longitude,
-  ) async {
+    double longitude, {
+    int timeoutSeconds = 15,
+  }) async {
     final url =
         'https://nominatim.openstreetmap.org/reverse?format=json&lat=$latitude&lon=$longitude&zoom=18&addressdetails=1';
 
@@ -795,7 +805,7 @@ class LocationService extends ChangeNotifier {
         'User-Agent':
             'ThoughtEcho/3.4 (https://github.com/Shangjin-Xiao/ThoughtEcho)',
       },
-      timeoutSeconds: 15,
+      timeoutSeconds: timeoutSeconds,
     );
 
     if (response.statusCode != 200) {
@@ -1670,14 +1680,40 @@ class LocationService extends ChangeNotifier {
     notifyListeners();
   }
 
+  static const Duration _defaultOfflineLocationResolutionTimeout =
+      Duration(seconds: 8);
+
+  @visibleForTesting
+  static Duration offlineLocationResolutionTimeoutForTesting =
+      _defaultOfflineLocationResolutionTimeout;
+
   /// 尝试解析离线坐标的地址（联网后调用）
   Future<bool> resolveOfflineLocation() async {
     if (_currentPosition == null) return false;
     if (!isOfflineLocation) return true; // 已经有地址了
 
+    final timeout = offlineLocationResolutionTimeoutForTesting;
+    final nominatimTimeoutSeconds =
+        timeout.inSeconds > 0 ? timeout.inSeconds : 1;
+
     try {
       logDebug('尝试解析离线位置...');
-      await getAddressFromLatLng();
+      final token = ++_geocodeToken;
+      var timedOut = false;
+      await _getAddressFromLatLngInternal(
+        nominatimTimeoutSeconds: nominatimTimeoutSeconds,
+        tokenOverride: token,
+      ).timeout(
+        timeout,
+        onTimeout: () {
+          timedOut = true;
+          if (_geocodeToken == token) {
+            ++_geocodeToken;
+          }
+          logDebug('解析离线位置超时(${timeout.inMilliseconds}ms)');
+        },
+      );
+      if (timedOut) return false;
       return _currentAddress != null && !isNonDisplayMarker(_currentAddress);
     } catch (e) {
       logDebug('解析离线位置失败: $e');
