@@ -439,4 +439,240 @@ void main() {
       expect(roundTripQuote.containsKey('ext_attributes'), isFalse);
     });
   });
+
+  group('ext_attributes 64KB 超限回退与导入默认值晋升边界测试', () {
+    test('LWW 合并后 ext_attributes 超 64KB 时优先保留本地既有合法扩展属性而非写回 NULL', () async {
+      final localBlob = 'L' * 40000;
+      final remoteBlob = 'R' * 40000;
+
+      await db.insert('quotes', {
+        'id': 'q-lww-overflow-local',
+        'content': '本地版本',
+        'date': '2026-12-01T08:00:00.000Z',
+        'last_modified': '2026-12-01T08:00:00.000Z',
+        'ext_attributes': jsonEncode({'local_blob': localBlob}),
+      });
+
+      final remoteBackup = {
+        'schema_version': 99,
+        'categories': <Map<String, dynamic>>[],
+        'quotes': [
+          {
+            'id': 'q-lww-overflow-local',
+            'content': '远端更新版本',
+            'date': '2026-12-01T08:00:00.000Z',
+            'last_modified': '2026-12-02T10:00:00.000Z',
+            'remote_blob': remoteBlob,
+          },
+        ],
+      };
+
+      final report =
+          await backupService.importDataWithLWWMerge(db, remoteBackup);
+      expect(report.updatedQuotes, equals(1));
+
+      final rows = await db.query(
+        'quotes',
+        where: 'id = ?',
+        whereArgs: ['q-lww-overflow-local'],
+      );
+      expect(rows, hasLength(1));
+      expect(rows.first['content'], equals('远端更新版本'));
+      expect(rows.first['ext_attributes'], isNotNull);
+
+      final parsedExt =
+          Quote.parseExtAttributesColumn(rows.first['ext_attributes']);
+      expect(parsedExt, equals({'local_blob': localBlob}));
+    });
+
+    test('本地无 ext_attributes 且远端 payloadExt 与未知字段合并超 64KB 时回退保留远端 payloadExt',
+        () async {
+      final payloadBlob = 'P' * 40000;
+      final extraUnknownBlob = 'E' * 40000;
+
+      await db.insert('quotes', {
+        'id': 'q-lww-overflow-remote',
+        'content': '本地版本',
+        'date': '2026-12-01T08:00:00.000Z',
+        'last_modified': '2026-12-01T08:00:00.000Z',
+        'ext_attributes': null,
+      });
+
+      final remoteBackup = {
+        'schema_version': 99,
+        'categories': <Map<String, dynamic>>[],
+        'quotes': [
+          {
+            'id': 'q-lww-overflow-remote',
+            'content': '远端更新版本',
+            'date': '2026-12-01T08:00:00.000Z',
+            'last_modified': '2026-12-02T10:00:00.000Z',
+            'ext_attributes': jsonEncode({'payload_blob': payloadBlob}),
+            'extra_unknown_blob': extraUnknownBlob,
+          },
+        ],
+      };
+
+      final report =
+          await backupService.importDataWithLWWMerge(db, remoteBackup);
+      expect(report.updatedQuotes, equals(1));
+
+      final rows = await db.query(
+        'quotes',
+        where: 'id = ?',
+        whereArgs: ['q-lww-overflow-remote'],
+      );
+      expect(rows, hasLength(1));
+      expect(rows.first['ext_attributes'], isNotNull);
+
+      final parsedExt =
+          Quote.parseExtAttributesColumn(rows.first['ext_attributes']);
+      expect(parsedExt, equals({'payload_blob': payloadBlob}));
+    });
+
+    test('LWW 合并导入时顶层携带默认值且 ext_attributes 含真实值时正确晋升', () async {
+      final backupData = {
+        'schema_version': 22,
+        'categories': [
+          {
+            'id': 'cat-promoted',
+            'name': '晋升分类',
+            'is_default': 0,
+            'last_modified': '2026-12-01T09:00:00.000Z',
+          },
+        ],
+        'quotes': [
+          {
+            'id': 'q-promote-lww-defaults',
+            'content': 'LWW 晋升默认值测试',
+            'date': '2026-12-01T09:00:00.000Z',
+            'last_modified': '2026-12-01T09:00:00.000Z',
+            'category_id': '',
+            'favorite_count': 0,
+            'is_deleted': false,
+            'ext_attributes': jsonEncode({
+              'category_id': 'cat-promoted',
+              'favorite_count': 15,
+              'is_deleted': 1,
+              'future_flag': 'keep-me',
+            }),
+          },
+        ],
+      };
+
+      final report = await backupService.importDataWithLWWMerge(db, backupData);
+      expect(report.insertedQuotes, equals(1));
+
+      final rows = await db.query(
+        'quotes',
+        where: 'id = ?',
+        whereArgs: ['q-promote-lww-defaults'],
+      );
+      expect(rows, hasLength(1));
+      expect(rows.first['category_id'], equals('cat-promoted'));
+      expect(rows.first['favorite_count'], equals(15));
+      expect(rows.first['is_deleted'], equals(1));
+      expect(rows.first['deleted_at'], isNotNull);
+      expect(
+        Quote.parseExtAttributesColumn(rows.first['ext_attributes']),
+        equals({'future_flag': 'keep-me'}),
+      );
+    });
+
+    test('全量导入时顶层默认值被 ext_attributes 真实值晋升，且非默认值不会被覆盖', () async {
+      final backupData = {
+        'schema_version': 22,
+        'categories': [
+          {
+            'id': 'cat-from-ext',
+            'name': '扩展分类',
+            'is_default': 0,
+          },
+          {
+            'id': 'cat-real',
+            'name': '真实分类',
+            'is_default': 0,
+          },
+        ],
+        'quotes': [
+          {
+            'id': 'q-promote-defaults',
+            'content': '顶层默认值应被晋升',
+            'date': '2026-12-01T10:00:00.000Z',
+            'category_id': '',
+            'favorite_count': '0',
+            'is_deleted': 0,
+            'ext_attributes': jsonEncode({
+              'category_id': 'cat-from-ext',
+              'favorite_count': 9,
+              'is_deleted': true,
+              'future_note_meta': 'stay',
+            }),
+          },
+          {
+            'id': 'q-keep-non-defaults',
+            'content': '顶层非默认值不应被覆盖',
+            'date': '2026-12-01T10:00:00.000Z',
+            'category_id': 'cat-real',
+            'favorite_count': 4,
+            'is_deleted': 0,
+            'ext_attributes': jsonEncode({
+              'category_id': 'cat-from-ext',
+              'favorite_count': 99,
+              'future_keep': 42,
+            }),
+          },
+          {
+            'id': 'q-ignore-invalid-ext-value',
+            'content': '非法扩展值不应覆盖顶层默认值',
+            'date': '2026-12-01T10:00:00.000Z',
+            'category_id': '',
+            'favorite_count': 0,
+            'is_deleted': 0,
+            'ext_attributes': jsonEncode({
+              'favorite_count': 'not-an-int',
+            }),
+          },
+        ],
+      };
+
+      await backupService.importDataFromMap(db, backupData);
+
+      final promotedRow = (await db.query(
+        'quotes',
+        where: 'id = ?',
+        whereArgs: ['q-promote-defaults'],
+      ))
+          .single;
+      expect(promotedRow['category_id'], equals('cat-from-ext'));
+      expect(promotedRow['favorite_count'], equals(9));
+      expect(promotedRow['is_deleted'], equals(1));
+      expect(
+        Quote.parseExtAttributesColumn(promotedRow['ext_attributes']),
+        equals({'future_note_meta': 'stay'}),
+      );
+
+      final nonDefaultRow = (await db.query(
+        'quotes',
+        where: 'id = ?',
+        whereArgs: ['q-keep-non-defaults'],
+      ))
+          .single;
+      expect(nonDefaultRow['category_id'], equals('cat-real'));
+      expect(nonDefaultRow['favorite_count'], equals(4));
+      expect(
+        Quote.parseExtAttributesColumn(nonDefaultRow['ext_attributes']),
+        equals({'future_keep': 42}),
+      );
+
+      final invalidExtRow = (await db.query(
+        'quotes',
+        where: 'id = ?',
+        whereArgs: ['q-ignore-invalid-ext-value'],
+      ))
+          .single;
+      expect(invalidExtRow['favorite_count'], equals(0));
+      expect(invalidExtRow['ext_attributes'], isNull);
+    });
+  });
 }

@@ -1048,7 +1048,7 @@ class DatabaseBackupService {
     }
   }
 
-  /// 将传入 `ext_attributes` 中已晋升为本地已知列的键提升至顶层（仅当顶层缺失或为空时）。
+  /// 将传入 `ext_attributes` 中已晋升为本地已知列的键提升至顶层（仅当顶层缺失、为空或为默认值时）。
   static void _promoteKnownColumnsFromExtAttributes(
     Map<String, dynamic> quoteData,
   ) {
@@ -1075,8 +1075,18 @@ class DatabaseBackupService {
     for (final entry in decodedExt.entries) {
       final key = entry.key;
       if (_knownQuoteColumns.contains(key) && key != 'ext_attributes') {
-        if (quoteData[key] == null) {
-          quoteData[key] = entry.value;
+        if (DatabaseSchemaDefinitions.isQuoteColumnEmptyOrDefault(
+          key,
+          quoteData[key],
+        )) {
+          final coerced =
+              DatabaseSchemaDefinitions.coercePromotedQuoteColumnValue(
+            key,
+            entry.value,
+          );
+          if (coerced != null) {
+            quoteData[key] = coerced;
+          }
         }
         promoted = true;
       } else {
@@ -1098,6 +1108,7 @@ class DatabaseBackupService {
     Object? existingExtAttributesRaw,
   }) {
     final unknownKeys = <String>[];
+    final unknownFields = <String, dynamic>{};
     final mergedExt = <String, dynamic>{};
 
     final existingExt =
@@ -1121,6 +1132,7 @@ class DatabaseBackupService {
         }
       } else {
         unknownKeys.add(key);
+        unknownFields[key] = entry.value;
         mergedExt[key] = entry.value;
       }
     }
@@ -1132,7 +1144,29 @@ class DatabaseBackupService {
       );
     }
 
-    filtered['ext_attributes'] = Quote.encodeExtAttributesColumn(mergedExt);
+    var encodedExt = Quote.encodeExtAttributesColumn(mergedExt);
+    if (encodedExt == null && mergedExt.isNotEmpty) {
+      final fallbackExisting = Quote.encodeExtAttributesColumn(existingExt);
+      final fallbackRemote = Quote.encodeExtAttributesColumn(<String, dynamic>{
+        if (payloadExt != null) ...payloadExt,
+        ...unknownFields,
+      });
+      final fallbackPayload = Quote.encodeExtAttributesColumn(payloadExt);
+      final fallbackUnknown = Quote.encodeExtAttributesColumn(unknownFields);
+      encodedExt = fallbackExisting ??
+          fallbackRemote ??
+          fallbackPayload ??
+          fallbackUnknown;
+      if (encodedExt != null) {
+        logWarning(
+          'LWW 合并后 ext_attributes 超过 ${Quote.maxExtAttributesBytes} 字节上限，'
+          '已回退保留既有的合法扩展属性 (quoteId=${_logSafeValue(quoteData['id'])})',
+          source: 'DatabaseBackupService',
+        );
+      }
+    }
+
+    filtered['ext_attributes'] = encodedExt;
     return filtered;
   }
 
