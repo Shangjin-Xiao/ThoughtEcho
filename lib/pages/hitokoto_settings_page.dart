@@ -27,26 +27,15 @@ class HitokotoSettingsPage extends StatefulWidget {
   State<HitokotoSettingsPage> createState() => _HitokotoSettingsPageState();
 }
 
-class _HitokotoSettingsPageState extends State<HitokotoSettingsPage>
-    with TickerProviderStateMixin {
+class _HitokotoSettingsPageState extends State<HitokotoSettingsPage> {
   late String _selectedType;
   late String _selectedProvider;
   final List<String> _selectedTypes = [];
-  late AnimationController _animationController;
-  late Animation<double> _fadeAnimation;
   bool _hasApiNinjasApiKey = false;
 
   @override
   void initState() {
     super.initState();
-    _animationController = AnimationController(
-      duration: const Duration(milliseconds: 200),
-      vsync: this,
-      value: 1.0, // 初始值设为1.0，避免闪屏
-    );
-    _fadeAnimation = Tween<double>(begin: 1.0, end: 1.0).animate(
-      CurvedAnimation(parent: _animationController, curve: Curves.easeOut),
-    );
 
     _selectedType = context.read<SettingsService>().appSettings.hitokotoType;
     _selectedProvider = context.read<SettingsService>().dailyQuoteProvider;
@@ -60,12 +49,6 @@ class _HitokotoSettingsPageState extends State<HitokotoSettingsPage>
     if (_selectedProvider == ApiService.apiNinjasProvider) {
       unawaited(_loadApiNinjasApiKeyStatus());
     }
-  }
-
-  @override
-  void dispose() {
-    _animationController.dispose();
-    super.dispose();
   }
 
   Future<void> _saveSelectedProvider(String provider) async {
@@ -250,202 +233,199 @@ class _HitokotoSettingsPageState extends State<HitokotoSettingsPage>
     final providerLabel =
         providerLabels[_selectedProvider] ?? providerLabels.values.first;
 
-    return FadeTransition(
-      opacity: _fadeAnimation,
-      child: Scaffold(
-        backgroundColor: Theme.of(context).colorScheme.surface,
-        appBar: AppBar(
-          title: Text(l10n.hitokotoSettings),
-          centerTitle: true,
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          scrolledUnderElevation: 0,
-          leading: IconButton(
-            icon: const Icon(Icons.arrow_back_ios_new_rounded),
-            tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-            onPressed: () => Navigator.of(context).pop(),
-          ),
+    return Scaffold(
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      appBar: AppBar(
+        title: Text(l10n.hitokotoSettings),
+        centerTitle: true,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new_rounded),
+          tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+          onPressed: () => Navigator.of(context).pop(),
         ),
-        body: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildHeaderCard(
-                context: context,
-                l10n: l10n,
-                showHitokotoTypeSelection: showHitokotoTypeSelection,
-                selectedTypeCount: _selectedTypes.length,
-                providerLabel: providerLabel,
-              ),
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildHeaderCard(
+              context: context,
+              l10n: l10n,
+              showHitokotoTypeSelection: showHitokotoTypeSelection,
+              selectedTypeCount: _selectedTypes.length,
+              providerLabel: providerLabel,
+            ),
+            const SizedBox(height: 24),
+            _buildProviderSelectionCard(
+              context: context,
+              l10n: l10n,
+              providerLabels: providerLabels,
+              onProviderSelected: (provider) {
+                unawaited(_saveSelectedProvider(provider));
+              },
+            ),
+            if (_selectedProvider == ApiService.apiNinjasProvider) ...[
               const SizedBox(height: 24),
-              _buildProviderSelectionCard(
+              _buildSettingsEntryCard(
                 context: context,
-                l10n: l10n,
-                providerLabels: providerLabels,
-                onProviderSelected: (provider) {
-                  unawaited(_saveSelectedProvider(provider));
-                },
+                title: l10n.dailyQuoteApiNinjasManageApiKey,
+                subtitle: _hasApiNinjasApiKey
+                    ? l10n.dailyQuoteApiNinjasApiKeyConfigured
+                    : l10n.dailyQuoteApiNinjasApiKeyMissing,
+                icon: Icons.key_rounded,
+                onTap: _configureApiNinjasApiKey,
               ),
-              if (_selectedProvider == ApiService.apiNinjasProvider) ...[
-                const SizedBox(height: 24),
-                _buildSettingsEntryCard(
-                  context: context,
-                  title: l10n.dailyQuoteApiNinjasManageApiKey,
-                  subtitle: _hasApiNinjasApiKey
-                      ? l10n.dailyQuoteApiNinjasApiKeyConfigured
-                      : l10n.dailyQuoteApiNinjasApiKeyMissing,
-                  icon: Icons.key_rounded,
-                  onTap: _configureApiNinjasApiKey,
-                ),
-                const SizedBox(height: 16),
-                _buildSettingsEntryCard(
-                  context: context,
-                  title: l10n.dailyQuoteApiNinjasCategorySelection,
-                  subtitle: apiNinjasCategories.isEmpty
-                      ? l10n.dailyQuoteApiNinjasAllCategoriesUsed
-                      : l10n.dailyQuoteApiNinjasSelectedCount(
-                          apiNinjasCategories.length,
-                        ),
-                  icon: Icons.tune_rounded,
-                  onTap: _openApiNinjasCategorySelection,
-                ),
-              ],
-              if (showHitokotoTypeSelection) ...[
-                const SizedBox(height: 24),
-                _buildTypeActionsRow(
-                  context: context,
-                  l10n: l10n,
-                  onSelectAll: () {
-                    setState(() {
-                      _selectedTypes
-                        ..clear()
-                        ..addAll(ApiService.getHitokotoTypes(l10n).keys);
-                    });
-                    _saveSelectedTypes();
-                  },
-                  onClearAll: () {
-                    setState(() {
-                      _selectedTypes
-                        ..clear()
-                        ..add('a');
-                    });
-                    _saveSelectedTypes();
-                  },
-                ),
-                const SizedBox(height: 24),
-                _buildTypeSelectionCard(
-                  context: context,
-                  l10n: l10n,
-                  selectedTypes: _selectedTypes,
-                  onTypeSelected: (type, selected) {
-                    setState(() {
-                      if (selected) {
-                        _selectedTypes.add(type);
-                      } else {
-                        _selectedTypes.remove(type);
-                        if (_selectedTypes.isEmpty) {
-                          _selectedTypes.add('a');
-                        }
-                      }
-                    });
-                    _saveSelectedTypes();
-                  },
-                ),
-              ] else if (!showProviderCategorySelection) ...[
-                const SizedBox(height: 24),
-                _buildNoTypeSelectionCard(
-                  context: context,
-                  l10n: l10n,
-                ),
-              ],
-              if (showHitokotoTypeSelection) ...[
-                const SizedBox(height: 24),
-                _buildUsageInstructionsCard(
-                  context: context,
-                  l10n: l10n,
-                ),
-              ],
-              const SizedBox(height: 24),
-              _buildProviderAttributionCard(
+              const SizedBox(height: 16),
+              _buildSettingsEntryCard(
                 context: context,
-                l10n: l10n,
-                providerLabel: providerLabel,
-              ),
-              const SizedBox(height: 24),
-              Consumer<SettingsService>(
-                builder: (context, settings, _) {
-                  final theme = Theme.of(context);
-                  final colorScheme = theme.colorScheme;
-                  return Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(24),
-                    decoration: BoxDecoration(
-                      color: colorScheme.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(
-                          AppShapeTokens.of(context).cardRadius),
-                      border: Border.all(
-                        color: colorScheme.outline.withAlpha(50),
-                        width: 1,
+                title: l10n.dailyQuoteApiNinjasCategorySelection,
+                subtitle: apiNinjasCategories.isEmpty
+                    ? l10n.dailyQuoteApiNinjasAllCategoriesUsed
+                    : l10n.dailyQuoteApiNinjasSelectedCount(
+                        apiNinjasCategories.length,
                       ),
-                    ),
-                    child: Material(
-                      type: MaterialType.transparency,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            l10n.offlineQuoteSourceTitle,
-                            style: theme.textTheme.titleMedium
-                                ?.copyWith(color: colorScheme.onSurface),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            l10n.offlineQuoteSourceDesc,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: colorScheme.onSurface.withAlpha(150),
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          RadioGroup<String>(
-                            groupValue: settings.offlineQuoteSource,
-                            onChanged: (value) {
-                              if (value != null) {
-                                settings.setOfflineQuoteSource(value);
-                              }
-                            },
-                            child: Column(
-                              children: [
-                                RadioListTile<String>(
-                                  title: Text(
-                                    l10n.offlineQuoteSourceTagOnly,
-                                    style: theme.textTheme.bodyMedium,
-                                  ),
-                                  value: 'tagOnly',
-                                  contentPadding: EdgeInsets.zero,
-                                  activeColor: colorScheme.primary,
-                                ),
-                                RadioListTile<String>(
-                                  title: Text(
-                                    l10n.offlineQuoteSourceAll,
-                                    style: theme.textTheme.bodyMedium,
-                                  ),
-                                  value: 'allNotes',
-                                  contentPadding: EdgeInsets.zero,
-                                  activeColor: colorScheme.primary,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
+                icon: Icons.tune_rounded,
+                onTap: _openApiNinjasCategorySelection,
               ),
-              const SizedBox(height: 32),
             ],
-          ),
+            if (showHitokotoTypeSelection) ...[
+              const SizedBox(height: 24),
+              _buildTypeActionsRow(
+                context: context,
+                l10n: l10n,
+                onSelectAll: () {
+                  setState(() {
+                    _selectedTypes
+                      ..clear()
+                      ..addAll(ApiService.getHitokotoTypes(l10n).keys);
+                  });
+                  _saveSelectedTypes();
+                },
+                onClearAll: () {
+                  setState(() {
+                    _selectedTypes
+                      ..clear()
+                      ..add('a');
+                  });
+                  _saveSelectedTypes();
+                },
+              ),
+              const SizedBox(height: 24),
+              _buildTypeSelectionCard(
+                context: context,
+                l10n: l10n,
+                selectedTypes: _selectedTypes,
+                onTypeSelected: (type, selected) {
+                  setState(() {
+                    if (selected) {
+                      _selectedTypes.add(type);
+                    } else {
+                      _selectedTypes.remove(type);
+                      if (_selectedTypes.isEmpty) {
+                        _selectedTypes.add('a');
+                      }
+                    }
+                  });
+                  _saveSelectedTypes();
+                },
+              ),
+            ] else if (!showProviderCategorySelection) ...[
+              const SizedBox(height: 24),
+              _buildNoTypeSelectionCard(
+                context: context,
+                l10n: l10n,
+              ),
+            ],
+            if (showHitokotoTypeSelection) ...[
+              const SizedBox(height: 24),
+              _buildUsageInstructionsCard(
+                context: context,
+                l10n: l10n,
+              ),
+            ],
+            const SizedBox(height: 24),
+            _buildProviderAttributionCard(
+              context: context,
+              l10n: l10n,
+              providerLabel: providerLabel,
+            ),
+            const SizedBox(height: 24),
+            Consumer<SettingsService>(
+              builder: (context, settings, _) {
+                final theme = Theme.of(context);
+                final colorScheme = theme.colorScheme;
+                return Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(24),
+                  decoration: BoxDecoration(
+                    color: colorScheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(
+                        AppShapeTokens.of(context).cardRadius),
+                    border: Border.all(
+                      color: colorScheme.outline.withAlpha(50),
+                      width: 1,
+                    ),
+                  ),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l10n.offlineQuoteSourceTitle,
+                          style: theme.textTheme.titleMedium
+                              ?.copyWith(color: colorScheme.onSurface),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          l10n.offlineQuoteSourceDesc,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurface.withAlpha(150),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        RadioGroup<String>(
+                          groupValue: settings.offlineQuoteSource,
+                          onChanged: (value) {
+                            if (value != null) {
+                              settings.setOfflineQuoteSource(value);
+                            }
+                          },
+                          child: Column(
+                            children: [
+                              RadioListTile<String>(
+                                title: Text(
+                                  l10n.offlineQuoteSourceTagOnly,
+                                  style: theme.textTheme.bodyMedium,
+                                ),
+                                value: 'tagOnly',
+                                contentPadding: EdgeInsets.zero,
+                                activeColor: colorScheme.primary,
+                              ),
+                              RadioListTile<String>(
+                                title: Text(
+                                  l10n.offlineQuoteSourceAll,
+                                  style: theme.textTheme.bodyMedium,
+                                ),
+                                value: 'allNotes',
+                                contentPadding: EdgeInsets.zero,
+                                activeColor: colorScheme.primary,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 32),
+          ],
         ),
       ),
     );

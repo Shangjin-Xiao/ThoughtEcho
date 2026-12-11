@@ -325,4 +325,39 @@ void main() {
     expect(settings.apiNinjasCategories, isEmpty);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('一言设置页直接返回 Scaffold 且不含冗余 FadeTransition 与 TickerProvider',
+      (tester) async {
+    final settings = _TestSettingsService();
+
+    await pumpPage(tester, settings);
+
+    final pageFinder = find.byType(HitokotoSettingsPage);
+    expect(pageFinder, findsOneWidget);
+
+    final scaffoldFinder = find.descendant(
+      of: pageFinder,
+      matching: find.byType(Scaffold),
+    );
+    expect(scaffoldFinder, findsOneWidget);
+
+    // 验证 HitokotoSettingsPage 直接构建 Scaffold，未在外层包裹 FadeTransition
+    Widget? directChild;
+    tester.element(pageFinder).visitChildren((child) {
+      directChild = child.widget;
+    });
+    expect(directChild, isA<Scaffold>());
+
+    expect(
+      find.descendant(
+        of: pageFinder,
+        matching: find.ancestor(
+          of: scaffoldFinder,
+          matching: find.byType(FadeTransition),
+        ),
+      ),
+      findsNothing,
+    );
+    expect(tester.state(pageFinder), isNot(isA<TickerProvider>()));
+  });
 }
