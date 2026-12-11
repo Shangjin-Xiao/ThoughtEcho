@@ -9,6 +9,7 @@ import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/models/smart_push_settings.dart';
 import 'package:thoughtecho/services/app_preferences_service.dart';
 import 'package:thoughtecho/services/background_push_handler.dart';
+import 'package:thoughtecho/services/database_schema_manager.dart';
 import 'package:thoughtecho/services/database_service.dart';
 import 'package:thoughtecho/services/location_service.dart';
 import 'package:thoughtecho/services/smart_push_service.dart';
@@ -196,40 +197,22 @@ class _StubDatabaseService extends DatabaseService {
   }
 
   @override
-  void syncExternalFavoriteCount(String quoteId, int newCount) {
+  Future<void> syncExternalFavoriteCount(String quoteId, int newCount) async {
     syncedFavorites.add((quoteId, newCount));
   }
 }
 
-Future<void> _createQuotesTable(Database db) async {
-  await db.execute('''
-    CREATE TABLE quotes (
-      id TEXT PRIMARY KEY,
-      content TEXT,
-      date TEXT,
-      source TEXT,
-      source_author TEXT,
-      source_work TEXT,
-      category_id TEXT,
-      color_hex TEXT,
-      location TEXT,
-      poi_name TEXT,
-      latitude REAL,
-      longitude REAL,
-      weather TEXT,
-      temperature REAL,
-      edit_source TEXT,
-      day_period TEXT,
-      last_modified TEXT,
-      favorite_count INTEGER DEFAULT 0,
-      is_deleted INTEGER DEFAULT 0,
-      deleted_at TEXT,
-      delta_content TEXT,
-      ai_analysis TEXT,
-      summary TEXT,
-      keywords TEXT
-    )
-  ''');
+Future<Database> _openCurrentSchemaDatabase(String dbPath) async {
+  final schemaManager = DatabaseSchemaManager();
+  return databaseFactory.openDatabase(
+    dbPath,
+    options: OpenDatabaseOptions(
+      version: DatabaseSchemaManager.schemaVersion,
+      onCreate: (db, version) async {
+        await schemaManager.createTables(db);
+      },
+    ),
+  );
 }
 
 void main() {
@@ -279,14 +262,8 @@ void main() {
         ).noteId,
         isNull,
       );
-      expect(
-        SmartPushService.parseNotificationPayload(null).noteId,
-        isNull,
-      );
-      expect(
-        SmartPushService.parseNotificationPayload('').noteId,
-        isNull,
-      );
+      expect(SmartPushService.parseNotificationPayload(null).noteId, isNull);
+      expect(SmartPushService.parseNotificationPayload('').noteId, isNull);
     });
   });
 
@@ -307,57 +284,62 @@ void main() {
       }
     });
 
-    test('returns null and does not create db when db file does not exist',
-        () async {
-      final result =
-          await DatabaseService.incrementFavoriteCountInBackground(validNoteId);
+    test(
+      'returns null and does not create db when db file does not exist',
+      () async {
+        final result = await DatabaseService.incrementFavoriteCountInBackground(
+          validNoteId,
+        );
 
-      expect(result, isNull);
-      expect(
-        await File(p.join(tempDir.path, 'thoughtecho.db')).exists(),
-        isFalse,
-      );
-    });
+        expect(result, isNull);
+        expect(
+          await File(p.join(tempDir.path, 'thoughtecho.db')).exists(),
+          isFalse,
+        );
+      },
+    );
 
-    test('atomically increments favorite_count including NULL legacy rows',
-        () async {
-      final dbPath = p.join(tempDir.path, 'thoughtecho.db');
-      final db = await databaseFactory.openDatabase(dbPath);
-      await _createQuotesTable(db);
-      await db.insert('quotes', <String, Object?>{
-        'id': validNoteId,
-        'content': 'Test note',
-        'date': '2025-12-11T08:00:00Z',
-        'favorite_count': null,
-        'is_deleted': 0,
-      });
-      await db.close();
+    test(
+      'atomically increments favorite_count including NULL legacy rows',
+      () async {
+        final dbPath = p.join(tempDir.path, 'thoughtecho.db');
+        final db = await _openCurrentSchemaDatabase(dbPath);
+        await db.insert('quotes', <String, Object?>{
+          'id': validNoteId,
+          'content': 'Test note',
+          'date': '2025-12-11T08:00:00Z',
+          'favorite_count': null,
+          'is_deleted': 0,
+        });
+        await db.close();
 
-      final first =
-          await DatabaseService.incrementFavoriteCountInBackground(validNoteId);
-      final second =
-          await DatabaseService.incrementFavoriteCountInBackground(validNoteId);
+        final first = await DatabaseService.incrementFavoriteCountInBackground(
+          validNoteId,
+        );
+        final second = await DatabaseService.incrementFavoriteCountInBackground(
+          validNoteId,
+        );
 
-      expect(first, 1);
-      expect(second, 2);
+        expect(first, 1);
+        expect(second, 2);
 
-      final verifyDb = await databaseFactory.openDatabase(dbPath);
-      final rows = await verifyDb.query(
-        'quotes',
-        columns: <String>['favorite_count', 'last_modified'],
-        where: 'id = ?',
-        whereArgs: <Object?>[validNoteId],
-      );
-      await verifyDb.close();
+        final verifyDb = await databaseFactory.openDatabase(dbPath);
+        final rows = await verifyDb.query(
+          'quotes',
+          columns: <String>['favorite_count', 'last_modified'],
+          where: 'id = ?',
+          whereArgs: <Object?>[validNoteId],
+        );
+        await verifyDb.close();
 
-      expect(rows.single['favorite_count'], 2);
-      expect(rows.single['last_modified'], isNotNull);
-    });
+        expect(rows.single['favorite_count'], 2);
+        expect(rows.single['last_modified'], isNotNull);
+      },
+    );
 
     test('skips missing or soft-deleted notes safely', () async {
       final dbPath = p.join(tempDir.path, 'thoughtecho.db');
-      final db = await databaseFactory.openDatabase(dbPath);
-      await _createQuotesTable(db);
+      final db = await _openCurrentSchemaDatabase(dbPath);
       await db.insert('quotes', <String, Object?>{
         'id': validNoteId,
         'content': 'Deleted note',
@@ -388,6 +370,128 @@ void main() {
       await verifyDb.close();
 
       expect(rows.single['favorite_count'], 3);
+    });
+
+    test(
+      'upgrades legacy v16 database without favorite_count before incrementing',
+      () async {
+        final dbPath = p.join(tempDir.path, 'thoughtecho.db');
+        final legacyDb = await databaseFactory.openDatabase(
+          dbPath,
+          options: OpenDatabaseOptions(
+            version: 16,
+            onCreate: (db, version) async {
+              await db.execute('''
+              CREATE TABLE quotes (
+                id TEXT PRIMARY KEY,
+                content TEXT,
+                date TEXT,
+                source TEXT,
+                source_author TEXT,
+                source_work TEXT,
+                category_id TEXT,
+                color_hex TEXT,
+                location TEXT,
+                latitude REAL,
+                longitude REAL,
+                weather TEXT,
+                temperature TEXT,
+                edit_source TEXT,
+                delta_content TEXT,
+                day_period TEXT,
+                last_modified TEXT
+              )
+            ''');
+              await db.execute('''
+              CREATE TABLE categories (
+                id TEXT PRIMARY KEY,
+                name TEXT,
+                is_default INTEGER DEFAULT 0,
+                icon_name TEXT,
+                last_modified TEXT
+              )
+            ''');
+            },
+          ),
+        );
+        await legacyDb.insert('quotes', <String, Object?>{
+          'id': validNoteId,
+          'content': 'Legacy v16 note',
+          'date': '2025-12-11T08:00:00Z',
+        });
+        await legacyDb.close();
+
+        final updatedCount =
+            await DatabaseService.incrementFavoriteCountInBackground(
+          validNoteId,
+        );
+        expect(updatedCount, 1);
+
+        final verifyDb = await databaseFactory.openDatabase(dbPath);
+        final versionRows = await verifyDb.rawQuery('PRAGMA user_version');
+        expect(
+          versionRows.single.values.first,
+          DatabaseSchemaManager.schemaVersion,
+        );
+        final rows = await verifyDb.query(
+          'quotes',
+          columns: <String>['favorite_count'],
+          where: 'id = ?',
+          whereArgs: <Object?>[validNoteId],
+        );
+        await verifyDb.close();
+
+        expect(rows.single['favorite_count'], 1);
+      },
+    );
+
+    test(
+        'syncExternalFavoriteCount reads authoritative SQLite value instead of overwriting with stale snapshot',
+        () async {
+      final service = DatabaseService.forTesting();
+      addTearDown(() async {
+        service.dispose();
+        await DatabaseService.closeDatabase();
+        DatabaseService.clearTestDatabase();
+      });
+
+      await service.init();
+      final quote = Quote(
+        id: validNoteId,
+        content: 'Foreground race note',
+        date: '2025-12-11T08:00:00Z',
+        favoriteCount: 0,
+      );
+      await service.addQuote(quote);
+
+      // Foreground increments twice -> DB & memory both at 2
+      await service.incrementFavoriteCount(validNoteId);
+      await service.incrementFavoriteCount(validNoteId);
+      // Foreground then resets -> DB & memory both at 0
+      await service.resetFavoriteCount(validNoteId);
+
+      // Stale background isolate message arrives late claiming count is 1
+      await service.syncExternalFavoriteCount(validNoteId, 1);
+      final afterResetQuotes = await service.getUserQuotes();
+      expect(
+        afterResetQuotes.firstWhere((q) => q.id == validNoteId).favoriteCount,
+        0,
+      );
+
+      // Background increments in SQLite to 1, then foreground increments to 2
+      expect(
+        await DatabaseService.incrementFavoriteCountInBackground(validNoteId),
+        1,
+      );
+      await service.incrementFavoriteCount(validNoteId);
+
+      // Late background message with stale snapshot 1 must preserve DB truth (2)
+      await service.syncExternalFavoriteCount(validNoteId, 1);
+      final afterIncQuotes = await service.getUserQuotes();
+      expect(
+        afterIncQuotes.firstWhere((q) => q.id == validNoteId).favoriteCount,
+        2,
+      );
     });
   });
 
@@ -526,11 +630,17 @@ void main() {
         registerPreScheduleRenewalOverride: () async {},
         cancelPreScheduleRenewalOverride: () async {},
       );
+      addTearDown(service.dispose);
 
       await service.saveSettings(
         SmartPushSettings(
           enabled: true,
-          dailyQuotePushEnabled: false,
+          dailyQuotePushEnabled: true,
+          dailyQuotePushTime: const PushTimeSlot(
+            hour: 9,
+            minute: 45,
+            enabled: true,
+          ),
           pushMode: PushMode.custom,
           pushTimeSlots: const <PushTimeSlot>[
             PushTimeSlot(hour: 9, minute: 30, enabled: true),
@@ -558,6 +668,40 @@ void main() {
       expect(actions.first.title, '珍藏');
       expect(actions.first.showsUserInterface, isFalse);
       expect(actions.first.cancelNotification, isTrue);
+
+      // Verify daily quote notifications keep Android actions empty
+      final dailyQuoteNotifs = plugin.recorded
+          .where((n) => (n.payload ?? '').startsWith('contentType:dailyQuote'))
+          .toList();
+      expect(dailyQuoteNotifs, isNotEmpty);
+      expect(
+        dailyQuoteNotifs.every(
+          (n) => (n.details?.android?.actions ?? const []).isEmpty,
+        ),
+        isTrue,
+      );
+
+      // Verify immediate checkAndPush (show) path attaches Android favorite action
+      await service.checkAndPush();
+      final immediateNoteNotifs = plugin.recorded
+          .where(
+            (n) =>
+                !n.isScheduled &&
+                (n.payload ?? '').contains('noteId:$validNoteId'),
+          )
+          .toList();
+      expect(immediateNoteNotifs, isNotEmpty);
+      final immediateActions =
+          immediateNoteNotifs.first.details?.android?.actions;
+      expect(immediateActions, isNotNull);
+      expect(immediateActions, hasLength(1));
+      expect(
+        immediateActions!.first.id,
+        SmartPushService.kFavoriteNotificationActionId,
+      );
+      expect(immediateActions.first.title, '珍藏');
+      expect(immediateActions.first.showsUserInterface, isFalse);
+      expect(immediateActions.first.cancelNotification, isTrue);
 
       // Verify background action syncs live main isolate via IsolateNameServer
       final updated = await handleSmartPushNotificationBackgroundAction(
@@ -591,8 +735,6 @@ void main() {
       );
       expect(db.incrementedIds, <String>[validNoteId]);
       expect(plugin.cancelledIds, contains(300000888));
-
-      service.dispose();
     });
 
     test('uses English label when localeCode is en', () async {
@@ -624,6 +766,7 @@ void main() {
         registerPreScheduleRenewalOverride: () async {},
         cancelPreScheduleRenewalOverride: () async {},
       );
+      addTearDown(service.dispose);
 
       await service.saveSettings(
         SmartPushSettings(
@@ -643,58 +786,59 @@ void main() {
           .toList();
       expect(noteNotifs, isNotEmpty);
       expect(
-          noteNotifs.first.details?.android?.actions?.first.title, 'Favorite');
-
-      service.dispose();
+        noteNotifs.first.details?.android?.actions?.first.title,
+        'Favorite',
+      );
     });
 
-    test('does not attach Android favorite action on iOS notifications',
-        () async {
-      final prefs = _InMemoryPrefs();
-      final db = _StubDatabaseService(
-        quotes: <Quote>[
-          Quote(
-            id: validNoteId,
-            content: 'iOS note test',
-            date: '2025-12-11T09:00:00Z',
-          ),
-        ],
-      );
-      final plugin = _FakeNotificationsPlugin();
-
-      final service = SmartPushService(
-        databaseService: db,
-        locationService: _FakeLocationService(),
-        mmkvService: prefs,
-        notificationsPlugin: plugin,
-        isAndroidOverride: false,
-        isIOSOverride: true,
-        nowProvider: () => DateTime(2026, 12, 11, 9, 0, 0),
-        canScheduleExactAlarmsOverride: () async => true,
-        registerPreScheduleRenewalOverride: () async {},
-        cancelPreScheduleRenewalOverride: () async {},
-      );
-
-      await service.saveSettings(
-        SmartPushSettings(
-          enabled: true,
-          dailyQuotePushEnabled: false,
-          pushMode: PushMode.custom,
-          pushTimeSlots: const <PushTimeSlot>[
-            PushTimeSlot(hour: 9, minute: 30, enabled: true),
+    test(
+      'does not attach Android favorite action on iOS notifications',
+      () async {
+        final prefs = _InMemoryPrefs();
+        final db = _StubDatabaseService(
+          quotes: <Quote>[
+            Quote(
+              id: validNoteId,
+              content: 'iOS note test',
+              date: '2025-12-11T09:00:00Z',
+            ),
           ],
-        ),
-      );
+        );
+        final plugin = _FakeNotificationsPlugin();
 
-      await service.initialize();
+        final service = SmartPushService(
+          databaseService: db,
+          locationService: _FakeLocationService(),
+          mmkvService: prefs,
+          notificationsPlugin: plugin,
+          isAndroidOverride: false,
+          isIOSOverride: true,
+          nowProvider: () => DateTime(2026, 12, 11, 9, 0, 0),
+          canScheduleExactAlarmsOverride: () async => true,
+          registerPreScheduleRenewalOverride: () async {},
+          cancelPreScheduleRenewalOverride: () async {},
+        );
+        addTearDown(service.dispose);
 
-      final noteNotifs = plugin.recorded
-          .where((n) => (n.payload ?? '').contains('noteId:$validNoteId'))
-          .toList();
-      expect(noteNotifs, isNotEmpty);
-      expect(noteNotifs.first.details?.android?.actions, isNull);
+        await service.saveSettings(
+          SmartPushSettings(
+            enabled: true,
+            dailyQuotePushEnabled: false,
+            pushMode: PushMode.custom,
+            pushTimeSlots: const <PushTimeSlot>[
+              PushTimeSlot(hour: 9, minute: 30, enabled: true),
+            ],
+          ),
+        );
 
-      service.dispose();
-    });
+        await service.initialize();
+
+        final noteNotifs = plugin.recorded
+            .where((n) => (n.payload ?? '').contains('noteId:$validNoteId'))
+            .toList();
+        expect(noteNotifs, isNotEmpty);
+        expect(noteNotifs.first.details?.android?.actions, isNull);
+      },
+    );
   });
 }

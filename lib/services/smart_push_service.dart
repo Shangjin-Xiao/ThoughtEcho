@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:isolate';
 import 'dart:math';
 import 'dart:ui' show IsolateNameServer;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -97,8 +98,9 @@ class SmartPushService extends ChangeNotifier {
       'smart_push_favorite_note';
   static const String kFavoriteSyncPortName =
       'thoughtecho_smart_push_favorite_sync_v1';
-  static final RegExp _notificationNoteIdPattern =
-      RegExp(r'^[0-9a-fA-F-]{32,36}$');
+  static final RegExp _notificationNoteIdPattern = RegExp(
+    r'^[0-9a-fA-F-]{32,36}$',
+  );
   static const String _scheduledTimesKey = 'smart_push_scheduled_times_today';
   static const String _lastDailyQuoteKey = 'smart_push_last_daily_quote';
   static const String _lastDailyQuoteDateKey =
@@ -437,8 +439,9 @@ class SmartPushService extends ChangeNotifier {
 
   void _attachDatabaseListener() {
     try {
-      _lastObservedDbMutationEpoch =
-          DatabaseService.tryGetDataMutationEpoch(_databaseService);
+      _lastObservedDbMutationEpoch = DatabaseService.tryGetDataMutationEpoch(
+        _databaseService,
+      );
       _databaseService.addListener(_handleDatabaseChanged);
       _databaseListenerAttached = true;
     } catch (_) {
@@ -456,8 +459,9 @@ class SmartPushService extends ChangeNotifier {
 
   void _handleDatabaseChanged() {
     if (_isDisposed) return;
-    final currentDbMutationEpoch =
-        DatabaseService.tryGetDataMutationEpoch(_databaseService);
+    final currentDbMutationEpoch = DatabaseService.tryGetDataMutationEpoch(
+      _databaseService,
+    );
     if (currentDbMutationEpoch != null) {
       if (_lastObservedDbMutationEpoch == currentDbMutationEpoch) {
         return;
@@ -545,7 +549,13 @@ class SmartPushService extends ChangeNotifier {
             quoteId.isNotEmpty &&
             favoriteCount is int &&
             favoriteCount >= 0) {
-          _databaseService.syncExternalFavoriteCount(quoteId, favoriteCount);
+          unawaited(
+            _databaseService
+                .syncExternalFavoriteCount(quoteId, favoriteCount)
+                .catchError((Object e) {
+              AppLogger.w('同步通知珍藏数到前台缓存失败: $e');
+            }),
+          );
         }
       });
     } catch (e) {
@@ -732,11 +742,8 @@ class SmartPushService extends ChangeNotifier {
     int toleranceMinutes = 10,
   }) {
     return slots.any(
-      (slot) => isWithinPushWindow(
-        now,
-        slot,
-        toleranceMinutes: toleranceMinutes,
-      ),
+      (slot) =>
+          isWithinPushWindow(now, slot, toleranceMinutes: toleranceMinutes),
     );
   }
 
@@ -750,10 +757,7 @@ class SmartPushService extends ChangeNotifier {
     String? routeTarget,
     int? notificationId,
     int? scheduledEpochMs,
-  }) parseNotificationPayload(
-    String? payload, {
-    int? fallbackNotificationId,
-  }) {
+  }) parseNotificationPayload(String? payload, {int? fallbackNotificationId}) {
     String? noteId;
     String? contentType;
     String? routeTarget;
@@ -879,13 +883,7 @@ class SmartPushService extends ChangeNotifier {
     required SmartPushSettings settings,
     bool respectsFrequency = true,
   }) {
-    var scheduledDate = DateTime(
-      now.year,
-      now.month,
-      now.day,
-      hour,
-      minute,
-    );
+    var scheduledDate = DateTime(now.year, now.month, now.day, hour, minute);
     final nowWallClock = DateTime(
       now.year,
       now.month,

@@ -378,7 +378,7 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
   Future<int> autoCleanupExpiredTrash({required int retentionDays});
 
   Future<void> incrementFavoriteCount(String quoteId);
-  void syncExternalFavoriteCount(String quoteId, int newCount);
+  Future<void> syncExternalFavoriteCount(String quoteId, int newCount);
   Future<void> resetFavoriteCount(String quoteId);
   Future<List<Quote>> getMostFavoritedQuotesThisWeek({int limit = 5});
 
@@ -1472,14 +1472,26 @@ class DatabaseService extends _DatabaseServiceBase
         final path = join(dbPath, 'thoughtecho.db');
         if (!await databaseExists(path)) {
           logWarning(
-            '后台珍藏跳过: 数据库文件不存在 ()',
+            '后台珍藏跳过: 数据库文件不存在 ($path)',
             source: 'IncrementFavoriteBackground',
           );
           return null;
         }
+        final schemaManager = DatabaseSchemaManager();
         db = await openDatabase(
           path,
+          version: DatabaseSchemaManager.schemaVersion,
           singleInstance: false,
+          onCreate: (database, version) async {
+            await schemaManager.createTables(database);
+          },
+          onUpgrade: (database, oldVersion, newVersion) async {
+            await schemaManager.upgradeDatabase(
+              database,
+              oldVersion,
+              newVersion,
+            );
+          },
           onOpen: (database) async {
             await database.rawQuery('PRAGMA foreign_keys = ON');
             await database.rawQuery('PRAGMA busy_timeout = 5000');
@@ -1499,7 +1511,7 @@ class DatabaseService extends _DatabaseServiceBase
         );
         if (existing.isEmpty) {
           logWarning(
-            '后台珍藏跳过: 笔记不存在 quoteId=',
+            '后台珍藏跳过: 笔记不存在 quoteId=$quoteId',
             source: 'IncrementFavoriteBackground',
           );
           return null;
@@ -1511,7 +1523,7 @@ class DatabaseService extends _DatabaseServiceBase
                 (isDeletedValue is bool && isDeletedValue);
         if (isDeleted) {
           logWarning(
-            '后台珍藏跳过: 笔记已删除 quoteId=',
+            '后台珍藏跳过: 笔记已删除 quoteId=$quoteId',
             source: 'IncrementFavoriteBackground',
           );
           return null;
@@ -1539,7 +1551,7 @@ class DatabaseService extends _DatabaseServiceBase
           newCount = int.tryParse(rawCount?.toString() ?? '') ?? 1;
         }
         logInfo(
-          '后台珍藏落库成功: quoteId=, 新值=',
+          '后台珍藏落库成功: quoteId=$quoteId, 新值=$newCount',
           source: 'IncrementFavoriteBackground',
         );
         return newCount;
