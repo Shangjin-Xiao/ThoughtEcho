@@ -25,6 +25,7 @@ class CollapsedMediaBanner extends StatelessWidget {
     required this.media,
     this.onTap,
     this.height = defaultHeight,
+    this.availableWidth,
   });
 
   /// 通栏条高度。取值接近 16:9 在常规卡片宽度下的高度，照片不至于被压成窄带。
@@ -64,6 +65,10 @@ class CollapsedMediaBanner extends StatelessWidget {
 
   final double height;
 
+  /// 外层已测得的通栏可用宽度。传入有效正数时直接用于解码宽度计算，
+  /// 跳过内部 [LayoutBuilder]；未传入或无效时回退至局部测量。
+  final double? availableWidth;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -85,7 +90,10 @@ class CollapsedMediaBanner extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               if (imageSource != null)
-                _BannerImage(source: imageSource)
+                _BannerImage(
+                  source: imageSource,
+                  availableWidth: availableWidth,
+                )
               else
                 Semantics(
                   label: media.videoCount > 0 ? l10n.video : l10n.audio,
@@ -140,9 +148,13 @@ class CollapsedMediaBanner extends StatelessWidget {
 
 /// 通栏图本体：按卡片实际宽度解码，`cover` 填满固定高度的条。
 class _BannerImage extends StatelessWidget {
-  const _BannerImage({required this.source});
+  const _BannerImage({
+    required this.source,
+    this.availableWidth,
+  });
 
   final String source;
+  final double? availableWidth;
 
   /// 通栏解码的像素比上限。
   ///
@@ -150,28 +162,37 @@ class _BannerImage extends StatelessWidget {
   /// 多花好几倍内存，而通栏本身是装饰性的，轻微软化远不如内存重要。
   static const double _maxPixelRatio = 1.5;
 
+  Widget _buildImage(BuildContext context, double width) {
+    final double pixelRatio =
+        MediaQuery.devicePixelRatioOf(context).clamp(1.0, _maxPixelRatio);
+
+    // 只按宽度封顶，高度交给 decodeHeightBudget 兜住超长拼接图：
+    // 同时给宽高会走 ResizeImagePolicy.fit（等比缩进框内），横图会被压到
+    // 高度不足以 cover，反而糊。
+    final int? decodeWidth = decodeSizeFor(width, pixelRatio);
+
+    return CollapsedMediaImage(
+      source: source,
+      cacheWidth: decodeWidth,
+      cacheHeight: decodeHeightBudget(decodeWidth),
+      placeholderIconSize: 32,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final double? explicitWidth = availableWidth;
+    if (explicitWidth != null && explicitWidth.isFinite && explicitWidth > 0) {
+      return _buildImage(context, explicitWidth);
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final double width =
             constraints.maxWidth.isFinite && constraints.maxWidth > 0
                 ? constraints.maxWidth
                 : MediaQuery.sizeOf(context).width;
-        final double pixelRatio =
-            MediaQuery.devicePixelRatioOf(context).clamp(1.0, _maxPixelRatio);
-
-        // 只按宽度封顶，高度交给 decodeHeightBudget 兜住超长拼接图：
-        // 同时给宽高会走 ResizeImagePolicy.fit（等比缩进框内），横图会被压到
-        // 高度不足以 cover，反而糊。
-        final int? decodeWidth = decodeSizeFor(width, pixelRatio);
-
-        return CollapsedMediaImage(
-          source: source,
-          cacheWidth: decodeWidth,
-          cacheHeight: decodeHeightBudget(decodeWidth),
-          placeholderIconSize: 32,
-        );
+        return _buildImage(context, width);
       },
     );
   }
