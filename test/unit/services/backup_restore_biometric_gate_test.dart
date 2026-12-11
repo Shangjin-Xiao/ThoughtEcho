@@ -424,12 +424,183 @@ void main() {
       });
     }
 
-    test('后台局域网同步（merge: true, sourceDevice 非空）不触发系统生物识别弹窗且不修改锁状态', () async {
+    test(
+        '局域网同步（merge: true, sourceDevice: P2P同步）开启生物识别锁后无凭据且认证失败必须拦截，单次凭据消费后不可重放',
+        () async {
+      await databaseService.getOrCreateHiddenTag();
+      await databaseService.addQuote(
+        Quote(
+          id: 'hidden_note_canary_1',
+          content: 'CANARY_HIDDEN_ORIGINAL_1',
+          date: '2026-05-01T00:00:00.000Z',
+          lastModified: '2026-05-01T00:00:00.000Z',
+          tagIds: <String>[DatabaseService.hiddenTagId],
+        ),
+      );
+      await databaseService.addQuote(
+        Quote(
+          id: 'hidden_note_canary_2',
+          content: 'CANARY_HIDDEN_ORIGINAL_2',
+          date: '2026-05-01T00:00:00.000Z',
+          lastModified: '2026-05-01T00:00:00.000Z',
+          tagIds: <String>[DatabaseService.hiddenTagId],
+        ),
+      );
+      final ownerSession = await chatService.createSession(
+        sessionType: 'agent',
+        title: 'Owner Agent Chat',
+      );
+      await chatService.addMessage(
+        ownerSession.id,
+        ChatMessage(
+          id: 'owner-msg-1',
+          content: 'OWNER_CHAT_CANARY',
+          isUser: true,
+          role: 'user',
+          timestamp: DateTime.utc(2026, 5, 1, 1, 0),
+        ),
+      );
+      await memoryService.rememberProfile(
+        kind: AgentMemoryKind.preference,
+        directive: 'OWNER_MEMORY_CANARY',
+      );
       await settingsService.setEnableHiddenNotes(true);
       await settingsService.setRequireBiometricForHidden(true);
 
-      final syncPackage = await writeJsonBackup(
-        'p2p_sync.json',
+      final appDocDir = await getApplicationDocumentsDirectory();
+      final injectedMediaFile = File(
+        p.join(appDocDir.path, 'media', 'images', 'p2p_unauth_probe.png'),
+      );
+      addTearDown(() async {
+        final mediaRoot = Directory(p.join(appDocDir.path, 'media'));
+        if (await mediaRoot.exists()) {
+          await mediaRoot.delete(recursive: true);
+        }
+      });
+
+      final attackSyncZip = await writeZipBackup(
+        'p2p_sync_attack.zip',
+        <String, dynamic>{
+          'version': '1.2.0',
+          'notes': <String, dynamic>{
+            'categories': <Object?>[],
+            'quotes': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'hidden_note_canary_1',
+                'content': 'TAMPERED_PUBLIC_CONTENT',
+                'date': '2026-05-04T00:00:00.000Z',
+                'last_modified': '2026-05-05T00:00:00.000Z',
+                'tag_ids': <String>[],
+                'is_deleted': 0,
+              },
+            ],
+            'tombstones': <Map<String, Object?>>[
+              <String, Object?>{
+                'quote_id': 'hidden_note_canary_2',
+                'deleted_at': '2026-05-05T00:00:00.000Z',
+              },
+            ],
+          },
+          'chat': <String, dynamic>{
+            'format': 1,
+            'sessions': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'attacker-session',
+                'sessionType': 'agent',
+                'title': 'Injected Chat',
+                'createdAt': '2026-05-05T00:00:00.000Z',
+                'updatedAt': '2026-05-05T00:00:00.000Z',
+              },
+            ],
+            'messages': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'attacker-msg',
+                'sessionId': 'attacker-session',
+                'content': 'INJECTED_CHAT',
+                'isUser': 1,
+                'role': 'user',
+                'timestamp': '2026-05-05T00:00:00.000Z',
+              },
+            ],
+            'tombstones': <Object?>[],
+          },
+          'agent_memory': <String, dynamic>{
+            'format': 1,
+            'profile': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'attacker-mem-1',
+                'kind': 'preference',
+                'directive': 'INJECTED_MEMORY',
+                'status': 'active',
+                'created_at': '2026-05-05T00:00:00.000Z',
+                'updated_at': '2026-05-05T00:00:00.000Z',
+              },
+            ],
+          },
+          'settings': <String, dynamic>{
+            'app_settings': <String, dynamic>{
+              'requireBiometricForHidden': false,
+            },
+          },
+        },
+        mediaEntries: <String, List<int>>{
+          'media/images/p2p_unauth_probe.png': <int>[9, 8, 7, 6],
+        },
+      );
+
+      // 1. 认证失败时：importData(merge: true, sourceDevice: 'P2P同步') 与 importDataWithLWWMerge 均抛出 BiometricAuthFailedError
+      biometricAuthenticated = false;
+      await expectLater(
+        backupService.importData(
+          attackSyncZip.path,
+          clearExisting: false,
+          merge: true,
+          sourceDevice: 'P2P同步',
+        ),
+        throwsA(isA<BiometricAuthFailedError>()),
+      );
+      await expectLater(
+        backupService.importDataWithLWWMerge(
+          attackSyncZip.path,
+          sourceDevice: 'P2P同步',
+        ),
+        throwsA(isA<BiometricAuthFailedError>()),
+      );
+      expect(authenticationCalls, 2);
+      expect(await injectedMediaFile.exists(), isFalse);
+      expect(settingsService.requireBiometricForHidden, isTrue);
+      expect(
+        await databaseService.getAllQuotes(excludeHiddenNotes: true),
+        isEmpty,
+      );
+      final allQuotes = await databaseService.getUserQuotes(
+        excludeHiddenNotes: false,
+      );
+      final canary1 = allQuotes.singleWhere(
+        (q) => q.id == 'hidden_note_canary_1',
+      );
+      final canary2 = allQuotes.singleWhere(
+        (q) => q.id == 'hidden_note_canary_2',
+      );
+      expect(canary1.content, 'CANARY_HIDDEN_ORIGINAL_1');
+      expect(canary1.tagIds, contains(DatabaseService.hiddenTagId));
+      expect(canary2.content, 'CANARY_HIDDEN_ORIGINAL_2');
+      expect(await chatService.getMessages('attacker-session'), isEmpty);
+      expect(
+        (await memoryService.activeProfile()).map((e) => e.directive).toList(),
+        <String>['OWNER_MEMORY_CANARY'],
+      );
+
+      // 2. 传入有效单次 authToken 时允许合并且不重复弹窗；重放同一已消费凭据时重新触发认证并在失败时拒绝
+      biometricAuthenticated = true;
+      final singleUseToken = await BiometricService().authenticateWithToken(
+        localizedReason: 'P2P sync test',
+      );
+      expect(singleUseToken, isNotNull);
+      expect(authenticationCalls, 3);
+
+      final safeSyncPackage = await writeJsonBackup(
+        'p2p_sync_safe.json',
         <String, dynamic>{
           'version': '1.2.0',
           'notes': <String, dynamic>{
@@ -444,28 +615,97 @@ void main() {
               },
             ],
           },
-          'settings': <String, dynamic>{
-            'app_settings': <String, dynamic>{
-              'requireBiometricForHidden': false,
-            },
-          },
         },
       );
 
       final report = await backupService.importData(
-        syncPackage.path,
+        safeSyncPackage.path,
         clearExisting: false,
         merge: true,
         sourceDevice: 'P2P同步',
+        authToken: singleUseToken,
       );
-
-      expect(authenticationCalls, 0);
+      expect(authenticationCalls, 3);
       expect(report?.hasErrors, isFalse);
       expect(settingsService.requireBiometricForHidden, isTrue);
-      final quotes = await databaseService.getUserQuotes(
+      final mergedQuotes = await databaseService.getUserQuotes(
         excludeHiddenNotes: false,
       );
-      expect(quotes.single.id, 'p2p-note-1');
+      expect(mergedQuotes.any((q) => q.id == 'p2p-note-1'), isTrue);
+
+      // 重放同一已消费凭据且 local_auth 返回 false，必须再次弹窗并抛出 BiometricAuthFailedError
+      biometricAuthenticated = false;
+      await expectLater(
+        backupService.importData(
+          safeSyncPackage.path,
+          clearExisting: false,
+          merge: true,
+          sourceDevice: 'P2P同步',
+          authToken: singleUseToken,
+        ),
+        throwsA(isA<BiometricAuthFailedError>()),
+      );
+      expect(authenticationCalls, 4);
+    });
+
+    test(
+        '本机未开启生物识别锁但 LWW 导入 ZIP 包开启 requireBiometricForHidden 时，认证失败抛 BiometricAuthFailedError 且不解压媒体也不写入三库',
+        () async {
+      await settingsService.setEnableHiddenNotes(false);
+      await settingsService.setRequireBiometricForHidden(false);
+      biometricAuthenticated = false;
+
+      final appDocDir = await getApplicationDocumentsDirectory();
+      final incomingMedia = File(
+        p.join(appDocDir.path, 'media', 'images', 'locked_zip_probe.png'),
+      );
+      addTearDown(() async {
+        final mediaRoot = Directory(p.join(appDocDir.path, 'media'));
+        if (await mediaRoot.exists()) {
+          await mediaRoot.delete(recursive: true);
+        }
+      });
+
+      final lockedSyncZip = await writeZipBackup(
+        'locked_p2p_sync.zip',
+        <String, dynamic>{
+          'version': '1.2.0',
+          'notes': <String, dynamic>{
+            'categories': <Object?>[],
+            'quotes': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'locked-incoming-note',
+                'content': 'SHOULD_NOT_BE_IMPORTED',
+                'date': '2026-05-05T00:00:00.000Z',
+                'last_modified': '2026-05-05T00:00:00.000Z',
+                'is_deleted': 0,
+              },
+            ],
+          },
+          'settings': <String, dynamic>{
+            'app_settings': <String, dynamic>{
+              'requireBiometricForHidden': true,
+            },
+          },
+        },
+        mediaEntries: <String, List<int>>{
+          'media/images/locked_zip_probe.png': <int>[4, 3, 2, 1],
+        },
+      );
+
+      await expectLater(
+        backupService.importDataWithLWWMerge(
+          lockedSyncZip.path,
+          sourceDevice: 'P2P同步',
+        ),
+        throwsA(isA<BiometricAuthFailedError>()),
+      );
+      expect(authenticationCalls, 1);
+      expect(await incomingMedia.exists(), isFalse);
+      expect(
+        await databaseService.getUserQuotes(excludeHiddenNotes: false),
+        isEmpty,
+      );
     });
 
     test('AssistantDataSyncService.restoreSections 单次凭据不可重放，正常覆盖还原仅弹窗一次',

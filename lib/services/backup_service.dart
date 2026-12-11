@@ -492,6 +492,7 @@ class BackupService {
     Function(int current, int total)? onProgress,
     CancelToken? cancelToken,
     String? sourceDevice,
+    BiometricAuthToken? authToken,
   }) async {
     cancelToken?.throwIfCancelled();
     if (merge && clearExisting) {
@@ -503,12 +504,13 @@ class BackupService {
     }
 
     if (merge) {
-      // 走 LWW 合并路径（本地交互式合并在 importDataWithLWWMerge 入口前置验证）
+      // 走 LWW 合并路径（无论本地合并还是局域网同步，均在 importDataWithLWWMerge 统一校验生物识别凭据）
       return await importDataWithLWWMerge(
         filePath,
         onProgress: onProgress,
         cancelToken: cancelToken,
         sourceDevice: sourceDevice,
+        authToken: authToken,
       );
     } else {
       BiometricAuthToken? authToken;
@@ -1068,16 +1070,25 @@ class BackupService {
   /// [onProgress] - 进度回调
   /// [cancelToken] - 取消令牌
   /// [sourceDevice] - 源设备标识符（可选）
+  /// [authToken] - 调用方在本次同步/导入流程中预先签发的单次生物识别凭据（可选）
   /// 返回 [MergeReport] 包含合并统计信息
   Future<MergeReport> importDataWithLWWMerge(
     String filePath, {
     Function(int current, int total)? onProgress,
     CancelToken? cancelToken,
     String? sourceDevice,
+    BiometricAuthToken? authToken,
   }) async {
     cancelToken?.throwIfCancelled();
-    if (sourceDevice == null && _settingsService.requireBiometricForHidden) {
-      await _requireBiometricAuthToken();
+    var biometricAuthorized = false;
+    if (_settingsService.requireBiometricForHidden) {
+      if (authToken != null && authToken.consume()) {
+        biometricAuthorized = true;
+      } else {
+        final freshToken = await _requireBiometricAuthToken();
+        freshToken.consume();
+        biometricAuthorized = true;
+      }
     }
 
     try {
@@ -1087,6 +1098,8 @@ class BackupService {
           onProgress: onProgress,
           cancelToken: cancelToken,
           sourceDevice: sourceDevice,
+          authToken: authToken,
+          biometricAuthorized: biometricAuthorized,
         ),
         operationName: 'LWW数据导入',
       );
@@ -1094,6 +1107,8 @@ class BackupService {
           MergeReport.start(
             sourceDevice: sourceDevice,
           ).addError('内存保护操作返回空结果').completed();
+    } on BiometricAuthFailedError {
+      rethrow;
     } catch (e) {
       logError('LWW导入包装过程出错: $e', error: e, source: 'BackupService');
       return MergeReport.start(
@@ -1115,6 +1130,8 @@ class BackupService {
     Function(int current, int total)? onProgress,
     CancelToken? cancelToken,
     String? sourceDevice,
+    BiometricAuthToken? authToken,
+    bool biometricAuthorized = false,
   }) async {
     logDebug('开始LWW导入备份文件: $filePath');
     cancelToken?.throwIfCancelled();
@@ -1140,6 +1157,7 @@ class BackupService {
 
     try {
       Map<String, dynamic> backupData;
+      var mediaExtracted = false;
 
       // 根据文件类型使用相应的后台处理器
       if (backupInfo['type'] == 'json') {
@@ -1151,18 +1169,47 @@ class BackupService {
         );
       } else if (backupInfo['type'] == 'zip') {
         logDebug('使用后台ZIP处理器...');
+        // 当入口尚未完成生物识别鉴权（例如本机未开启锁但导入包可能开启生物识别锁）时，
+        // 先仅解析 JSON 载荷而不落盘媒体，待鉴权通过后再解压媒体并写入三库。
+        final extractDuringDecode = biometricAuthorized;
         backupData = await StreamingBackupProcessor.processZipBackupStreaming(
           filePath,
           onStatusUpdate: (status) => logDebug('ZIP处理状态: $status'),
+          onProgress: extractDuringDecode
+              ? (current, total) {
+                  final safeTotal = total <= 0 ? 1 : total;
+                  onProgress?.call(5 + (current / safeTotal * 50).round(), 100);
+                }
+              : null,
+          shouldCancel: () => cancelToken?.isCancelled == true,
+          extractMediaFiles: extractDuringDecode,
+        );
+        mediaExtracted = extractDuringDecode;
+      } else {
+        final report = MergeReport.start(sourceDevice: sourceDevice);
+        return report.addError('不支持的备份文件格式: ${backupInfo['type']}').completed();
+      }
+
+      if (!biometricAuthorized &&
+          await _shouldRequireBiometricForImport(backupData)) {
+        if (authToken != null && authToken.consume()) {
+          biometricAuthorized = true;
+        } else {
+          final freshToken = await _requireBiometricAuthToken();
+          freshToken.consume();
+          biometricAuthorized = true;
+        }
+      }
+
+      if (backupInfo['type'] == 'zip' && !mediaExtracted) {
+        await StreamingBackupProcessor.extractZipMediaStreaming(
+          filePath,
           onProgress: (current, total) {
             final safeTotal = total <= 0 ? 1 : total;
             onProgress?.call(5 + (current / safeTotal * 50).round(), 100);
           },
           shouldCancel: () => cancelToken?.isCancelled == true,
         );
-      } else {
-        final report = MergeReport.start(sourceDevice: sourceDevice);
-        return report.addError('不支持的备份文件格式: ${backupInfo['type']}').completed();
       }
 
       // 处理媒体文件路径转换
@@ -1223,6 +1270,8 @@ class BackupService {
         }
       }
       return report;
+    } on BiometricAuthFailedError {
+      rethrow;
     } catch (e) {
       logError('LWW导入过程出错: $e', error: e, source: 'BackupService');
       final report = MergeReport.start(sourceDevice: sourceDevice);

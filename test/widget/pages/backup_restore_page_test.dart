@@ -48,6 +48,7 @@ class _MockBackupService extends Mock implements BackupService {
     Function(int current, int total)? onProgress,
     CancelToken? cancelToken,
     String? sourceDevice,
+    BiometricAuthToken? authToken,
   }) async {
     final error = nextImportError;
     if (error != null) {

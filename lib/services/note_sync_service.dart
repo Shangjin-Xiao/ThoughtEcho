@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:thoughtecho/models/merge_report.dart';
 import 'package:thoughtecho/services/ai_analysis_database_service.dart';
 import 'package:thoughtecho/services/backup_service.dart';
+import 'package:thoughtecho/services/biometric_service.dart';
 import 'package:thoughtecho/services/database_service.dart';
 import 'package:thoughtecho/services/large_file_manager.dart' as lfm;
 import 'package:thoughtecho/services/localsend/constants.dart';
@@ -21,6 +22,7 @@ import 'package:thoughtecho/services/media_sync_manifest.dart';
 import 'package:thoughtecho/services/settings_service.dart';
 import 'package:thoughtecho/services/thoughtecho_discovery_service.dart';
 import 'package:thoughtecho/utils/app_logger.dart';
+import 'package:thoughtecho/utils/localization_resolver.dart';
 
 import 'device_identity_manager.dart';
 
@@ -119,6 +121,8 @@ class NoteSyncService extends ChangeNotifier {
   int? _pendingReceiveTotalBytes; // 等待审批大小
   ReceiveApprovalSnapshot? _pendingApprovalSnapshot;
   String? _authorizedReceiveSessionId;
+  _ReceiveBiometricAuthorization? _receiveBiometricAuth;
+  bool _approvalAuthInFlight = false;
   bool _mergeInFlight = false;
   lfm.CancelToken? _mergeCancelToken;
   bool _awaitingUserApproval = false; // 是否处于接收审批阶段
@@ -320,13 +324,44 @@ class NoteSyncService extends ChangeNotifier {
           }
           final isTransferSession =
               _localSendServer?.receiveController.getSession(sid) != null;
-          // 如果设置了跳过确认,在当前空闲无并发会话时直接批准并登记授权会话
+          if (!isTransferSession) {
+            // 新的 sync-intent 必须重新获取单次生物识别凭据，不允许沿用旧会话凭据。
+            clearReceiveBiometricAuth();
+          }
+          // 如果设置了跳过确认,在当前空闲无并发会话时检查生物识别门禁后再放行
           if (skipSyncConfirmation) {
             _currentReceiveSessionId = sid;
             _receiveSenderAlias = alias;
             _pendingReceiveTotalBytes = totalBytes > 0 ? totalBytes : null;
             _pendingApprovalSnapshot = null;
             _awaitingUserApproval = false;
+            if (_settingsService.requireBiometricForHidden) {
+              final authorized = await _ensureReceiveBiometricAuthorized(
+                sessionId: sid,
+                isTransferSession: isTransferSession,
+              );
+              if (!authorized ||
+                  _localSendServer?.isRunning != true ||
+                  _currentReceiveSessionId != sid) {
+                clearReceiveBiometricAuth();
+                if (_currentReceiveSessionId == sid) {
+                  _authorizedReceiveSessionId = null;
+                  _currentReceiveSessionId = null;
+                  _receiveSenderAlias = null;
+                  _pendingReceiveTotalBytes = null;
+                  _localSendServer?.clearPeerReservation();
+                  _clearReceiveSenderInfo();
+                  final l10n =
+                      resolveAppLocalizations(_settingsService.localeCode);
+                  _updateSyncStatus(
+                    SyncStatus.failed,
+                    l10n.biometricAuthFailed,
+                    0.0,
+                  );
+                }
+                return false;
+              }
+            }
             if (isTransferSession) {
               _authorizedReceiveSessionId = sid;
             }
@@ -359,6 +394,7 @@ class NoteSyncService extends ChangeNotifier {
                 _awaitingUserApproval = false;
                 _pendingApprovalSnapshot = null;
                 _authorizedReceiveSessionId = null;
+                clearReceiveBiometricAuth();
                 _currentReceiveSessionId = null;
                 _receiveSenderAlias = null;
                 _pendingReceiveTotalBytes = null;
@@ -372,6 +408,11 @@ class NoteSyncService extends ChangeNotifier {
         },
         onApprovalCancelled: _cancelIncomingApproval,
         onMediaManifestRequested: () async {
+          if (_settingsService.requireBiometricForHidden &&
+              !_hasValidIntentBiometricAuth()) {
+            final l10n = resolveAppLocalizations(_settingsService.localeCode);
+            throw BiometricAuthFailedError(l10n.biometricAuthFailed);
+          }
           final appDir = await getApplicationDocumentsDirectory();
           final mediaDirPath = p.join(appDir.path, 'media');
           return await scanMediaManifestInIsolate(mediaDirPath);
@@ -405,26 +446,158 @@ class NoteSyncService extends ChangeNotifier {
 
   // ===== 接收审批机制 =====
   final Map<String, Completer<bool>> _approvalWaiters = {};
+  static const Duration _receiveBiometricAuthTtl = Duration(minutes: 2);
+
+  /// 立即清除当前接收会话绑定的单次生物识别凭据（例如会话结束、取消、停止服务或应用退至后台）。
+  void clearReceiveBiometricAuth() {
+    _receiveBiometricAuth = null;
+  }
+
+  bool _hasValidIntentBiometricAuth() {
+    final auth = _receiveBiometricAuth;
+    if (auth == null || auth.isExpired) {
+      clearReceiveBiometricAuth();
+      return false;
+    }
+    return true;
+  }
+
+  bool _canReuseReceiveBiometricAuthForTransfer({
+    required String? peerIp,
+    required String? senderFingerprint,
+  }) {
+    final auth = _receiveBiometricAuth;
+    if (auth == null || auth.isExpired) {
+      clearReceiveBiometricAuth();
+      return false;
+    }
+    if (auth.intentId == null || auth.transferSessionId != null) {
+      return false;
+    }
+    if (peerIp == null || auth.peerIp == null || auth.peerIp != peerIp) {
+      return false;
+    }
+    if (auth.senderFingerprint != null &&
+        auth.senderFingerprint != senderFingerprint) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<BiometricAuthToken> _requireBiometricAuthToken() async {
+    final l10n = resolveAppLocalizations(_settingsService.localeCode);
+    final token = await BiometricService().authenticateWithToken(
+      localizedReason: l10n.biometricAuthReason,
+    );
+    if (token == null) {
+      throw BiometricAuthFailedError(l10n.biometricAuthFailed);
+    }
+    return token;
+  }
+
+  Future<bool> _ensureReceiveBiometricAuthorized({
+    required String sessionId,
+    required bool isTransferSession,
+  }) async {
+    final peerIp = _pendingApprovalSnapshot?.senderIp ?? _receiveSenderIp;
+    final senderFingerprint = _pendingApprovalSnapshot?.senderFingerprint ??
+        _receiveSenderFingerprint;
+    if (isTransferSession &&
+        _canReuseReceiveBiometricAuthForTransfer(
+          peerIp: peerIp,
+          senderFingerprint: senderFingerprint,
+        )) {
+      _receiveBiometricAuth!.transferSessionId = sessionId;
+      return true;
+    }
+
+    clearReceiveBiometricAuth();
+    final l10n = resolveAppLocalizations(_settingsService.localeCode);
+    final token = await BiometricService().authenticateWithToken(
+      localizedReason: l10n.biometricAuthReason,
+    );
+    if (token == null) {
+      return false;
+    }
+    _receiveBiometricAuth = _ReceiveBiometricAuthorization(
+      token: token,
+      peerIp: peerIp,
+      senderFingerprint: senderFingerprint,
+      intentId: isTransferSession ? null : sessionId,
+      transferSessionId: isTransferSession ? sessionId : null,
+      expiresAt: DateTime.now().add(_receiveBiometricAuthTtl),
+    );
+    return true;
+  }
+
+  void _rejectApprovalAfterBiometricFailure(String sessionId) {
+    final waiter = _approvalWaiters.remove(sessionId);
+    if (waiter != null && !waiter.isCompleted) {
+      waiter.complete(false);
+    }
+    _localSendServer?.receiveController.cancelSession(sessionId);
+    _localSendServer?.clearPeerReservation();
+    clearReceiveBiometricAuth();
+    _awaitingUserApproval = false;
+    _pendingApprovalSnapshot = null;
+    _authorizedReceiveSessionId = null;
+    if (_currentReceiveSessionId == sessionId) {
+      _currentReceiveSessionId = null;
+      _receiveSenderAlias = null;
+      _pendingReceiveTotalBytes = null;
+      _clearReceiveSenderInfo();
+    }
+    final l10n = resolveAppLocalizations(_settingsService.localeCode);
+    _updateSyncStatus(SyncStatus.failed, l10n.biometricAuthFailed, 0.0);
+  }
 
   /// 用户批准指定会话的接收请求（显式绑定 UI 核验的 [sessionId]）
-  void approveIncoming(String sessionId) {
+  Future<bool> approveIncoming(String sessionId) async {
     final trimmedId = sessionId.trim();
-    if (trimmedId.isEmpty ||
+    if (_approvalAuthInFlight ||
+        trimmedId.isEmpty ||
         !_awaitingUserApproval ||
         _currentReceiveSessionId != trimmedId) {
       AppLogger.w(
         '忽略无效或不匹配的审批批准请求: sessionId=$trimmedId current=$_currentReceiveSessionId awaiting=$_awaitingUserApproval',
         source: 'NoteSyncService',
       );
-      return;
+      return false;
     }
     final waiter = _approvalWaiters[trimmedId];
     if (waiter == null || waiter.isCompleted) {
-      return;
+      return false;
     }
-    _approvalWaiters.remove(trimmedId);
     final isTransferSession =
         _localSendServer?.receiveController.getSession(trimmedId) != null;
+
+    if (_settingsService.requireBiometricForHidden) {
+      _approvalAuthInFlight = true;
+      bool authorized;
+      try {
+        authorized = await _ensureReceiveBiometricAuthorized(
+          sessionId: trimmedId,
+          isTransferSession: isTransferSession,
+        );
+      } finally {
+        _approvalAuthInFlight = false;
+      }
+
+      if (!_awaitingUserApproval ||
+          _currentReceiveSessionId != trimmedId ||
+          !identical(_approvalWaiters[trimmedId], waiter) ||
+          waiter.isCompleted) {
+        clearReceiveBiometricAuth();
+        return false;
+      }
+
+      if (!authorized) {
+        _rejectApprovalAfterBiometricFailure(trimmedId);
+        return false;
+      }
+    }
+
+    _approvalWaiters.remove(trimmedId);
     if (isTransferSession) {
       _authorizedReceiveSessionId = trimmedId;
     } else {
@@ -434,6 +607,7 @@ class NoteSyncService extends ChangeNotifier {
     _pendingApprovalSnapshot = null;
     waiter.complete(true);
     notifyListeners();
+    return true;
   }
 
   /// 用户拒绝接收（传入 [sessionId] 时强制核验与当前待批会话一致）
@@ -458,6 +632,7 @@ class NoteSyncService extends ChangeNotifier {
       }
       _localSendServer?.receiveController.cancelSession(targetSid);
       _localSendServer?.clearPeerReservation();
+      clearReceiveBiometricAuth();
       _awaitingUserApproval = false;
       _pendingApprovalSnapshot = null;
       _authorizedReceiveSessionId = null;
@@ -471,6 +646,7 @@ class NoteSyncService extends ChangeNotifier {
         0.0,
       );
     } else {
+      clearReceiveBiometricAuth();
       _pendingApprovalSnapshot = null;
       _authorizedReceiveSessionId = null;
       _localSendServer?.clearPeerReservation();
@@ -489,6 +665,7 @@ class NoteSyncService extends ChangeNotifier {
       if (!waiter.isCompleted) waiter.complete(false);
     }
     _approvalWaiters.clear();
+    clearReceiveBiometricAuth();
     _awaitingUserApproval = false;
     _pendingApprovalSnapshot = null;
     _authorizedReceiveSessionId = null;
@@ -878,7 +1055,16 @@ class NoteSyncService extends ChangeNotifier {
     }
   }
 
-  Future<void> setSkipSyncConfirmation(bool value) async {
+  Future<void> setSkipSyncConfirmation(
+    bool value, {
+    BiometricAuthToken? authToken,
+  }) async {
+    if (value && _settingsService.requireBiometricForHidden) {
+      if (authToken == null || !authToken.consume()) {
+        final freshToken = await _requireBiometricAuthToken();
+        freshToken.consume();
+      }
+    }
     await _settingsService.setSyncSkipConfirm(value);
     notifyListeners();
   }
@@ -954,6 +1140,7 @@ class NoteSyncService extends ChangeNotifier {
     if ((_awaitingUserApproval &&
             (_currentReceiveSessionId == sessionId || hadPendingWaiter)) ||
         isActiveIntentAwaitingPrepare) {
+      clearReceiveBiometricAuth();
       _awaitingUserApproval = false;
       _pendingApprovalSnapshot = null;
       _authorizedReceiveSessionId = null;
@@ -973,6 +1160,9 @@ class NoteSyncService extends ChangeNotifier {
     if (waiter != null && !waiter.isCompleted) {
       waiter.complete(false);
     }
+    if (_receiveBiometricAuth?.intentId == intentId) {
+      clearReceiveBiometricAuth();
+    }
     if (_currentReceiveSessionId == intentId &&
         !_mergeInFlight &&
         _syncStatus != SyncStatus.merging &&
@@ -991,6 +1181,9 @@ class NoteSyncService extends ChangeNotifier {
     if (_authorizedReceiveSessionId == sessionId) {
       _authorizedReceiveSessionId = null;
     }
+    if (_receiveBiometricAuth?.transferSessionId == sessionId) {
+      clearReceiveBiometricAuth();
+    }
     if (_pendingApprovalSnapshot?.sessionId == sessionId) {
       _pendingApprovalSnapshot = null;
     }
@@ -1007,6 +1200,7 @@ class NoteSyncService extends ChangeNotifier {
       final rc = _localSendServer?.receiveController;
       rc?.cancelSession(targetSid);
       _localSendServer?.clearPeerReservation();
+      clearReceiveBiometricAuth();
       _authorizedReceiveSessionId = null;
       _pendingApprovalSnapshot = null;
       _currentReceiveSessionId = null;
@@ -1090,6 +1284,18 @@ class NoteSyncService extends ChangeNotifier {
       _authorizedReceiveSessionId = null;
     }
 
+    BiometricAuthToken? sessionAuthToken;
+    final pendingAuth = _receiveBiometricAuth;
+    if (pendingAuth != null) {
+      final normalizedSid = sessionId?.trim() ?? '';
+      if (normalizedSid.isNotEmpty &&
+          pendingAuth.transferSessionId == normalizedSid &&
+          !pendingAuth.isExpired) {
+        sessionAuthToken = pendingAuth.token;
+      }
+      clearReceiveBiometricAuth();
+    }
+
     _mergeInFlight = true;
     final mergeCancelToken = lfm.CancelToken();
     _mergeCancelToken = mergeCancelToken;
@@ -1106,6 +1312,7 @@ class NoteSyncService extends ChangeNotifier {
         clearExisting: false,
         cancelToken: mergeCancelToken,
         sourceDevice: 'P2P同步',
+        authToken: sessionAuthToken,
         onProgress: (current, total) {
           final progress = 0.1 + (current / total) * 0.8;
           _updateSyncStatus(
@@ -1144,6 +1351,7 @@ class NoteSyncService extends ChangeNotifier {
         _mergeCancelToken = null;
       }
       _mergeInFlight = false;
+      clearReceiveBiometricAuth();
       if (sessionId != null && _currentReceiveSessionId == sessionId) {
         _currentReceiveSessionId = null;
         _receiveSenderAlias = null;
@@ -1319,6 +1527,7 @@ class NoteSyncService extends ChangeNotifier {
 
   @override
   void dispose() {
+    clearReceiveBiometricAuth();
     // 清理LocalSend资源
     _localSendServer?.stop();
     _localSendProvider?.dispose();
@@ -1596,6 +1805,27 @@ class NoteSyncService extends ChangeNotifier {
   @visibleForTesting
   void debugHandleReceiveProgress(int received, int total) =>
       _handleReceiveProgress(received, total);
+}
+
+/// 绑定单次局域网接收会话的生物识别凭据（从 sync-intent 延续到紧随其后的 prepare-upload / upload，单次消费即失效）。
+class _ReceiveBiometricAuthorization {
+  final BiometricAuthToken token;
+  final String? peerIp;
+  final String? senderFingerprint;
+  final String? intentId;
+  String? transferSessionId;
+  final DateTime expiresAt;
+
+  _ReceiveBiometricAuthorization({
+    required this.token,
+    required this.peerIp,
+    required this.senderFingerprint,
+    required this.intentId,
+    required this.transferSessionId,
+    required this.expiresAt,
+  });
+
+  bool get isExpired => DateTime.now().isAfter(expiresAt);
 }
 
 /// 速度样本（用于滑动窗口平均）
