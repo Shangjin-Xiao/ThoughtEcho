@@ -408,14 +408,23 @@ class NoteSyncService extends ChangeNotifier {
         },
         onApprovalCancelled: _cancelIncomingApproval,
         onMediaManifestRequested: () async {
-          if (_settingsService.requireBiometricForHidden &&
-              !_hasValidIntentBiometricAuth()) {
+          final requireBiometric = _settingsService.requireBiometricForHidden;
+          final authSnapshot = _receiveBiometricAuth;
+          if (requireBiometric && !_hasValidIntentBiometricAuth()) {
             final l10n = resolveAppLocalizations(_settingsService.localeCode);
             throw BiometricAuthFailedError(l10n.biometricAuthFailed);
           }
           final appDir = await getApplicationDocumentsDirectory();
           final mediaDirPath = p.join(appDir.path, 'media');
-          return await scanMediaManifestInIsolate(mediaDirPath);
+          final manifest = await scanMediaManifestInIsolate(mediaDirPath);
+          if (_settingsService.requireBiometricForHidden &&
+              (!_hasValidIntentBiometricAuth() ||
+                  (requireBiometric &&
+                      !identical(_receiveBiometricAuth, authSnapshot)))) {
+            final l10n = resolveAppLocalizations(_settingsService.localeCode);
+            throw BiometricAuthFailedError(l10n.biometricAuthFailed);
+          }
+          return manifest;
         },
       );
       final actualPort = _localSendServer!.port;

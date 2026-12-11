@@ -687,13 +687,11 @@ class ReceiveController {
       );
 
       if (onSessionFileReceived != null || onFileReceived != null) {
-        if (onSessionFileReceived != null) {
-          onSessionFileReceived!(sessionId, tempFile.path);
-        } else {
-          onFileReceived!(tempFile.path);
-        }
+        final dynamic callbackResult = onSessionFileReceived != null
+            ? onSessionFileReceived!(sessionId, tempFile.path)
+            : onFileReceived!(tempFile.path);
         final cleanupDir = uploadTempDir;
-        Future.delayed(const Duration(seconds: 30), () async {
+        Future<void> deleteTempDir() async {
           try {
             if (await cleanupDir.exists()) {
               await cleanupDir.delete(recursive: true);
@@ -706,7 +704,19 @@ class ReceiveController {
               source: 'LocalSend',
             );
           }
-        });
+        }
+
+        if (callbackResult is Future) {
+          unawaited(
+            callbackResult
+                .catchError((Object _, StackTrace __) {})
+                .whenComplete(deleteTempDir),
+          );
+        } else {
+          unawaited(
+            Future.delayed(const Duration(seconds: 30), deleteTempDir),
+          );
+        }
       } else {
         // No receiver callback to consume tempFile; clean up immediately.
         if (await uploadTempDir.exists()) {
