@@ -63,6 +63,13 @@ class SchemaValidationAdapter {
       throw StateError('数据库结构不完整，缺少索引: $missingIndexes');
     }
 
+    final retiredIndexes = DatabaseSchemaDefinitions.retiredIndexNames
+        .where(indexNames.contains)
+        .toSet();
+    if (retiredIndexes.isNotEmpty) {
+      throw StateError('数据库包含已退役索引: $retiredIndexes');
+    }
+
     logDebug('数据库schema验证通过');
   }
 }
@@ -127,6 +134,9 @@ class SchemaRepairAdapter {
       return null;
     }
     if (!DatabaseSchemaDefinitions.requiredIndexNames.every(indexes.contains)) {
+      return null;
+    }
+    if (DatabaseSchemaDefinitions.retiredIndexNames.any(indexes.contains)) {
       return null;
     }
 
@@ -225,6 +235,7 @@ class SchemaRepairAdapter {
       );
     }
 
+    await _definitions.dropRetiredIndexes(executor);
     await _definitions.ensureCurrentIndexes(executor);
     await _definitions.ensureQuoteTagsTable(executor);
     await _definitions.ensureQuoteTombstonesTable(executor);

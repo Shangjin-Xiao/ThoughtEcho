@@ -200,6 +200,11 @@ class SchemaVersionAdapters {
       description: 'add quotes.ext_attributes',
       apply: _upgradeToV22,
     ),
+    SchemaVersionAdapter(
+      version: 23,
+      description: 'replace idx_quotes_is_deleted with partial trash index',
+      apply: _upgradeToV23,
+    ),
   ];
 
   Future<void> _upgradeToV2(Transaction transaction) => transaction.execute(
@@ -450,6 +455,14 @@ class SchemaVersionAdapters {
         'ALTER TABLE quotes ADD COLUMN ${DatabaseSchemaDefinitions.extAttributesColumn} TEXT',
       );
     }
+  }
+
+  Future<void> _upgradeToV23(Transaction transaction) async {
+    await transaction.execute('DROP INDEX IF EXISTS idx_quotes_is_deleted');
+    await transaction.execute(
+      'CREATE INDEX IF NOT EXISTS idx_quotes_trash_deleted_at '
+      'ON quotes(deleted_at DESC) WHERE is_deleted = 1',
+    );
   }
 
   Future<bool> _hasColumn(

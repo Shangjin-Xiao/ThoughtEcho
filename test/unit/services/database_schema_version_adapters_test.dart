@@ -649,6 +649,47 @@ void main() {
     });
 
     test(
+        'v23 drops idx_quotes_is_deleted and creates partial idx_quotes_trash_deleted_at',
+        () async {
+      await database.execute(
+        'CREATE TABLE quotes (id TEXT PRIMARY KEY, is_deleted INTEGER DEFAULT 0, deleted_at TEXT)',
+      );
+      await database.execute(
+        'CREATE INDEX idx_quotes_is_deleted ON quotes(is_deleted)',
+      );
+      final adapterV23 =
+          schemaAdapters.adapters.firstWhere((a) => a.version == 23);
+
+      await database.transaction((txn) async {
+        await adapterV23.apply(txn);
+      });
+
+      Future<void> assertV23Applied() async {
+        final retired = await database.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_quotes_is_deleted'",
+        );
+        expect(retired, isEmpty);
+
+        final partial = await database.rawQuery(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_quotes_trash_deleted_at'",
+        );
+        expect(partial, hasLength(1));
+        expect(
+          partial.first['sql'] as String,
+          contains('WHERE is_deleted = 1'),
+        );
+      }
+
+      await assertV23Applied();
+
+      // Idempotency re-run must not throw and must keep the partial index intact
+      await database.transaction((txn) async {
+        await adapterV23.apply(txn);
+      });
+      await assertV23Applied();
+    });
+
+    test(
         'SchemaRepairAdapter fast path, backfill, and bounded planner optimize respect PRAGMA query_only = ON on steady-state databases',
         () async {
       final lifecycle = DatabaseSchemaLifecycle.standard();

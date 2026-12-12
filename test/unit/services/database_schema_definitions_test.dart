@@ -24,7 +24,7 @@ void main() {
 
   group('DatabaseSchemaDefinitions Constants & Pure Functions', () {
     test('schemaVersion is defined and positive', () {
-      expect(DatabaseSchemaDefinitions.schemaVersion, equals(22));
+      expect(DatabaseSchemaDefinitions.schemaVersion, equals(23));
     });
 
     test('poiNameColumn and extAttributesColumn constants', () {
@@ -88,6 +88,18 @@ void main() {
       expect(
         DatabaseSchemaDefinitions.requiredIndexNames,
         equals(statementIndexNames),
+      );
+      expect(
+        DatabaseSchemaDefinitions.requiredIndexNames,
+        contains('idx_quotes_trash_deleted_at'),
+      );
+      expect(
+        DatabaseSchemaDefinitions.requiredIndexNames,
+        isNot(contains('idx_quotes_is_deleted')),
+      );
+      expect(
+        DatabaseSchemaDefinitions.retiredIndexNames,
+        contains('idx_quotes_is_deleted'),
       );
     });
 
