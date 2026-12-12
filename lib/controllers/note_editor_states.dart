@@ -427,7 +427,7 @@ class NoteEditorMetadataState extends ChangeNotifier {
         _showLocation = initialQuote?.location != null ||
             (initialQuote?.latitude != null && initialQuote?.longitude != null),
         _showWeather = initialQuote?.weather != null,
-        _initialSnapshot = _MetadataSnapshot.fromQuote(
+        _initialSnapshot = NoteEditorMetadataSnapshot.fromQuote(
           initialQuote,
           author: initialQuote?.sourceAuthor ?? initialAuthor ?? '',
           work: initialQuote?.sourceWork ?? initialWork ?? '',
@@ -441,7 +441,7 @@ class NoteEditorMetadataState extends ChangeNotifier {
   final TextEditingController authorController;
   final TextEditingController workController;
   final TextEditingController tagSearchController = TextEditingController();
-  _MetadataSnapshot _initialSnapshot;
+  NoteEditorMetadataSnapshot _initialSnapshot;
 
   List<String> _selectedTagIds;
   String? _selectedColorHex;
@@ -667,26 +667,30 @@ class NoteEditorMetadataState extends ChangeNotifier {
     notifyListeners();
   }
 
-  _MetadataSnapshot _buildCurrentSnapshot() {
-    return _MetadataSnapshot(
+  NoteEditorMetadataSnapshot _buildCurrentSnapshot() {
+    return NoteEditorMetadataSnapshot.fromValues(
       author: author,
       work: work,
-      tagIds: Set<String>.from(_selectedTagIds),
+      tagIds: _selectedTagIds,
       colorHex: _selectedColorHex,
-      location: _showLocation ? _location : null,
-      latitude: _showLocation ? _latitude : null,
-      longitude: _showLocation ? _longitude : null,
-      poiName: _showLocation ? _poiName : null,
-      weather: _showWeather ? _weather : null,
-      temperature: _showWeather ? _temperature : null,
+      location: _location,
+      latitude: _latitude,
+      longitude: _longitude,
+      poiName: _poiName,
+      weather: _weather,
+      temperature: _temperature,
       aiAnalysis: _currentAiAnalysis,
+      showLocation: _showLocation,
+      showWeather: _showWeather,
     );
   }
 
-  Object captureSnapshotToken() => _buildCurrentSnapshot();
+  NoteEditorMetadataSnapshot captureSnapshot() => _buildCurrentSnapshot();
+
+  Object captureSnapshotToken() => captureSnapshot();
 
   void commitSnapshotToken(Object token) {
-    if (token is _MetadataSnapshot) {
+    if (token is NoteEditorMetadataSnapshot) {
       _initialSnapshot = token;
     }
   }
@@ -696,11 +700,20 @@ class NoteEditorMetadataState extends ChangeNotifier {
     _initialSnapshot = _buildCurrentSnapshot();
   }
 
-  bool hasChanges({required bool isExistingNote}) {
-    final current = _buildCurrentSnapshot();
-    return current.differsFrom(
+  bool hasChangesForSnapshot(
+    NoteEditorMetadataSnapshot snapshot, {
+    required bool isExistingNote,
+  }) {
+    return snapshot.differsFrom(
       _initialSnapshot,
       compareLocationAndWeather: isExistingNote,
+    );
+  }
+
+  bool hasChanges({required bool isExistingNote}) {
+    return hasChangesForSnapshot(
+      _buildCurrentSnapshot(),
+      isExistingNote: isExistingNote,
     );
   }
 
@@ -798,22 +811,61 @@ class NoteEditorMediaState extends ChangeNotifier {
   }
 }
 
-class _MetadataSnapshot {
-  const _MetadataSnapshot({
+/// Immutable snapshot of editor metadata used for dirty checks, draft
+/// fingerprints, and draft payload serialization.
+class NoteEditorMetadataSnapshot {
+  const NoteEditorMetadataSnapshot({
     required this.author,
     required this.work,
     required this.tagIds,
+    required Set<String> tagIdSet,
     required this.colorHex,
     required this.location,
     required this.latitude,
     required this.longitude,
+    required this.draftLatitude,
+    required this.draftLongitude,
     required this.poiName,
     required this.weather,
     required this.temperature,
     required this.aiAnalysis,
-  });
+  }) : _tagIdSet = tagIdSet;
 
-  factory _MetadataSnapshot.fromQuote(
+  factory NoteEditorMetadataSnapshot.fromValues({
+    required String author,
+    required String work,
+    required Iterable<String> tagIds,
+    required String? colorHex,
+    required String? location,
+    required double? latitude,
+    required double? longitude,
+    required String? poiName,
+    required String? weather,
+    required String? temperature,
+    required String? aiAnalysis,
+    required bool showLocation,
+    required bool showWeather,
+  }) {
+    final frozenTagIds = List<String>.unmodifiable(tagIds);
+    return NoteEditorMetadataSnapshot(
+      author: author,
+      work: work,
+      tagIds: frozenTagIds,
+      tagIdSet: Set<String>.unmodifiable(frozenTagIds),
+      colorHex: colorHex,
+      location: showLocation ? location : null,
+      latitude: showLocation ? latitude : null,
+      longitude: showLocation ? longitude : null,
+      draftLatitude: (showLocation || showWeather) ? latitude : null,
+      draftLongitude: (showLocation || showWeather) ? longitude : null,
+      poiName: showLocation ? poiName : null,
+      weather: showWeather ? weather : null,
+      temperature: showWeather ? temperature : null,
+      aiAnalysis: aiAnalysis,
+    );
+  }
+
+  factory NoteEditorMetadataSnapshot.fromQuote(
     Quote? quote, {
     required String author,
     required String work,
@@ -821,42 +873,50 @@ class _MetadataSnapshot {
     required bool showLocation,
     required bool showWeather,
   }) {
-    return _MetadataSnapshot(
+    return NoteEditorMetadataSnapshot.fromValues(
       author: author,
       work: work,
-      tagIds: Set<String>.from(tagIds),
+      tagIds: tagIds,
       colorHex: quote?.colorHex,
-      location: showLocation ? quote?.location : null,
-      latitude: showLocation ? quote?.latitude : null,
-      longitude: showLocation ? quote?.longitude : null,
-      poiName: showLocation ? quote?.poiName : null,
-      weather: showWeather ? quote?.weather : null,
-      temperature: showWeather ? quote?.temperature : null,
+      location: quote?.location,
+      latitude: quote?.latitude,
+      longitude: quote?.longitude,
+      poiName: quote?.poiName,
+      weather: quote?.weather,
+      temperature: quote?.temperature,
       aiAnalysis: quote?.aiAnalysis,
+      showLocation: showLocation,
+      showWeather: showWeather,
     );
   }
 
   final String author;
   final String work;
-  final Set<String> tagIds;
+  final List<String> tagIds;
+  final Set<String> _tagIdSet;
   final String? colorHex;
   final String? location;
   final double? latitude;
   final double? longitude;
+  final double? draftLatitude;
+  final double? draftLongitude;
   final String? poiName;
   final String? weather;
   final String? temperature;
   final String? aiAnalysis;
 
-  _MetadataSnapshot copyWith({String? aiAnalysis}) {
-    return _MetadataSnapshot(
+  NoteEditorMetadataSnapshot copyWith({String? aiAnalysis}) {
+    return NoteEditorMetadataSnapshot(
       author: author,
       work: work,
       tagIds: tagIds,
+      tagIdSet: _tagIdSet,
       colorHex: colorHex,
       location: location,
       latitude: latitude,
       longitude: longitude,
+      draftLatitude: draftLatitude,
+      draftLongitude: draftLongitude,
       poiName: poiName,
       weather: weather,
       temperature: temperature,
@@ -864,13 +924,29 @@ class _MetadataSnapshot {
     );
   }
 
+  Map<String, dynamic> toDraftMetadataFields() {
+    return {
+      'author': author,
+      'work': work,
+      'tagIds': tagIds,
+      'colorHex': colorHex,
+      'location': location,
+      'poiName': poiName,
+      'latitude': draftLatitude,
+      'longitude': draftLongitude,
+      'weather': weather,
+      'temperature': temperature,
+      'aiAnalysis': aiAnalysis,
+    };
+  }
+
   bool differsFrom(
-    _MetadataSnapshot other, {
+    NoteEditorMetadataSnapshot other, {
     required bool compareLocationAndWeather,
   }) {
     if (author != other.author ||
         work != other.work ||
-        !setEquals(tagIds, other.tagIds) ||
+        !setEquals(_tagIdSet, other._tagIdSet) ||
         colorHex != other.colorHex ||
         aiAnalysis != other.aiAnalysis) {
       return true;
@@ -887,19 +963,23 @@ class _MetadataSnapshot {
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
-    return other is _MetadataSnapshot &&
-        !differsFrom(other, compareLocationAndWeather: true);
+    return other is NoteEditorMetadataSnapshot &&
+        !differsFrom(other, compareLocationAndWeather: true) &&
+        draftLatitude == other.draftLatitude &&
+        draftLongitude == other.draftLongitude;
   }
 
   @override
   int get hashCode => Object.hash(
         author,
         work,
-        Object.hashAllUnordered(tagIds),
+        Object.hashAllUnordered(_tagIdSet),
         colorHex,
         location,
         latitude,
         longitude,
+        draftLatitude,
+        draftLongitude,
         poiName,
         weather,
         temperature,

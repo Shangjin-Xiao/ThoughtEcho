@@ -1498,6 +1498,75 @@ void main() {
       state.dispose();
       metadata.dispose();
     });
+
+    test(
+        'NoteEditorMetadataSnapshot freezes draft payload fields independently of subsequent live edits',
+        () {
+      final metadata = NoteEditorMetadataState(
+        initialAuthor: 'Author A',
+        initialWork: 'Work A',
+        initialTagIds: const ['tag-a'],
+      );
+      metadata.updateLocation(
+        location: 'City A',
+        latitude: 31.2,
+        longitude: 121.5,
+        poiName: 'Park A',
+        show: false,
+      );
+      metadata.updateWeather(
+        weather: 'sunny',
+        temperature: '22°C',
+        show: true,
+      );
+      metadata.captureInitialSnapshot();
+
+      final snapshotA = metadata.captureSnapshot();
+      expect(
+        metadata.hasChangesForSnapshot(snapshotA, isExistingNote: true),
+        isFalse,
+      );
+
+      // Mutate live metadata after capturing snapshotA
+      metadata.setAuthor('Author B');
+      metadata.setWork('Work B');
+      metadata.toggleTag('tag-b', selected: true);
+      metadata.setSelectedColorHex('#FF0000');
+      metadata.updateWeather(
+        weather: 'rainy',
+        temperature: '15°C',
+        show: true,
+      );
+
+      final fieldsA = snapshotA.toDraftMetadataFields();
+      expect(fieldsA['author'], 'Author A');
+      expect(fieldsA['work'], 'Work A');
+      expect(fieldsA['tagIds'], ['tag-a']);
+      expect(() => (fieldsA['tagIds'] as List<String>).add('x'),
+          throwsUnsupportedError);
+      expect(fieldsA['colorHex'], isNull);
+      // showLocation is false, showWeather is true -> location hidden, coords kept for weather
+      expect(fieldsA['location'], isNull);
+      expect(fieldsA['poiName'], isNull);
+      expect(fieldsA['latitude'], 31.2);
+      expect(fieldsA['longitude'], 121.5);
+      expect(fieldsA['weather'], 'sunny');
+      expect(fieldsA['temperature'], '22°C');
+
+      // Snapshot A remains distinct from live snapshot B
+      final snapshotB = metadata.captureSnapshot();
+      expect(snapshotA == snapshotB, isFalse);
+      expect(
+        metadata.hasChangesForSnapshot(snapshotA, isExistingNote: true),
+        isFalse,
+      );
+      expect(
+        metadata.hasChangesForSnapshot(snapshotB, isExistingNote: true),
+        isTrue,
+      );
+
+      metadata.dispose();
+    });
   });
 }
 

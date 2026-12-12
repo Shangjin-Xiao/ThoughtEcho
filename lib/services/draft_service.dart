@@ -37,6 +37,9 @@ class DraftService {
   int _debugDeleteDraftCallCount = 0;
 
   @visibleForTesting
+  Future<void> Function()? debugBeforeSaveDraftHook;
+
+  @visibleForTesting
   int get debugSaveDraftCallCount => _debugSaveDraftCallCount;
 
   @visibleForTesting
@@ -101,6 +104,7 @@ class DraftService {
       _legacyMigrationAttemptedInSession = false;
       _debugSaveDraftCallCount = 0;
       _debugDeleteDraftCallCount = 0;
+      debugBeforeSaveDraftHook = null;
       if (db != null && db.isOpen) {
         try {
           await db.close();
@@ -449,8 +453,12 @@ class DraftService {
   }
 
   /// 保存草稿
-  Future<void> saveDraft(String id, Map<String, dynamic> data) {
+  Future<void> saveDraft(String id, Map<String, dynamic> data) async {
     _debugSaveDraftCallCount++;
+    final hook = debugBeforeSaveDraftHook;
+    if (hook != null) {
+      await hook();
+    }
     return _withDbLock(() async {
       try {
         final db = await _ensureDatabaseAndMigrated();

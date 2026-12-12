@@ -79,6 +79,10 @@ class NoteFullEditorPage extends StatefulWidget {
   @visibleForTesting
   static int debugBuildCount = 0;
 
+  /// 测试辅助：在草稿异步序列化阶段挂起，用于验证并发编辑与撤销竞态
+  @visibleForTesting
+  static Future<void> Function()? debugOnDraftSerializeHook;
+
   const NoteFullEditorPage({
     super.key,
     required this.initialContent,

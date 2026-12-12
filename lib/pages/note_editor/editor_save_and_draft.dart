@@ -99,11 +99,12 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
 
     final hasUnsavedChanges = _hasUnsavedChanges();
     if (!hasUnsavedChanges) {
-      if (!_editorState.hasPersistedDraft) {
+      if (!_editorState.hasPersistedDraft &&
+          !_editorState.hasActiveDraftSaves) {
         _editorState.cancelPendingDraftTimer();
         return;
       }
-      // 存在已持久化草稿且内容已回退至干净基线：防抖到期后清理陈旧草稿
+      // 存在已持久化草稿或在途草稿保存且内容已回退至干净基线：防抖到期后清理陈旧草稿
       _editorState.scheduleDraftSave(
         const Duration(seconds: 2),
         _saveDraft,
@@ -111,10 +112,11 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
       return;
     }
 
-    final metadataSnapshot = _metadataState.captureSnapshotToken();
-    if (_editorState.matchesPersistedDraftFingerprint(
-      metadataSnapshot: metadataSnapshot,
-    )) {
+    final metadataSnapshot = _metadataState.captureSnapshot();
+    if (!_editorState.hasActiveDraftSaves &&
+        _editorState.matchesPersistedDraftFingerprint(
+          metadataSnapshot: metadataSnapshot,
+        )) {
       _editorState.cancelPendingDraftTimer();
       return;
     }
@@ -142,17 +144,22 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
 
     final hasUnsavedChanges = _hasUnsavedChanges();
     if (!hasUnsavedChanges) {
-      if (_editorState.hasPersistedDraft) {
+      if (_editorState.hasActiveDraftSaves) {
+        await _editorState.waitForActiveDraftSaves();
+      }
+      if (!_isDraftSaveValid(snapshotGen)) return;
+      if (!_hasUnsavedChanges() && _editorState.hasPersistedDraft) {
         await _deleteDraftKey(key);
       }
       return;
     }
 
-    final metadataSnapshot = _metadataState.captureSnapshotToken();
-    if (_editorState.matchesPersistedDraftFingerprint(
-      draftStorageKey: key,
-      metadataSnapshot: metadataSnapshot,
-    )) {
+    final metadataSnapshot = _metadataState.captureSnapshot();
+    if (!_editorState.hasActiveDraftSaves &&
+        _editorState.matchesPersistedDraftFingerprint(
+          draftStorageKey: key,
+          metadataSnapshot: metadataSnapshot,
+        )) {
       return;
     }
 
@@ -162,8 +169,13 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
     // 只有用户实际编写了正文内容才保存草稿
     // 自动添加的天气、位置、标签等不应该触发草稿保存
     if (plainText.isEmpty) {
-      // 如果正文为空，仅在存在已持久化草稿时执行删除
-      if (_editorState.hasPersistedDraft) {
+      // 如果正文为空，仅在存在已持久化草稿或在途保存时等待并执行删除
+      if (_editorState.hasActiveDraftSaves) {
+        await _editorState.waitForActiveDraftSaves();
+      }
+      if (!_isDraftSaveValid(snapshotGen)) return;
+      if (_editorState.controller.document.toPlainText().trim().isEmpty &&
+          _editorState.hasPersistedDraft) {
         await _deleteDraftKey(key);
       }
       return;
@@ -176,7 +188,8 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
       if (!_isDraftSaveValid(snapshotGen)) return;
 
       final baseQuote = _editorState.fullInitialQuote ?? widget.initialQuote;
-      final hasMetadataChanges = _metadataState.hasChanges(
+      final hasMetadataChanges = _metadataState.hasChangesForSnapshot(
+        metadataSnapshot,
         isExistingNote: baseQuote != null,
       );
 
@@ -187,29 +200,32 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
       );
 
       final deltaJson = await _getDocumentContentSafely(docSnapshot);
+      final serializeHook = NoteFullEditorPage.debugOnDraftSerializeHook;
+      if (serializeHook != null) {
+        await serializeHook();
+      }
 
       if (!_isDraftSaveValid(snapshotGen)) return;
+
+      // 异步序列化期间用户已撤销回干净基线或清空正文：中止写盘并按需清理旧草稿
+      final docChangedDuringSerialize =
+          _editorState.documentVersion != docSnapshot.version;
+      if (!_hasUnsavedChanges() ||
+          (docChangedDuringSerialize &&
+              _editorState.controller.document.toPlainText().trim().isEmpty)) {
+        if (_editorState.hasPersistedDraft) {
+          await _deleteDraftKey(key);
+        }
+        if (!_hasUnsavedChanges() && !_editorState.hasPersistedDraft) {
+          _editorState.cancelPendingDraftTimer();
+        }
+        return;
+      }
 
       final payload = {
         'deltaContent': deltaJson,
         'plainText': plainText,
-        'author': _metadataState.authorController.text,
-        'work': _metadataState.workController.text,
-        'tagIds': _metadataState.selectedTagIds,
-        'colorHex': _metadataState.selectedColorHex,
-        'location':
-            _metadataState.showLocation ? _metadataState.location : null,
-        'poiName': _metadataState.showLocation ? _metadataState.poiName : null,
-        'latitude': (_metadataState.showLocation || _metadataState.showWeather)
-            ? _metadataState.latitude
-            : null,
-        'longitude': (_metadataState.showLocation || _metadataState.showWeather)
-            ? _metadataState.longitude
-            : null,
-        'weather': _metadataState.showWeather ? _metadataState.weather : null,
-        'temperature':
-            _metadataState.showWeather ? _metadataState.temperature : null,
-        'aiAnalysis': _metadataState.currentAiAnalysis,
+        ...metadataSnapshot.toDraftMetadataFields(),
         'date': baseQuote?.date,
         'timestamp': DateTime.now().toIso8601String(),
         'hasUserContent': hasUserContent,
@@ -225,6 +241,22 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
         metadataSnapshot: metadataSnapshot,
         expectedSessionGeneration: snapshotGen,
       );
+
+      // 若写盘期间用户已撤销回干净基线或清空正文，立即清理刚落盘的陈旧草稿，避免已撤销草稿复活
+      final docChangedDuringSave =
+          _editorState.documentVersion != docSnapshot.version;
+      if (_isDraftSaveValid(snapshotGen) &&
+          (!_hasUnsavedChanges() ||
+              (docChangedDuringSave &&
+                  _editorState.controller.document
+                      .toPlainText()
+                      .trim()
+                      .isEmpty))) {
+        await _deleteDraftKey(key);
+        if (!_hasUnsavedChanges() && !_editorState.hasPersistedDraft) {
+          _editorState.cancelPendingDraftTimer();
+        }
+      }
     } catch (e) {
       logDebug('保存草稿失败: $e');
     } finally {
