@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderAnimatedSize;
@@ -815,6 +816,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
   }
 
   Widget _buildQuoteContentSection({
+    required BuildContext context,
     required Quote quote,
     required bool isExpanded,
     required Color primaryTextColor,
@@ -822,123 +824,118 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     required bool paperRulesDisabled,
     required AppLocalizations l10n,
     required QuoteCardSettings cardSettings,
+    required double contentMaxWidth,
   }) {
+    final innerTheme = Theme.of(context);
+    final contentStyle = QuoteItemWidget.collapsedContentStyle(
+      innerTheme,
+      primaryTextColor,
+    );
+    final needsExpansion = _needsExpansionForLayout(
+      context,
+      quote,
+      contentStyle,
+      contentMaxWidth,
+    );
+    final String mediaStyle = cardSettings.mediaStyle;
+    // 「可展开」和「正文被裁了」是两件事：带媒体的笔记一律可展开，正文却
+    // 常常一个字都没少。提示遮罩按后者画，短笔记才不会被一条模糊带压住。
+    final bool textTruncated = needsExpansion &&
+        QuoteContent.collapsedTextTruncatedForLayout(
+          context: context,
+          quote: quote,
+          style: contentStyle,
+          maxWidth: contentMaxWidth,
+          mediaStyle: mediaStyle,
+          prioritizeBoldContent: cardSettings.prioritizeBoldContent,
+        );
+    // 「短到不用折叠」不等于「展开」：短卡片仍然是列表卡片，应该走
+    // QuoteContent 的轻量预览而不是 QuillEditor。只有用户真的双击展开了，
+    // 才需要完整的富文本渲染。
+    final showFullContent = isExpanded;
+    // 只算一次，同时喂给正文栈和动画层：两处一旦给出不同答案，
+    // AnimatedSize 与 AnimatedSwitcher 的挂载就会错配。
+    final bool canToggle = needsExpansion || isExpanded;
+
+    // 折叠提示优先**并进来源行**，不自己占一整行。
+    //
+    // 提示是右对齐的一小行灰字，来源行是左对齐的一行灰字，两者从来不会
+    // 争同一段横向空间；分成两行等于为了几个字多撑出一整行的高度，而这条
+    // 卡片本来就是「内容多到放不下」的那种，最不该再浪费纵向空间。
+    //
+    // 没有来源的笔记仍然走自己的提示行（`_buildQuoteContentStack` 里那条）：
+    // 硬凑一行空的来源出来，反而比提示自己占一行还高。
+    final String? sourceLine = _sourceLineFor(quote);
+    final bool showHint = textTruncated && !isExpanded;
+    final bool hintInSourceRow = showHint && sourceLine != null;
+
+    final contentChild = _buildQuoteContentStack(
+      canToggle: canToggle,
+      quote: quote,
+      showFullContent: showFullContent,
+      needsExpansion: needsExpansion,
+      textTruncated: textTruncated && !hintInSourceRow,
+      isExpanded: isExpanded,
+      contentStyle: contentStyle,
+      innerTheme: innerTheme,
+      l10n: l10n,
+      cardSettings: cardSettings,
+      contentMaxWidth: contentMaxWidth,
+    );
+
+    final animatedContent = _buildAnimatedQuoteContent(
+      innerTheme: innerTheme,
+      child: contentChild,
+      canToggle: canToggle,
+    );
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 8, 4, 8),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final innerTheme = Theme.of(context);
-          // 空闲预热要用和这里完全相同的宽度和样式去暖缓存，
-          // 见 [QuoteItemWidget.lastCollapsedContentWidth]。
-          QuoteItemWidget.lastCollapsedContentWidth = constraints.maxWidth;
-          final contentStyle = QuoteItemWidget.collapsedContentStyle(
-            innerTheme,
-            primaryTextColor,
-          );
-          final needsExpansion = _needsExpansionForLayout(
-            context,
-            quote,
-            contentStyle,
-            constraints.maxWidth,
-          );
-          final String mediaStyle = cardSettings.mediaStyle;
-          // 「可展开」和「正文被裁了」是两件事：带媒体的笔记一律可展开，正文却
-          // 常常一个字都没少。提示遮罩按后者画，短笔记才不会被一条模糊带压住。
-          final bool textTruncated = needsExpansion &&
-              QuoteContent.collapsedTextTruncatedForLayout(
-                context: context,
-                quote: quote,
-                style: contentStyle,
-                maxWidth: constraints.maxWidth,
-                mediaStyle: mediaStyle,
-                prioritizeBoldContent: cardSettings.prioritizeBoldContent,
-              );
-          // 「短到不用折叠」不等于「展开」：短卡片仍然是列表卡片，应该走
-          // QuoteContent 的轻量预览而不是 QuillEditor。只有用户真的双击展开了，
-          // 才需要完整的富文本渲染。
-          final showFullContent = isExpanded;
-          // 只算一次，同时喂给正文栈和动画层：两处一旦给出不同答案，
-          // AnimatedSize 与 AnimatedSwitcher 的挂载就会错配。
-          final bool canToggle = needsExpansion || isExpanded;
-
-          // 折叠提示优先**并进来源行**，不自己占一整行。
-          //
-          // 提示是右对齐的一小行灰字，来源行是左对齐的一行灰字，两者从来不会
-          // 争同一段横向空间；分成两行等于为了几个字多撑出一整行的高度，而这条
-          // 卡片本来就是「内容多到放不下」的那种，最不该再浪费纵向空间。
-          //
-          // 没有来源的笔记仍然走自己的提示行（`_buildQuoteContentStack` 里那条）：
-          // 硬凑一行空的来源出来，反而比提示自己占一行还高。
-          final String? sourceLine = _sourceLineFor(quote);
-          final bool showHint = textTruncated && !isExpanded;
-          final bool hintInSourceRow = showHint && sourceLine != null;
-
-          final contentChild = _buildQuoteContentStack(
-            canToggle: canToggle,
-            quote: quote,
-            showFullContent: showFullContent,
-            needsExpansion: needsExpansion,
-            textTruncated: textTruncated && !hintInSourceRow,
-            isExpanded: isExpanded,
-            contentStyle: contentStyle,
-            innerTheme: innerTheme,
-            l10n: l10n,
-            cardSettings: cardSettings,
-          );
-
-          final animatedContent = _buildAnimatedQuoteContent(
-            innerTheme: innerTheme,
-            child: contentChild,
-            canToggle: canToggle,
-          );
-
-          return GestureDetector(
-            key: widget.foldToggleGuideKey ??
-                const ValueKey('quote_item.double_tap_region'),
-            behavior: HitTestBehavior.translucent,
-            onDoubleTap: needsExpansion
-                ? () => _handleDoubleTap(
-                      isExpanded,
-                      canExpand: needsExpansion,
-                    )
-                : null,
-            // 纸张横线**只画在正文这一块**，不铺满整张卡片。
-            //
-            // 铺满整卡时横线会穿过日期天气行、图片、标签胶囊和按钮行，而且相位对不上：
-            // 线从卡片顶边开始等距排，正文却从头部行下面才开始，于是每一行字都骑在
-            // 线的中腰上——看着就是「卡片背了一张格子图」。间距等于行高只解决了
-            // 行与行之间不漂移，解决不了整体相位。
-            //
-            // 画在正文块上，横线第一条正好落在第一行的行底（painter 从
-            // topInset + spacing 起画，而正文首行的行盒顶就是 y=0），后面每一条都
-            // 落在行与行之间。圆角传 zero：这里已经在卡片的圆角裁切之内了。
-            // 正文里的图片和展开蒙层都画在 painter 之上，会自然盖住横线。
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // 纸张横线只裹正文，不裹来源行：来源行的行高和正文不是一套，
-                // 横线接着往下画会和它错位。
-                if (paperRulesDisabled)
-                  animatedContent
-                else
-                  PaperRuleBackground(
-                    borderRadius: BorderRadius.zero,
-                    child: animatedContent,
-                  ),
-                if (sourceLine != null || hintInSourceRow)
-                  _buildSourceRow(
-                    sourceLine: sourceLine,
-                    showHint: hintInSourceRow,
-                    rowMaxWidth: constraints.maxWidth,
-                    innerTheme: innerTheme,
-                    secondaryTextColor: secondaryTextColor,
-                    l10n: l10n,
-                  ),
-              ],
-            ),
-          );
-        },
+      child: GestureDetector(
+        key: widget.foldToggleGuideKey ??
+            const ValueKey('quote_item.double_tap_region'),
+        behavior: HitTestBehavior.translucent,
+        onDoubleTap: needsExpansion
+            ? () => _handleDoubleTap(
+                  isExpanded,
+                  canExpand: needsExpansion,
+                )
+            : null,
+        // 纸张横线**只画在正文这一块**，不铺满整张卡片。
+        //
+        // 铺满整卡时横线会穿过日期天气行、图片、标签胶囊和按钮行，而且相位对不上：
+        // 线从卡片顶边开始等距排，正文却从头部行下面才开始，于是每一行字都骑在
+        // 线的中腰上——看着就是「卡片背了一张格子图」。间距等于行高只解决了
+        // 行与行之间不漂移，解决不了整体相位。
+        //
+        // 画在正文块上，横线第一条正好落在第一行的行底（painter 从
+        // topInset + spacing 起画，而正文首行的行盒顶就是 y=0），后面每一条都
+        // 落在行与行之间。圆角传 zero：这里已经在卡片的圆角裁切之内了。
+        // 正文里的图片和展开蒙层都画在 painter 之上，会自然盖住横线。
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // 纸张横线只裹正文，不裹来源行：来源行的行高和正文不是一套，
+            // 横线接着往下画会和它错位。
+            if (paperRulesDisabled)
+              animatedContent
+            else
+              PaperRuleBackground(
+                borderRadius: BorderRadius.zero,
+                child: animatedContent,
+              ),
+            if (sourceLine != null || hintInSourceRow)
+              _buildSourceRow(
+                sourceLine: sourceLine,
+                showHint: hintInSourceRow,
+                rowMaxWidth: contentMaxWidth,
+                innerTheme: innerTheme,
+                secondaryTextColor: secondaryTextColor,
+                l10n: l10n,
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1021,6 +1018,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     required ThemeData innerTheme,
     required AppLocalizations l10n,
     required QuoteCardSettings cardSettings,
+    required double contentMaxWidth,
   }) {
     final Widget quoteContent = QuoteContent(
       quote: quote,
@@ -1029,6 +1027,9 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
       needsExpansionOverride: needsExpansion,
       collapseRichTextSemantics: true,
       cardSettings: cardSettings,
+      availableWidth: contentMaxWidth.isFinite && contentMaxWidth > 0
+          ? contentMaxWidth
+          : null,
     );
 
     // canToggle 由调用方给：不可展开的卡片正文永远不会在折叠态和展开态之间
@@ -1218,6 +1219,67 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
   /// 标签条容不下时才退回滚动视图的余量。
   static const double _tagStripFitMargin = 4.0;
 
+  /// 卡片内层各区块统一的左右水平内边距（每侧 4px，两侧共 8px）。
+  static const double _sectionHorizontalPadding = 4.0;
+
+  /// 标签条左侧固定占位：标签图标 16 + 间距 6。
+  static const double _tagStripLeftFixedWidth = 16.0 + 6.0;
+
+  /// 心形按钮与更多按钮之间的间距。
+  static const double _actionButtonsGap = 4.0;
+
+  /// 回收站操作按钮最小触控宽度、水平内边距、按钮间距与保守安全边际。
+  static const double _trashButtonMinWidth = 64.0;
+  static const double _trashButtonHorizontalPadding = 32.0;
+  static const double _trashButtonsGap = 8.0;
+  static const double _trashButtonSafetyMargin = 8.0;
+
+  /// 按内容区可用宽度算术推导底部标签条净可用宽度，省去标签条内部的 [LayoutBuilder]。
+  double _computeTagStripAvailableWidth({
+    required BuildContext context,
+    required ThemeData theme,
+    required AppLocalizations l10n,
+    required double contentMaxWidth,
+  }) {
+    if (!contentMaxWidth.isFinite) return double.infinity;
+
+    final double rightFixedWidth;
+    if (widget.isTrashMode) {
+      final buttonTextStyle = theme.textTheme.labelLarge ?? const TextStyle();
+      final deleteTextWidth = _measureSingleLineTextWidth(
+        context,
+        l10n.permanentlyDelete,
+        buttonTextStyle,
+        countAsHeader: false,
+      );
+      final restoreTextWidth = _measureSingleLineTextWidth(
+        context,
+        l10n.restore,
+        buttonTextStyle,
+        countAsHeader: false,
+      );
+      final deleteButtonWidth = math.max(
+        _trashButtonMinWidth,
+        deleteTextWidth + _trashButtonHorizontalPadding,
+      );
+      final restoreButtonWidth = math.max(
+        _trashButtonMinWidth,
+        restoreTextWidth + _trashButtonHorizontalPadding,
+      );
+      rightFixedWidth = deleteButtonWidth +
+          _trashButtonsGap +
+          restoreButtonWidth +
+          _trashButtonSafetyMargin;
+    } else {
+      rightFixedWidth = widget.onFavorite != null
+          ? _favoriteButtonSize + _actionButtonsGap + _moreButtonSize
+          : _moreButtonSize;
+    }
+
+    return (contentMaxWidth - _tagStripLeftFixedWidth - rightFixedWidth)
+        .clamp(0.0, double.infinity);
+  }
+
   /// 标签胶囊的文字样式，转发到 [QuoteItemWidget._tagChipTextStyle]。
   TextStyle? _tagChipTextStyle(
     ThemeData theme,
@@ -1245,6 +1307,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     required AppLocalizations l10n,
     required Color baseContentColor,
     required Color secondaryTextColor,
+    required double availableWidth,
   }) {
     // 对标签进行排序：优先显示匹配筛选条件的标签
     final sortedTagIds = _getSortedTagIds(
@@ -1354,28 +1417,24 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
       );
     }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final row = Row(mainAxisSize: MainAxisSize.min, children: chips);
-        final bool fits = canEstimate &&
-            constraints.maxWidth.isFinite &&
-            estimatedWidth + _tagStripFitMargin <= constraints.maxWidth;
-        if (!fits) {
-          return SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            physics: const BouncingScrollPhysics(),
-            child: row,
-          );
-        }
-        // 估宽万一偏小也只是裁掉一截，不会撞 RenderFlex 溢出。
-        return ClipRect(
-          child: OverflowBox(
-            alignment: AlignmentDirectional.centerStart,
-            maxWidth: double.infinity,
-            child: row,
-          ),
-        );
-      },
+    final row = Row(mainAxisSize: MainAxisSize.min, children: chips);
+    final bool fits = canEstimate &&
+        availableWidth.isFinite &&
+        estimatedWidth + _tagStripFitMargin <= availableWidth;
+    if (!fits) {
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        child: row,
+      );
+    }
+    // 估宽万一偏小也只是裁掉一截，不会撞 RenderFlex 溢出。
+    return ClipRect(
+      child: OverflowBox(
+        alignment: AlignmentDirectional.centerStart,
+        maxWidth: double.infinity,
+        child: row,
+      ),
     );
   }
 
@@ -1655,6 +1714,129 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     AppSnackBar.success(context, l10n.copiedToClipboard);
   }
 
+  /// 卡片头部日期、地点与天气行，直接复用卡片根部算出的 [contentMaxWidth]。
+  Widget _buildHeaderMetadataRow({
+    required BuildContext context,
+    required Quote quote,
+    required String formattedDate,
+    required String? locationText,
+    required String? weatherText,
+    required TextStyle headerDateStyle,
+    required TextStyle headerMetaStyle,
+    required Color iconColor,
+    required double contentMaxWidth,
+  }) {
+    final bool hasLocationText = locationText != null;
+    final bool hasWeatherText = weatherText != null;
+    final bool hasMetaText = hasLocationText || hasWeatherText;
+    final double dateWidth = _measureSingleLineTextWidth(
+      context,
+      formattedDate,
+      headerDateStyle,
+    );
+    double metaWidth = 0;
+
+    if (hasLocationText) {
+      metaWidth += 14 + 2;
+      metaWidth += _measureSingleLineTextWidth(
+        context,
+        locationText,
+        headerMetaStyle,
+      );
+    }
+    if (hasLocationText && hasWeatherText) {
+      metaWidth += 8;
+    }
+    if (hasWeatherText) {
+      metaWidth += 14 + 2;
+      metaWidth += _measureSingleLineTextWidth(
+        context,
+        weatherText,
+        headerMetaStyle,
+      );
+    }
+
+    final double compactWidth = dateWidth + (hasMetaText ? 12 + metaWidth : 0);
+
+    Widget buildDate() => Text(
+          formattedDate,
+          maxLines: 1,
+          softWrap: false,
+          style: headerDateStyle,
+        );
+
+    Widget buildMeta() => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (hasLocationText) ...[
+              ExcludeSemantics(
+                child: Icon(
+                  Icons.location_on,
+                  size: 14,
+                  color: iconColor,
+                ),
+              ),
+              const SizedBox(width: 2),
+              Text(
+                locationText,
+                maxLines: 1,
+                softWrap: false,
+                style: headerMetaStyle,
+              ),
+            ],
+            if (hasLocationText && hasWeatherText) const SizedBox(width: 8),
+            if (hasWeatherText) ...[
+              ExcludeSemantics(
+                child: Icon(
+                  _getWeatherIcon(quote.weather!),
+                  size: 14,
+                  color: iconColor,
+                ),
+              ),
+              const SizedBox(width: 2),
+              Text(
+                weatherText,
+                maxLines: 1,
+                softWrap: false,
+                style: headerMetaStyle,
+              ),
+            ],
+          ],
+        );
+
+    if (compactWidth <= contentMaxWidth) {
+      return Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Flexible(child: buildDate()),
+          if (hasMetaText) ...[
+            const SizedBox(width: 12),
+            buildMeta(),
+          ],
+        ],
+      );
+    }
+
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            buildDate(),
+            if (hasMetaText) ...[
+              const SizedBox(width: 12),
+              buildMeta(),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1769,280 +1951,197 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     );
     final cardChild = Padding(
       padding: const EdgeInsets.all(12), // 减少内边距从16到12
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // --- Trash Metadata Row ---
-          if (widget.isTrashMode)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-              child: Row(
-                children: [
-                  ExcludeSemantics(
-                    child: Icon(
-                      Icons.auto_delete_outlined,
-                      size: 16,
-                      color: theme.colorScheme.error,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    widget.trashRemainingDaysText ?? '',
-                    style: theme.textTheme.labelMedium
-                        ?.copyWith(color: theme.colorScheme.error),
-                  ),
-                  const Spacer(),
-                  Text(
-                    widget.trashDeletedAtText ?? '',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: secondaryTextColor,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final double contentMaxWidth = constraints.maxWidth.isFinite
+              ? (constraints.maxWidth - _sectionHorizontalPadding * 2)
+                  .clamp(0.0, double.infinity)
+              : double.infinity;
+          // 空闲预热要用和这里完全相同的宽度和样式去暖缓存，
+          // 见 [QuoteItemWidget.lastCollapsedContentWidth]。
+          QuoteItemWidget.lastCollapsedContentWidth = contentMaxWidth;
 
-          // 头部日期显示
-          Padding(
-            padding: EdgeInsets.fromLTRB(
-              4,
-              0,
-              4,
-              formattedEditedAt != null ? 2 : 8,
-            ),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final bool hasLocationText = locationText != null;
-                final bool hasWeatherText = weatherText != null;
-                final bool hasMetaText = hasLocationText || hasWeatherText;
-                final double dateWidth = _measureSingleLineTextWidth(
-                  context,
-                  formattedDate,
-                  headerDateStyle,
-                );
-                double metaWidth = 0;
-
-                if (hasLocationText) {
-                  metaWidth += 14 + 2;
-                  metaWidth += _measureSingleLineTextWidth(
-                    context,
-                    locationText,
-                    headerMetaStyle,
-                  );
-                }
-                if (hasLocationText && hasWeatherText) {
-                  metaWidth += 8;
-                }
-                if (hasWeatherText) {
-                  metaWidth += 14 + 2;
-                  metaWidth += _measureSingleLineTextWidth(
-                    context,
-                    weatherText,
-                    headerMetaStyle,
-                  );
-                }
-
-                final double compactWidth =
-                    dateWidth + (hasMetaText ? 12 + metaWidth : 0);
-
-                Widget buildDate() => Text(
-                      formattedDate,
-                      maxLines: 1,
-                      softWrap: false,
-                      style: headerDateStyle,
-                    );
-
-                Widget buildMeta() => Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (hasLocationText) ...[
-                          ExcludeSemantics(
-                            child: Icon(
-                              Icons.location_on,
-                              size: 14,
-                              color: iconColor,
-                            ),
-                          ),
-                          const SizedBox(width: 2),
-                          Text(
-                            locationText,
-                            maxLines: 1,
-                            softWrap: false,
-                            style: headerMetaStyle,
-                          ),
-                        ],
-                        if (hasLocationText && hasWeatherText)
-                          const SizedBox(width: 8),
-                        if (hasWeatherText) ...[
-                          ExcludeSemantics(
-                            child: Icon(
-                              _getWeatherIcon(quote.weather!),
-                              size: 14,
-                              color: iconColor,
-                            ),
-                          ),
-                          const SizedBox(width: 2),
-                          Text(
-                            weatherText,
-                            maxLines: 1,
-                            softWrap: false,
-                            style: headerMetaStyle,
-                          ),
-                        ],
-                      ],
-                    );
-
-                if (compactWidth <= constraints.maxWidth) {
-                  return Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    crossAxisAlignment: CrossAxisAlignment.start,
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // --- Trash Metadata Row ---
+              if (widget.isTrashMode)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                  child: Row(
                     children: [
-                      Flexible(child: buildDate()),
-                      if (hasMetaText) ...[
-                        const SizedBox(width: 12),
-                        buildMeta(),
-                      ],
+                      ExcludeSemantics(
+                        child: Icon(
+                          Icons.auto_delete_outlined,
+                          size: 16,
+                          color: theme.colorScheme.error,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        widget.trashRemainingDaysText ?? '',
+                        style: theme.textTheme.labelMedium
+                            ?.copyWith(color: theme.colorScheme.error),
+                      ),
+                      const Spacer(),
+                      Text(
+                        widget.trashDeletedAtText ?? '',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: secondaryTextColor,
+                        ),
+                      ),
                     ],
-                  );
-                }
-
-                return Align(
-                  alignment: Alignment.centerLeft,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        buildDate(),
-                        if (hasMetaText) ...[
-                          const SizedBox(width: 12),
-                          buildMeta(),
-                        ],
-                      ],
-                    ),
                   ),
-                );
-              },
-            ),
-          ),
-          if (formattedEditedAt != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
-              child: Text(
-                formattedEditedAt,
-                // labelSmall（11sp 黑体）而不是 bodySmall 再压到 10：10sp 的中文
-                // 宋体只剩一团灰。它是时间戳，不承担任何风格识别。
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: secondaryTextColor.withValues(alpha: 0.82),
+                ),
+
+              // 头部日期显示
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  4,
+                  0,
+                  4,
+                  formattedEditedAt != null ? 2 : 8,
+                ),
+                child: _buildHeaderMetadataRow(
+                  context: context,
+                  quote: quote,
+                  formattedDate: formattedDate,
+                  locationText: locationText,
+                  weatherText: weatherText,
+                  headerDateStyle: headerDateStyle,
+                  headerMetaStyle: headerMetaStyle,
+                  iconColor: iconColor,
+                  contentMaxWidth: contentMaxWidth,
                 ),
               ),
-            ),
-
-          _buildQuoteContentSection(
-            quote: quote,
-            isExpanded: isExpanded,
-            primaryTextColor: primaryTextColor,
-            secondaryTextColor: secondaryTextColor,
-            paperRulesDisabled: visualEffectsDisabled,
-            l10n: l10n,
-            cardSettings: cardSettings,
-          ),
-
-          // 来源行画在 `_buildQuoteContentSection` 里面，不在这里：折叠提示要和它
-          // 并成一行（见那边的说明），而「正文是否真的被截断」只有内容区的
-          // `LayoutBuilder` 里才量得出来。
-
-          // 底部工具栏 - 标签、心形和更多按钮在同一行
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
-            child: Row(
-              children: [
-                if (quote.tagIds.isNotEmpty) ...[
-                  ExcludeSemantics(
-                    child: Icon(
-                      Icons.label_outline,
-                      size: 16,
-                      color: iconColor,
+              if (formattedEditedAt != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
+                  child: Text(
+                    formattedEditedAt,
+                    // labelSmall（11sp 黑体）而不是 bodySmall 再压到 10：10sp 的中文
+                    // 宋体只剩一团灰。它是时间戳，不承担任何风格识别。
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: secondaryTextColor.withValues(alpha: 0.82),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: SizedBox(
-                      height: 32,
-                      child: _buildTagStrip(
-                        theme: theme,
-                        l10n: l10n,
-                        baseContentColor: baseContentColor,
-                        secondaryTextColor: secondaryTextColor,
+                ),
+
+              _buildQuoteContentSection(
+                context: context,
+                quote: quote,
+                isExpanded: isExpanded,
+                primaryTextColor: primaryTextColor,
+                secondaryTextColor: secondaryTextColor,
+                paperRulesDisabled: visualEffectsDisabled,
+                l10n: l10n,
+                cardSettings: cardSettings,
+                contentMaxWidth: contentMaxWidth,
+              ),
+
+              // 来源行画在 `_buildQuoteContentSection` 里面，不在这里：折叠提示要和它
+              // 并成一行（见那边的说明），并且复用同一次测算得到的正文截断判定。
+
+              // 底部工具栏 - 标签、心形和更多按钮在同一行
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
+                child: Row(
+                  children: [
+                    if (quote.tagIds.isNotEmpty) ...[
+                      ExcludeSemantics(
+                        child: Icon(
+                          Icons.label_outline,
+                          size: 16,
+                          color: iconColor,
+                        ),
                       ),
-                    ),
-                  ),
-                ] else ...[
-                  const Expanded(child: SizedBox.shrink()),
-                ],
-
-                if (widget.isTrashMode) ...[
-                  TextButton(
-                    onPressed: widget.trashActionsEnabled
-                        ? widget.onPermanentlyDelete
-                        : null,
-                    style: TextButton.styleFrom(
-                      foregroundColor: theme.colorScheme.error,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                    ),
-                    child: Text(l10n.permanentlyDelete),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.tonal(
-                    onPressed:
-                        widget.trashActionsEnabled ? widget.onRestore : null,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: theme.colorScheme.secondaryContainer,
-                      foregroundColor: theme.colorScheme.onSecondaryContainer,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                    ),
-                    child: Text(l10n.restore),
-                  ),
-                ],
-
-                // 心形按钮与更多按钮共用一层 Material：墨水层是按 Material 挂的，
-                // 一张卡片两个按钮不需要两层。
-                if (!widget.isTrashMode)
-                  Material(
-                    color: Colors.transparent,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (widget.onFavorite != null) ...[
-                          _buildFavoriteButton(
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: SizedBox(
+                          height: 32,
+                          child: _buildTagStrip(
                             theme: theme,
                             l10n: l10n,
-                            iconColor: iconColor,
-                            cardColor: cardColor,
+                            baseContentColor: baseContentColor,
+                            secondaryTextColor: secondaryTextColor,
+                            availableWidth: _computeTagStripAvailableWidth(
+                              context: context,
+                              theme: theme,
+                              l10n: l10n,
+                              contentMaxWidth: contentMaxWidth,
+                            ),
                           ),
-                          const SizedBox(width: 4),
-                        ],
-                        _CardActionButton(
-                          key: widget.moreButtonGuideKey, // 功能引导 key
-                          size: _moreButtonSize,
-                          shape: BoxShape.circle,
-                          semanticsLabel: l10n.moreOptions,
-                          hoverTooltip: _showsHoverTooltips(theme)
-                              ? l10n.moreOptions
-                              : null,
-                          // 菜单按**按钮**的位置弹，不是按整张卡片，见 [_CardActionButton.onTap]。
-                          onTap: (buttonContext) =>
-                              _showMoreMenu(buttonContext, l10n),
-                          child: Icon(Icons.more_vert, color: iconColor),
                         ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
+                      ),
+                    ] else ...[
+                      const Expanded(child: SizedBox.shrink()),
+                    ],
+
+                    if (widget.isTrashMode) ...[
+                      TextButton(
+                        onPressed: widget.trashActionsEnabled
+                            ? widget.onPermanentlyDelete
+                            : null,
+                        style: TextButton.styleFrom(
+                          foregroundColor: theme.colorScheme.error,
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                        ),
+                        child: Text(l10n.permanentlyDelete),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonal(
+                        onPressed: widget.trashActionsEnabled
+                            ? widget.onRestore
+                            : null,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: theme.colorScheme.secondaryContainer,
+                          foregroundColor:
+                              theme.colorScheme.onSecondaryContainer,
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                        ),
+                        child: Text(l10n.restore),
+                      ),
+                    ],
+
+                    // 心形按钮与更多按钮共用一层 Material：墨水层是按 Material 挂的，
+                    // 一张卡片两个按钮不需要两层。
+                    if (!widget.isTrashMode)
+                      Material(
+                        color: Colors.transparent,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (widget.onFavorite != null) ...[
+                              _buildFavoriteButton(
+                                theme: theme,
+                                l10n: l10n,
+                                iconColor: iconColor,
+                                cardColor: cardColor,
+                              ),
+                              const SizedBox(width: _actionButtonsGap),
+                            ],
+                            _CardActionButton(
+                              key: widget.moreButtonGuideKey, // 功能引导 key
+                              size: _moreButtonSize,
+                              shape: BoxShape.circle,
+                              semanticsLabel: l10n.moreOptions,
+                              hoverTooltip: _showsHoverTooltips(theme)
+                                  ? l10n.moreOptions
+                                  : null,
+                              // 菜单按**按钮**的位置弹，不是按整张卡片，见 [_CardActionButton.onTap]。
+                              onTap: (buttonContext) =>
+                                  _showMoreMenu(buttonContext, l10n),
+                              child: Icon(Icons.more_vert, color: iconColor),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
     // 纸张横线纹理**不在这一层**：它只画在正文块上（见 _buildQuoteContentSection），

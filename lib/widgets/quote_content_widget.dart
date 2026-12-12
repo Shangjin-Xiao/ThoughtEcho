@@ -32,6 +32,10 @@ class QuoteContent extends StatelessWidget {
   final String? mediaStyle;
   final bool? prioritizeBoldContent;
 
+  /// 外层已测得的可用内容宽度。传入有效正数时折叠富文本分支直接执行排版计划解析，
+  /// 跳过内层 [LayoutBuilder]；未传入或无效时回退至局部测量。
+  final double? availableWidth;
+
   const QuoteContent({
     super.key,
     required this.quote,
@@ -43,6 +47,7 @@ class QuoteContent extends StatelessWidget {
     this.cardSettings,
     this.mediaStyle,
     this.prioritizeBoldContent,
+    this.availableWidth,
   });
 
   /// [paragraphStyle] 由 [QuillThemeTypography.paragraphStyle] 算出：quill 的段落
@@ -986,140 +991,170 @@ class QuoteContent extends StatelessWidget {
               (s) => s.prioritizeBoldContentInCollapse,
             );
 
+        final double? explicitWidth = availableWidth;
+        if (explicitWidth != null &&
+            explicitWidth.isFinite &&
+            explicitWidth > 0) {
+          return _buildCollapsedRichText(
+            context,
+            maxWidth: explicitWidth,
+            mediaStyle: mediaStyle,
+            prioritizeBoldContent: prioritizeBoldContent,
+            needsExpansion: needsExpansion,
+          );
+        }
+
         return LayoutBuilder(
-          builder: (context, constraints) {
-            final layout = _resolveCollapsedLayout(
-              context: context,
-              quote: quote,
-              style: style,
-              maxWidth: constraints.maxWidth,
-              mediaStyle: mediaStyle,
-              prioritizeBoldContent: prioritizeBoldContent,
-            );
-            if (layout == null) {
-              // delta 解不出来（损坏、导入了别家的格式、同步冲突写坏了）时**退回纯
-              // 文本**。旧实现在 `_documentFromDelta` 里也有这条兜底；直接画空的话，
-              // 卡片正文整个消失，而且因为量出来是 0 高，连双击展开都进不去——用户会
-              // 以为笔记内容丢了。
-              return _buildPlainTextContent(
-                context,
-                needsExpansion: needsExpansion,
-              );
-            }
-
-            final media = layout.media;
-            final baseStyle = layout.baseStyle;
-            final boldWeight = layout.boldWeight;
-            final double reserved = layout.thumbnailInset;
-            final bool showThumbnail = reserved > 0;
-            final bool showBanner =
-                mediaStyle == NoteCardMediaStyle.banner && media.hasMedia;
-
-            // 排版计划、盒高、缩略图尺寸都由 `_resolveCollapsedLayout` 一次算好，
-            // 空闲预热走的是同一个函数，滑进来时全是缓存命中。
-            final plan = layout.plan;
-            final double thumbnailSize = layout.thumbnailSize;
-            final double boxHeight =
-                plan.height.clamp(0.0, collapsedContentMaxHeight);
-
-            // 纯媒体笔记（摘掉媒体后一个字都不剩）连正文和间距一起省掉。
-            final bool hasTextContent = !plan.isEmpty && boxHeight > 0;
-
-            // 只有音视频、没有可预览的图片时不装点击手势：否则是个空操作，
-            // 既吞掉卡片自身的交互，又把不可预览的媒体伪装成可点。
-            final VoidCallback? onMediaTap = media.firstImageSource != null
-                ? () => _openMediaPreview(context, media)
-                : null;
-
-            Widget content = hasTextContent
-                ? CollapsedRichText(
-                    plan: plan,
-                    baseStyle: baseStyle,
-                    boldWeight: boldWeight,
-                    onMediaTap: (ref) => _openMediaSource(context, ref.source),
-                  )
-                : const SizedBox.shrink();
-
-            if (hasTextContent) {
-              // 定高裁剪只给真正需要折叠的卡片。短卡片让 `Text.rich` 自然定高：
-              // 测量与渲染之间哪怕只差半个像素，套在短卡片上也会啃掉一截下伸部。
-              if (needsExpansion) {
-                content = _CollapsedContentWrapper(
-                  key: collapsedWrapperKey,
-                  maxHeight: boxHeight,
-                  child: content,
-                );
-              }
-              if (collapseRichTextSemantics) {
-                content = Semantics(
-                  key: const ValueKey('quote_content.rich_text_semantics'),
-                  container: true,
-                  label: quote.content,
-                  child: ExcludeSemantics(child: content),
-                );
-              }
-            }
-
-            if (showBanner) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  CollapsedMediaBanner(media: media, onTap: onMediaTap),
-                  if (hasTextContent) ...[
-                    const SizedBox(height: CollapsedMediaBanner.gap),
-                    content,
-                  ],
-                ],
-              );
-            }
-
-            if (!showThumbnail) {
-              return content;
-            }
-
-            // 一个字都没有的纯图笔记，右侧小图会把整张卡片的左边空成一块白。
-            // 照片就是这条笔记的全部内容，给它一张更大的方图（尺寸由
-            // `_resolveCollapsedLayout` 挑好），居中放。
-            //
-            // **刻意不铺成通栏**：通栏是定高的，`cover` 会把竖版照片裁成顶部
-            // 一条横带（人像只剩半个头），而手机照片竖版居多；解码开销也要贵
-            // 一个量级。方图对各种比例的裁切都更温和，也和用户在设置里选的
-            // 「右侧小图」是同一种东西，只是大一号。
-            if (!hasTextContent) {
-              return Align(
-                alignment: Alignment.center,
-                child: CollapsedMediaThumbnail(
-                  media: media,
-                  onTap: onMediaTap,
-                  size: thumbnailSize,
-                ),
-              );
-            }
-
-            return Row(
-              // 正文比缩略图矮时（媒体摘走后只剩一两行）顶部对齐会在文字下方留出
-              // 一大块空白，这时改成居中；正文更高时仍然顶部对齐。
-              crossAxisAlignment: boxHeight <= thumbnailSize
-                  ? CrossAxisAlignment.center
-                  : CrossAxisAlignment.start,
-              children: [
-                Expanded(child: content),
-                const SizedBox(width: CollapsedMediaThumbnail.gap),
-                CollapsedMediaThumbnail(
-                  media: media,
-                  onTap: onMediaTap,
-                  size: thumbnailSize,
-                ),
-              ],
-            );
-          },
+          builder: (context, constraints) => _buildCollapsedRichText(
+            context,
+            maxWidth: constraints.maxWidth,
+            mediaStyle: mediaStyle,
+            prioritizeBoldContent: prioritizeBoldContent,
+            needsExpansion: needsExpansion,
+          ),
         );
       }
       return _buildRichTextContent(context);
     }
 
     return _buildPlainTextContent(context, needsExpansion: needsExpansion);
+  }
+
+  Widget _buildCollapsedRichText(
+    BuildContext context, {
+    required double maxWidth,
+    required String mediaStyle,
+    required bool prioritizeBoldContent,
+    required bool needsExpansion,
+  }) {
+    final layout = _resolveCollapsedLayout(
+      context: context,
+      quote: quote,
+      style: style,
+      maxWidth: maxWidth,
+      mediaStyle: mediaStyle,
+      prioritizeBoldContent: prioritizeBoldContent,
+    );
+    if (layout == null) {
+      // delta 解不出来（损坏、导入了别家的格式、同步冲突写坏了）时**退回纯
+      // 文本**。旧实现在 `_documentFromDelta` 里也有这条兜底；直接画空的话，
+      // 卡片正文整个消失，而且因为量出来是 0 高，连双击展开都进不去——用户会
+      // 以为笔记内容丢了。
+      return _buildPlainTextContent(
+        context,
+        needsExpansion: needsExpansion,
+      );
+    }
+
+    final media = layout.media;
+    final baseStyle = layout.baseStyle;
+    final boldWeight = layout.boldWeight;
+    final double reserved = layout.thumbnailInset;
+    final bool showThumbnail = reserved > 0;
+    final bool showBanner =
+        mediaStyle == NoteCardMediaStyle.banner && media.hasMedia;
+
+    // 排版计划、盒高、缩略图尺寸都由 `_resolveCollapsedLayout` 一次算好，
+    // 空闲预热走的是同一个函数，滑进来时全是缓存命中。
+    final plan = layout.plan;
+    final double thumbnailSize = layout.thumbnailSize;
+    final double boxHeight = plan.height.clamp(0.0, collapsedContentMaxHeight);
+
+    // 纯媒体笔记（摘掉媒体后一个字都不剩）连正文和间距一起省掉。
+    final bool hasTextContent = !plan.isEmpty && boxHeight > 0;
+
+    // 只有音视频、没有可预览的图片时不装点击手势：否则是个空操作，
+    // 既吞掉卡片自身的交互，又把不可预览的媒体伪装成可点。
+    final VoidCallback? onMediaTap = media.firstImageSource != null
+        ? () => _openMediaPreview(context, media)
+        : null;
+
+    Widget content = hasTextContent
+        ? CollapsedRichText(
+            plan: plan,
+            baseStyle: baseStyle,
+            boldWeight: boldWeight,
+            onMediaTap: (ref) => _openMediaSource(context, ref.source),
+          )
+        : const SizedBox.shrink();
+
+    if (hasTextContent) {
+      // 定高裁剪只给真正需要折叠的卡片。短卡片让 `Text.rich` 自然定高：
+      // 测量与渲染之间哪怕只差半个像素，套在短卡片上也会啃掉一截下伸部。
+      if (needsExpansion) {
+        content = _CollapsedContentWrapper(
+          key: collapsedWrapperKey,
+          maxHeight: boxHeight,
+          child: content,
+        );
+      }
+      if (collapseRichTextSemantics) {
+        content = Semantics(
+          key: const ValueKey('quote_content.rich_text_semantics'),
+          container: true,
+          label: quote.content,
+          child: ExcludeSemantics(child: content),
+        );
+      }
+    }
+
+    if (showBanner) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CollapsedMediaBanner(
+            media: media,
+            onTap: onMediaTap,
+            availableWidth: maxWidth.isFinite && maxWidth > 0 ? maxWidth : null,
+          ),
+          if (hasTextContent) ...[
+            const SizedBox(height: CollapsedMediaBanner.gap),
+            content,
+          ],
+        ],
+      );
+    }
+
+    if (!showThumbnail) {
+      return content;
+    }
+
+    // 一个字都没有的纯图笔记，右侧小图会把整张卡片的左边空成一块白。
+    // 照片就是这条笔记的全部内容，给它一张更大的方图（尺寸由
+    // `_resolveCollapsedLayout` 挑好），居中放。
+    //
+    // **刻意不铺成通栏**：通栏是定高的，`cover` 会把竖版照片裁成顶部
+    // 一条横带（人像只剩半个头），而手机照片竖版居多；解码开销也要贵
+    // 一个量级。方图对各种比例的裁切都更温和，也和用户在设置里选的
+    // 「右侧小图」是同一种东西，只是大一号。
+    if (!hasTextContent) {
+      return Align(
+        alignment: Alignment.center,
+        child: CollapsedMediaThumbnail(
+          media: media,
+          onTap: onMediaTap,
+          size: thumbnailSize,
+        ),
+      );
+    }
+
+    return Row(
+      // 正文比缩略图矮时（媒体摘走后只剩一两行）顶部对齐会在文字下方留出
+      // 一大块空白，这时改成居中；正文更高时仍然顶部对齐。
+      crossAxisAlignment: boxHeight <= thumbnailSize
+          ? CrossAxisAlignment.center
+          : CrossAxisAlignment.start,
+      children: [
+        Expanded(child: content),
+        const SizedBox(width: CollapsedMediaThumbnail.gap),
+        CollapsedMediaThumbnail(
+          media: media,
+          onTap: onMediaTap,
+          size: thumbnailSize,
+        ),
+      ],
+    );
   }
 
   /// 纯文本正文。富文本的 delta 解不出来时也走这里兜底。

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +9,9 @@ import 'package:thoughtecho/models/app_settings.dart';
 import 'package:thoughtecho/models/note_tag.dart';
 import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/services/settings_service.dart';
+import 'package:thoughtecho/utils/delta_media_extractor.dart';
+import 'package:thoughtecho/widgets/note_list/collapsed_media_banner.dart';
+import 'package:thoughtecho/widgets/quote_content_widget.dart';
 import 'package:thoughtecho/widgets/quote_item_widget.dart';
 
 /// 列表卡片的 **element 预算**。
@@ -21,6 +26,12 @@ import 'package:thoughtecho/widgets/quote_item_widget.dart';
 /// 一层 `Tooltip`、一个 `IconButton`、一个 `SingleChildScrollView`，代价要乘以
 /// 首滑要建的三十多张新卡片。真的需要涨，就连同「为什么值得」一起改这里。
 class _FakeSettingsService extends ChangeNotifier implements SettingsService {
+  _FakeSettingsService({
+    this.mediaStyle = NoteCardMediaStyle.thumbnail,
+  });
+
+  final String mediaStyle;
+
   @override
   bool get prioritizeBoldContentInCollapse => false;
 
@@ -40,7 +51,7 @@ class _FakeSettingsService extends ChangeNotifier implements SettingsService {
   String get exportFormat => 'card';
 
   @override
-  String get noteCardMediaStyle => NoteCardMediaStyle.thumbnail;
+  String get noteCardMediaStyle => mediaStyle;
 
   @override
   noSuchMethod(Invocation invocation) =>
@@ -107,10 +118,51 @@ Quote _quote({
       tagIds: tagIds,
     );
 
+int _countLayoutBuildersInSubtree(WidgetTester tester, Finder rootFinder) {
+  var count = 0;
+  void walk(Element element) {
+    if (element.widget is LayoutBuilder) {
+      count++;
+    }
+    element.visitChildren(walk);
+  }
+
+  walk(tester.element(rootFinder));
+  return count;
+}
+
+Quote _richTaggedMediaQuote({required String id}) => Quote(
+      id: id,
+      content: List.filled(8, _longChunk).join('\n'),
+      deltaContent: jsonEncode([
+        for (var i = 0; i < 6; i++) {'insert': '$_longChunk\n'},
+        {
+          'insert': {'image': '/tmp/mock_card_image.jpg'},
+        },
+        {'insert': '\n'},
+      ]),
+      date: DateTime(2025, 6, 21, 9).toIso8601String(),
+      editSource: 'fullscreen',
+      dayPeriod: 'morning',
+      location: '示例省·示例市',
+      weather: 'clear',
+      temperature: '21°C',
+      tagIds: const ['t1', 't2', 't3'],
+    );
+
+final Map<String, NoteTag> _threeTagMap = {
+  't1': NoteTag(id: 't1', name: '标签一'),
+  't2': NoteTag(id: 't2', name: '标签二'),
+  't3': NoteTag(id: 't3', name: '标签三'),
+};
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  tearDown(QuoteItemWidget.clearExpansionCacheForTest);
+  tearDown(() {
+    QuoteContent.clearCacheForTesting();
+    QuoteItemWidget.clearExpansionCacheForTest();
+  });
 
   testWidgets('最小卡片（不可展开、无标签）的 element 数不超预算', (tester) async {
     // 改造前 146。
@@ -147,13 +199,271 @@ void main() {
           content: List.filled(8, _longChunk).join('\n'),
           tagIds: const ['t1', 't2', 't3'],
         ),
-        tagMap: {
-          't1': NoteTag(id: 't1', name: '标签一'),
-          't2': NoteTag(id: 't2', name: '标签二'),
-          't3': NoteTag(id: 't3', name: '标签三'),
-        },
+        tagMap: _threeTagMap,
       ),
       lessThanOrEqualTo(165),
     );
+  });
+
+  for (final mediaStyle in const [
+    NoteCardMediaStyle.thumbnail,
+    NoteCardMediaStyle.banner,
+  ]) {
+    testWidgets(
+      '单张含标签/地点天气/富文本图片卡片（$mediaStyle，折叠态）仅实例化 1 个 LayoutBuilder',
+      (tester) async {
+        await tester.pumpWidget(
+          ChangeNotifierProvider<SettingsService>.value(
+            value: _FakeSettingsService(mediaStyle: mediaStyle),
+            child: MaterialApp(
+              localizationsDelegates: const [
+                AppLocalizations.delegate,
+                GlobalMaterialLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+              ],
+              supportedLocales: AppLocalizations.supportedLocales,
+              locale: const Locale('zh'),
+              home: Scaffold(
+                body: QuoteItemWidget(
+                  quote: _richTaggedMediaQuote(id: 'lb-$mediaStyle-collapsed'),
+                  tagMap: _threeTagMap,
+                  isExpanded: false,
+                  onToggleExpanded: (_) {},
+                  onEdit: () {},
+                  onDelete: () {},
+                  onAskAI: () {},
+                  onFavorite: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          _countLayoutBuildersInSubtree(tester, find.byType(QuoteItemWidget)),
+          1,
+          reason: '$mediaStyle 版式下卡片子树内应仅存在卡片根部唯一 1 个 LayoutBuilder',
+        );
+      },
+    );
+  }
+
+  testWidgets('展开态纯文本多标签卡片与回收站卡片均仅实例化 1 个 LayoutBuilder', (tester) async {
+    for (final isTrashMode in const [false, true]) {
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _FakeSettingsService(),
+          child: MaterialApp(
+            localizationsDelegates: const [
+              AppLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+            ],
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: const Locale('zh'),
+            home: Scaffold(
+              body: QuoteItemWidget(
+                key: ValueKey('expanded-trash-$isTrashMode'),
+                quote: Quote(
+                  id: 'expanded-$isTrashMode',
+                  content: List.filled(8, _longChunk).join('\n'),
+                  date: DateTime(2025, 6, 21, 9).toIso8601String(),
+                  editSource: 'inline',
+                  dayPeriod: 'morning',
+                  location: '示例省·示例市',
+                  weather: 'clear',
+                  temperature: '21°C',
+                  tagIds: const ['t1', 't2', 't3'],
+                ),
+                tagMap: _threeTagMap,
+                isExpanded: !isTrashMode,
+                isTrashMode: isTrashMode,
+                trashDeletedAtText: '2025-06-21',
+                trashRemainingDaysText: '29 天',
+                onToggleExpanded: (_) {},
+                onEdit: () {},
+                onDelete: () {},
+                onAskAI: () {},
+                onFavorite: isTrashMode ? null : () {},
+                onRestore: () {},
+                onPermanentlyDelete: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        _countLayoutBuildersInSubtree(tester, find.byType(QuoteItemWidget)),
+        1,
+        reason: 'isTrashMode=$isTrashMode 下卡片子树内应仅实例化 1 个 LayoutBuilder',
+      );
+    }
+  });
+
+  testWidgets('独立挂载 QuoteContent 与 CollapsedMediaBanner 未传显式宽度时自动回退局部测量',
+      (tester) async {
+    final richQuote = _richTaggedMediaQuote(id: 'standalone-rich');
+    await tester.pumpWidget(
+      ChangeNotifierProvider<SettingsService>.value(
+        value: _FakeSettingsService(mediaStyle: NoteCardMediaStyle.banner),
+        child: MaterialApp(
+          localizationsDelegates: const [
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: Scaffold(
+            body: Column(
+              children: [
+                QuoteContent(
+                  quote: richQuote,
+                  showFullContent: false,
+                ),
+                CollapsedMediaBanner(
+                  media: const DeltaMediaSummary(
+                    firstImageSource: '/tmp/mock_standalone_banner.jpg',
+                    imageCount: 1,
+                    videoCount: 0,
+                    audioCount: 0,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      _countLayoutBuildersInSubtree(tester, find.byType(QuoteContent)),
+      1,
+      reason: '独立 QuoteContent 应回退单层 LayoutBuilder 且不再给内部通栏叠加第二层',
+    );
+    expect(
+      _countLayoutBuildersInSubtree(
+        tester,
+        find.byType(CollapsedMediaBanner).last,
+      ),
+      1,
+      reason: '独立 CollapsedMediaBanner 未传 availableWidth 时应回退单层 LayoutBuilder',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('窄屏、宽屏与大字号下常规卡片、回收站长文案按钮及地图面板容器均无布局溢出', (tester) async {
+    final scenarios = <({
+      double width,
+      double textScale,
+      Locale locale,
+      bool isTrashMode,
+      EdgeInsets hostPadding,
+    })>[
+      (
+        width: 320,
+        textScale: 1.0,
+        locale: const Locale('zh'),
+        isTrashMode: false,
+        hostPadding: EdgeInsets.zero,
+      ),
+      (
+        width: 320,
+        textScale: 1.0,
+        locale: const Locale('zh'),
+        isTrashMode: true,
+        hostPadding: EdgeInsets.zero,
+      ),
+      (
+        width: 360,
+        textScale: 1.4,
+        locale: const Locale('zh'),
+        isTrashMode: false,
+        hostPadding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
+      ),
+      (
+        width: 800,
+        textScale: 1.2,
+        locale: const Locale('en'),
+        isTrashMode: true,
+        hostPadding: EdgeInsets.zero,
+      ),
+    ];
+
+    for (var i = 0; i < scenarios.length; i++) {
+      final s = scenarios[i];
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _FakeSettingsService(),
+          child: MaterialApp(
+            localizationsDelegates: const [
+              AppLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+            ],
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: s.locale,
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: Size(s.width, 800),
+                textScaler: TextScaler.linear(s.textScale),
+              ),
+              child: Scaffold(
+                body: SizedBox(
+                  width: s.width,
+                  child: ListView(
+                    padding: s.hostPadding,
+                    children: [
+                      QuoteItemWidget(
+                        key: ValueKey('responsive-$i'),
+                        quote: Quote(
+                          id: 'resp-$i',
+                          content: '一段用于验证多宿主响应式布局与标签栏退避的测试笔记。',
+                          date: DateTime(2025, 6, 21, 9).toIso8601String(),
+                          editSource: 'inline',
+                          dayPeriod: 'morning',
+                          location: '示例省·示例市·示例区',
+                          weather: 'clear',
+                          temperature: '21°C',
+                          tagIds: const ['t1', 't2', 't3'],
+                        ),
+                        tagMap: _threeTagMap,
+                        isExpanded: false,
+                        isTrashMode: s.isTrashMode,
+                        trashDeletedAtText: '2025-06-21',
+                        trashRemainingDaysText: '29d',
+                        onToggleExpanded: (_) {},
+                        onEdit: () {},
+                        onDelete: () {},
+                        onAskAI: () {},
+                        onFavorite: s.isTrashMode ? null : () {},
+                        onRestore: () {},
+                        onPermanentlyDelete: () {},
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.takeException(),
+        isNull,
+        reason: '场景 #$i (width=${s.width}, scale=${s.textScale}, '
+            'locale=${s.locale}, trash=${s.isTrashMode}) 不应产生布局溢出异常',
+      );
+    }
   });
 }
