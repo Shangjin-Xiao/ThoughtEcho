@@ -1602,6 +1602,44 @@ void main() {
         expect(utcOverviews[sUtc.id]?.messageCount, equals(3));
         expect(utcOverviews[sUtc.id]?.snippet, equals('第三条最新消息'));
 
+        // 同时间戳消息（如迁移/恢复场景）必须严格保持插入顺序（提问在前、回答在后），
+        // 且 getSessionOverviews 选取末尾插入的回答作为最新摘要。
+        final sSameTs = await utcService.createSession(
+          sessionType: 'agent',
+          title: 'Same Timestamp',
+        );
+        final tiedTs = DateTime.utc(2026, 3, 1, 11, 0);
+        await utcService.addMessage(
+          sSameTs.id,
+          ChatMessage(
+            id: 'tied-q',
+            content: '同时间提问',
+            isUser: true,
+            role: 'user',
+            timestamp: tiedTs,
+          ),
+        );
+        await utcService.addMessage(
+          sSameTs.id,
+          ChatMessage(
+            id: 'tied-a',
+            content: '同时间回答',
+            isUser: false,
+            role: 'assistant',
+            timestamp: tiedTs,
+          ),
+        );
+        final tiedMessages = await utcService.getMessages(sSameTs.id);
+        expect(
+          tiedMessages.map((m) => m.id).toList(),
+          equals(<String>['tied-q', 'tied-a']),
+        );
+        final tiedOverviews = await utcService.getSessionOverviews(
+          <String>[sSameTs.id],
+        );
+        expect(tiedOverviews[sSameTs.id]?.messageCount, equals(2));
+        expect(tiedOverviews[sSameTs.id]?.snippet, equals('同时间回答'));
+
         // 2. 混合时间戳库（包含无时区偏移本地 ISO 与规范 UTC 字符串）：验证回退精确排序
         mixedService = ChatSessionService(databasePath: mixedDbPath);
         await mixedService.init();

@@ -491,7 +491,7 @@ class ChatSessionService extends ChangeNotifier {
       'CREATE INDEX IF NOT EXISTS idx_chat_messages_content ON chat_messages(content)',
     );
     await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_chat_messages_session_created ON chat_messages(session_id, created_at DESC)',
+      'CREATE INDEX IF NOT EXISTS idx_chat_messages_session_created ON chat_messages(session_id, created_at ASC)',
     );
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_chat_sessions_pinned_active ON chat_sessions(is_pinned DESC, last_active_at DESC)',
