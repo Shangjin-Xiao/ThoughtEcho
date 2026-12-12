@@ -34,6 +34,7 @@
   <p align="center">
     <a href="README.md"><b>English</b></a> •
     <a href="README_CN.md"><b>简体中文</b></a> •
+    <a href="README.zh-Hant.md"><b>繁體中文</b></a> •
     <a href="README_JA.md"><b>日本語</b></a> •
     <a href="README_KO.md"><b>한국어</b></a> •
     <a href="README.tr.md"><b>Türkçe</b></a> •
@@ -50,7 +51,7 @@
   </p>
 
   <p><sub>Windows: Microsoft Store 권장 (자동 업데이트 지원) · Android: Google Play 권장 (자동 업데이트 지원), <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest">GitHub Releases</a>에서 64비트 APK 다운로드도 가능</sub></p>
-  <p><sub>🌍 <b>다국어 지원:</b> <b>한국어</b>, <b>English</b>, <b>简体中文</b>, <b>日本語</b> 완벽 지원 (독일어, 스페인어, 프랑스어 등 순차 지원 예정)</sub></p>
+  <p><sub>🌍 <b>다국어 지원:</b> <b>한국어</b>, <b>English</b>, <b>简体中文</b>, <b>繁體中文</b>, <b>日本語</b>, <b>Français</b> 완벽 지원 (독일어, 스페인어 등 순차 지원 예정)</sub></p>
 
 </div>
 
@@ -63,12 +64,12 @@
 
 ## 🌟 왜 ThoughtEcho인가요?
 
-- 🔒 **로컬 우선 및 프라이버시 보호**: 모든 데이터는 SQLite와 SharedPreferences로 기기 로컬에 100% 저장되며, API 키 등 민감한 정보는 flutter_secure_storage로 암호화하여 보관합니다. 민감한 노트는 숨김 태그와 생체 인증(지문 / Face ID / Windows Hello)으로 안전하게 보호됩니다. 불필요한 추적이나 강제 클라우드 종속이 없습니다.
-- 💡 **Thoughter AI 에이전트 & 장기 기억**: OpenAI 호환 멀티 AI 아키텍처(OpenAI, DeepSeek, Ollama, Gemini, Claude, OpenRouter, SiliconFlow 등 지원). 세션을 넘나들며 사용자의 글쓰기 성향을 이해하는 자율형 Thoughter 에이전트와 독립 장기 기억 데이터베이스를 탑재했습니다.
-- ✍️ **풍부한 멀티미디어 & 맥락 기록**: Quill 기반의 풍부한 서식과 멀티미디어 첨부(이미지, 오디오, 비디오). 위치, 날씨, 시간대 등 영감이 떠오른 순간의 맥락을 자동으로 기록합니다.
-- 📊 **주기별 인사이트 & 카드 생성**: AI가 생성하는 주간/월간 회고 인사이트, 연간 결산 보고서, 사고 패턴 분석, 원클릭 명언 공유 카드 생성.
-- 🔄 **무설정 멀티 기기 동기화**: LocalSend LAN 직접 고속 전송(mDNS 자동 감지 및 암호화 TLS 전송) 및 유연한 WebDAV 클라우드 백업/복원.
-- 🎨 **감성적인 테마와 타이포그래피**: 독서에 편안함을 주는 수공예 느낌의 「종이와 먹」, 「단아한 서간」 스타일 및 Material 3 동적 색상 팔레트.
+- 🔒 **로컬 우선 및 프라이버시 보호**: 모든 데이터는 SQLite와 SharedPreferences로 기기 로컬에 100% 저장되며, API 키 등 민감한 정보는 `flutter_secure_storage`로 암호화 보관합니다. 민감한 노트는 숨김 태그와 생체 인증(지문 / Face ID / Windows Hello)으로 보호되며, 백업 복원 및 LAN 동기화에도 생체 인증 게이트를 적용합니다. 선택적 원격 측정(Sentry / Aptabase)은 기본적으로 완전히 비활성화되어 있습니다.
+- 💡 **Thoughter AI 에이전트 & 장기 기억**: OpenAI 호환 멀티 프로바이더 AI 아키텍처(Ollama Cloud/로컬, OpenAI, DeepSeek, Gemini, OpenRouter[Claude 등 지원], SiliconFlow 등). 주력/경량 또는 기능별 유연한 모델 할당과 장기 기억·백그라운드 드림 정리(Dreaming)를 지원합니다.
+- ✍️ **풍부한 멀티미디어 & 맥락 기록**: Quill 서식 편집, 멀티미디어 첨부(이미지·라이브 포토·오디오·비디오) 및 데스크톱 단축키 지원. 주변 장소 이름, 위치, 날씨, 시간대 맥락을 자동으로 기록합니다.
+- 🗺️ **지도 추억, 주기별 인사이트 & 카드 생성**: OpenStreetMap 기반 인터랙티브 추억 지도와 마커 클러스터링, 주간/월간/연간 회고 인사이트, 21종 템플릿의 원클릭 AI 공유 카드 생성.
+- 🔄 **무설정 멀티 기기 동기화**: LocalSend LAN 직접 고속 전송(mDNS 자동 감지 및 암호화 TLS 전송) 및 WebDAV 클라우드 동기화로 노트, 미디어, AI 대화 기록 및 활성화된 장기 기억을 매끄럽게 동기화합니다.
+- 🎨 **감성적인 테마와 타이포그래피**: 「종이와 먹」, 「단아한 서간」 스타일(4가지 먹색, 내장 명조체, 테마 연동 커스텀 애니메이션) 및 Material 3 동적 색상 팔레트.
 
 <br>
 
@@ -82,19 +83,19 @@
       <td align="center" width="33%"><b>📊 인사이트 및 보고서</b><br>AI 정기 인사이트, 연간 결산 보고서, 창작 리듬 및 작성 트렌드 심층 분석</td>
     </tr>
     <tr>
-      <td align="center"><b>🏷️ 태그 및 검색</b><br>다중 태그 필터링, 지능형 정렬, 빠른 로컬 SQLite 전문 검색</td>
-      <td align="center" width="33%"><b>🎯 AI 카드 생성</b><br>노트를 아름다운 디자인의 맞춤형 공유 카드로 변환</td>
+      <td align="center"><b>🏷️ 태그, 검색 & 일괄 작업</b><br>다중 태그 필터링, 통합 다중 선택 일괄 작업(태그/복사/PDF/삭제), 빠른 로컬 SQLite 검색</td>
+      <td align="center" width="33%"><b>🎯 AI 카드 생성</b><br>21종의 예술적인 템플릿으로 노트를 아름다운 공유 카드로 변환</td>
       <td align="center"><b>📦 미디어 및 백업 허브</b><br>대용량 파일 스트리밍 청크 처리, ZIP 전체 백업 및 복원, 증분 동기화</td>
     </tr>
     <tr>
-      <td align="center"><b>🌍 맥락 기록</b><br>위치, 날씨, 시간대 등 영감이 머물던 환경 정보 자동 기록</td>
-      <td align="center"><b>🙈 프라이버시 보호</b><br>숨김 태그 + 생체 인증(지문 / Face ID / Windows Hello) 잠금 해제</td>
-      <td align="center"><b>💾 임시 저장 자동화</b><br>실시간 자동 임시 저장 및 충돌 발생 시 즉시 복구로 데이터 보호</td>
+      <td align="center"><b>🗺️ 지도 추억 & 맥락 기록</b><br>주변 장소 선택기, OpenStreetMap 인터랙티브 발자취 지도, 자동 날씨·시간대 기록</td>
+      <td align="center"><b>🙈 프라이버시 보호</b><br>숨김 태그 + 생체 인증(지문 / Face ID / Windows Hello) 잠금 해제 및 복원·동기화 게이트</td>
+      <td align="center"><b>💾 임시 저장 자동화</b><br>실시간 자동 임시 저장, 충돌 복구 및 데스크톱 단축키(Ctrl/Cmd+S)</td>
     </tr>
     <tr>
-      <td align="center"><b>⚡ 빠른 캡처</b><br>스마트 클립보드 감지, 오늘의 한마디(Hitokoto / ZenQuotes / 명언 등), AI 글쓰기 프롬프트</td>
-      <td align="center"><b>🎨 감성 테마 스타일</b><br>「종이와 먹」, 「단아한 서간」 및 Material 3 동적 색상 토큰</td>
-      <td align="center"><b>🔄 멀티 기기 동기화</b><br>LocalSend LAN 고속 직접 전송 + WebDAV 클라우드 백업 및 복원</td>
+      <td align="center"><b>⚡ 빠른 캡처 & 스마트 알림</b><br>클립보드 감지, Android 시스템 발췌, 오늘의 한마디, 알림 바로 즐겨찾기</td>
+      <td align="center"><b>🎨 감성 테마 스타일</b><br>「종이와 먹」, 「단아한 서간」(4종 먹색·내장 명조체), 커스텀 애니메이션 & Material 3</td>
+      <td align="center"><b>🔄 멀티 기기 동기화</b><br>LocalSend LAN 고속 직접 전송 + WebDAV 클라우드 동기화(노트·미디어·AI 대화·장기 기억)</td>
     </tr>
   </table>
 </div>
@@ -116,7 +117,7 @@
     </tr>
     <tr>
       <td align="center"><b>상태 관리</b></td>
-      <td>Provider, GetIt - 반응형 상태 오케스트레이션 및 의존성 주입</td>
+      <td>Provider - 반응형 상태 관리 및 의존성 주입</td>
     </tr>
     <tr>
       <td align="center"><b>로컬 데이터베이스</b></td>
@@ -124,11 +125,15 @@
     </tr>
     <tr>
       <td align="center"><b>리치 텍스트 엔진</b></td>
-      <td>flutter_quill - 이미지, 오디오, 비디오 임베딩을 지원하는 풍부한 타이포그래피</td>
+      <td>flutter_quill - 이미지, 라이브 포토, 오디오, 비디오 임베딩을 지원하는 풍부한 타이포그래피</td>
     </tr>
     <tr>
       <td align="center"><b>AI 아키텍처</b></td>
-      <td>OpenAI 호환 프로토콜 아키텍처 (프리셋: Ollama, OpenAI, DeepSeek, Gemini, Claude, OpenRouter, SiliconFlow)</td>
+      <td>openai_dart OpenAI 호환 프로토콜 아키텍처 (프리셋: Ollama Cloud/로컬, OpenAI, OpenRouter, DeepSeek, SiliconFlow, Zhipu GLM, Moonshot Kimi, Alibaba Bailian, Volcengine Ark, Google Gemini, LM Studio, 사용자 지정)</td>
+    </tr>
+    <tr>
+      <td align="center"><b>지도 및 위치</b></td>
+      <td>flutter_map + OpenStreetMap 타일 + flutter_map_marker_cluster + geolocator / geocoding</td>
     </tr>
     <tr>
       <td align="center"><b>스토리지 및 보안</b></td>
@@ -188,33 +193,33 @@
     </tr>
     <tr>
       <td>
-        • 멀티미디어 지원 서식 에디터 (이미지, 오디오, 비디오)<br>
-        • OpenAI 호환 멀티 AI 제공업체 아키텍처<br>
-        • 독립 장기 기억을 갖춘 Thoughter AI 에이전트<br>
-        • 「종이와 먹」, 「단아한 서간」, 「Material 3」 맞춤 테마 스타일<br>
-        • 커스텀 공유 템플릿을 갖춘 AI 카드 생성<br>
-        • 대용량 파일 스트리밍 & ZIP 전체 백업 및 복원<br>
+        • 멀티미디어 지원 서식 에디터(이미지, 라이브 포토, 오디오, 비디오) & 단축키<br>
+        • OpenAI 호환 멀티 AI 제공업체 & 작업별 모델 할당<br>
+        • 장기 기억, Dreaming 정리 및 대화형 가이드를 갖춘 Thoughter AI 에이전트<br>
+        • AI 기반 저자 및 출처 자동 추출<br>
+        • 「종이와 먹」, 「단아한 서간」, 「Material 3」 테마, 4종 먹색 & 테마 연동 애니메이션<br>
+        • 21종 공유 템플릿을 갖춘 AI 카드 생성<br>
+        • 통합 노트 다중 선택 & 일괄 작업(태그, 복사, PDF 내보내기, 휴지통)<br>
+        • 지도 추억(OpenStreetMap 발자취) & 주변 장소 선택기<br>
+        • 대용량 파일 스트리밍 & ZIP 전체 백업 및 복원(AI 대화·활성화된 장기 기억 포함)<br>
         • LocalSend LAN 직접 전송 & WebDAV 클라우드 동기화<br>
         • 스마트 지오코딩 검색 & 날씨 정보 자동 기록<br>
-        • 스마트 클립보드 감지 & 앱 실행 시 빠른 캡처<br>
+        • 클립보드 감지, Android 시스템 발췌 & 알림 빠른 즐겨찾기<br>
         • 정기 스마트 인사이트 & 연간 결산 보고서<br>
-        • 생체 인증(지문/Face ID) 기반 숨김 노트 보호<br>
+        • 생체 인증 기반 숨김 노트 보호 및 복원·동기화 보안 게이트<br>
         • 실시간 임시 저장 자동화 & 충돌 복구<br>
-        • 다국어 지원 (한국어/영어/중국어/일본어 완벽 지원)<br>
-        • Windows 데스크톱 애플리케이션 (MSIX 설치 프로그램)<br>
-        • iOS 플랫폼 지원 & CI 빌드 파이프라인<br>
+        • 다국어 지원(한국어/영어/간체·번체 중국어/일본어/프랑스어 완벽 지원)<br>
+        • Windows 데스크톱 애플리케이션(MSIX 설치 프로그램) & iOS 지원<br>
         • 테마 실시간 미리보기를 제공하는 인앱 릴리스 노트
       </td>
       <td>
         <b>🔥 스마트 입력 기능 확장</b><br>
         • AI 자연어 시맨틱 검색<br>
-        • 음성-텍스트 변환 빠른 캡처<br>
-        • 카메라 OCR 텍스트 인식<br>
-        • AI 기반 저자 및 출처 자동 추출<br><br>
+        • 음성-텍스트 변환 빠른 캡처 고도화<br>
+        • 카메라 OCR 텍스트 인식<br><br>
         <b>🌍 사용자 경험 및 지식 관리</b><br>
         • 인터랙티브 노트 테마 & 맞춤 종이 질감<br>
-        • 지식 그래프 연결 & 주제 클러스터링<br>
-        • 지도 기반 위치 선택 & 기억 발자취<br><br>
+        • 지식 그래프 연결 & 주제 클러스터링<br><br>
         <b>✨ 온디바이스 AI 탐색</b><br>
         • 온디바이스 경량 오프라인 LLM 추론<br>
         • 로컬 오프라인 OCR & 오프라인 음성 인식<br>
@@ -232,8 +237,8 @@ ThoughtEcho 프로젝트에 대한 모든 형태의 기여를 환영합니다!
 
 1. **이슈 및 기능 제안**: [GitHub Issues](https://github.com/Shangjin-Xiao/ThoughtEcho/issues)에서 이슈를 등록해 주세요.
 2. **다국어 번역 지원 🌍**:
-   - 미번역 언어(독일어, 스페인어, 프랑스어 등) 번역 보완
-   - 기존 번역(한국어, 영어, 중국어, 일본어) 품질 개선
+   - 미번역 언어(독일어, 스페인어 등) 번역 보완
+   - 기존 번역(한국어, 영어, 간체/번체 중국어, 일본어, 프랑스어) 품질 개선
 3. **코드 기여**:
    - 저장소를 Fork하고 브랜치 `feature/YourFeature` 또는 `fix/YourBugFix` 생성
    - 코드 분석(flutter analyze) 및 테스트 통과 확인
@@ -256,4 +261,4 @@ ThoughtEcho 프로젝트에 대한 모든 형태의 기여를 환영합니다!
 - [Meigen Oshieruyo](https://meigen.doodlenote.net/) - 일본어 명언 서비스
 - [Korean Advice](https://korean-advice-open-api.vercel.app/) - 한국어 명언 서비스
 - [Open-Meteo](https://open-meteo.com/) - 기상 데이터 서비스
-- [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org/) - 지오코딩 서비스
+- [OpenStreetMap](https://www.openstreetmap.org/) & [Nominatim](https://nominatim.openstreetmap.org/) - 지도 타일 및 지오코딩 서비스

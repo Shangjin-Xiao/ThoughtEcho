@@ -59,7 +59,7 @@
   </p>
 
   <p><sub>Windows: Microsoft Store üzerinden önerilir (otomatik güncelleme) · Android: Google Play üzerinden önerilir (otomatik güncelleme), veya <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest">GitHub Releases</a> üzerinden 64-bit APK indirin</sub></p>
-  <p><sub>🌍 <b>Yerelleştirme:</b> <b>English</b>, <b>简体中文</b>, <b>繁體中文</b>, <b>日本語</b> ve <b>한국어</b> için tam destek (Almanca, İspanyolca, Fransızca devam ediyor)</sub></p>
+  <p><sub>🌍 <b>Yerelleştirme:</b> <b>English</b>, <b>简体中文</b>, <b>繁體中文</b>, <b>日本語</b>, <b>한국어</b> ve <b>Français</b> için tam destek (Almanca ve İspanyolca devam ediyor)</sub></p>
 
 </div>
 
@@ -71,12 +71,12 @@
 
 ## 🌟 Neden ThoughtEcho?
 
-- 🔒 **Yerel Öncelikli ve Gizlilik**: SQLite ve SharedPreferences ile yerel olarak saklanan %100 veri sahipliği; API anahtarları ve kimlik bilgileri `flutter_secure_storage` aracılığıyla şifrelenir. Hassas notlar gizlenebilir ve biyometrik kimlik doğrulama (Parmak İzi / Face ID) ile korunabilir. Takip yok, zorunlu bulut kilidi yok.
-- 💡 **Thoughter Yapay Zeka Ajanı ve Uzun Süreli Bellek**: Çok sağlayıcılı yapay zeka mimarisi (OpenAI, DeepSeek, Ollama, Gemini, Claude, OpenRouter, SiliconFlow vb.). Yazma kişiliğinizi anlayan, oturumlar arası uzun süreli belleğe sahip otonom bir Thoughter ajanı içerir.
-- ✍️ **Zengin Multimedya ve Bağlam Yakalama**: Multimedya ekleriyle (görseller, ses, video) Quill zengin biçimlendirme. Coğrafi kodlama konumunu, hava durumunu ve günün saatine göre ilham bağlamını otomatik olarak yakalar.
-- 📊 **Dönemsel İçgörüler ve Kart Oluşturma**: Otomatik haftalık ve aylık yansıma içgörüleri, yıllık inceleme raporları, düşünme kalıbı analizi ve tek tıkla yapay zeka alıntı paylaşım kartı oluşturma.
-- 🔄 **Sıfır Yapılandırmalı Çoklu Cihaz Senkronizasyonu**: Yüksek hızlı LocalSend LAN doğrudan senkronizasyonu (mDNS keşfi ve şifreli aktarım) artı esnek WebDAV bulut yedekleme ve geri yükleme.
-- 🎨 **Sanatsal Temalar ve Tipografi**: Özel okuma tipografisiyle imza niteliğinde el yapımı "Kağıt ve Mürekkep" (Paper & Ink) ve "Sade" (Plain) stilleri, ayrıca dinamik Material 3 renk paletleri.
+- 🔒 **Yerel Öncelikli ve Gizlilik**: SQLite ve SharedPreferences ile yerel olarak saklanan %100 veri sahipliği; API anahtarları ve kimlik bilgileri `flutter_secure_storage` aracılığıyla şifrelenir. Hassas notlar gizlenebilir ve biyometrik kimlik doğrulama (Parmak İzi / Face ID / Windows Hello) ile korunabilir; yedek geri yükleme ve LAN senkronizasyonu da biyometrik doğrulama kapılarıyla korunur. İsteğe bağlı telemetri (Sentry / Aptabase) varsayılan olarak tamamen kapalıdır.
+- 💡 **Thoughter Yapay Zeka Ajanı ve Uzun Süreli Bellek**: Çok sağlayıcılı OpenAI uyumlu yapay zeka mimarisi (Ollama Cloud/Yerel, OpenAI, DeepSeek, Gemini, OpenRouter [Claude vb. için], SiliconFlow vb.) ve esnek model atama (temel bölme veya özellik bazlı). Oturumlar arası uzun süreli belleğe ve arka planda Dreaming yansımasına sahip otonom Thoughter ajanı içerir.
+- ✍️ **Zengin Multimedya ve Bağlam Yakalama**: Multimedya ekleriyle (görseller, Canlı Fotoğraflar, ses, video) Quill zengin biçimlendirme ve masaüstü klavye kısayolları. Yakındaki yer adlarını, coğrafi kodlama konumunu, hava durumunu ve günün saatine göre ilham bağlamını otomatik olarak yakalar.
+- 🗺️ **Harita Anıları, İçgörüler ve Kart Oluşturma**: İşaretçi kümelemeli etkileşimli OpenStreetMap anı ayak izleri, haftalık/aylık/yıllık yansıma içgörüleri ve 21 şablonla tek tıkla yapay zeka alıntı paylaşım kartı oluşturma.
+- 🔄 **Sıfır Yapılandırmalı Çoklu Cihaz Senkronizasyonu**: Yüksek hızlı LocalSend LAN doğrudan senkronizasyonu (mDNS keşfi ve şifreli aktarım) ve WebDAV bulut senkronizasyonu — notları, medyayı, yapay zeka sohbet geçmişini ve etkin uzun süreli belleği sorunsuzca senkronize eder.
+- 🎨 **Sanatsal Temalar ve Tipografi**: Dahili serif tipografi, 4 özel mürekkep tonu ve tema duyarlı özel çizim animasyonlarla el yapımı "Kağıt ve Mürekkep" (Paper & Ink) ve "Sade" (Plain) stilleri, ayrıca dinamik Material 3 renk paletleri.
 
 <br>
 
@@ -90,19 +90,19 @@
       <td align="center" width="33%"><b>📊 İçgörüler ve Raporlar</b><br>Yapay zeka dönemsel içgörüleri, yıllık inceleme raporları, yaratıcı ritim ve yazma eğilimi analizi</td>
     </tr>
     <tr>
-      <td align="center"><b>🏷️ Etiketler ve Arama</b><br>Çoklu etiket filtreleri, akıllı sıralama, hızlı yerel SQLite tam metin araması</td>
-      <td align="center"><b>🎯 Yapay Zeka Kart Oluşturma</b><br>Notları sanatsal şablonlarla güzel, özelleştirilebilir paylaşılabilir kartlara dönüştürün</td>
+      <td align="center"><b>🏷️ Etiketler, Arama ve Toplu İşlemler</b><br>Çoklu etiket filtreleri, birleşik çoklu seçim toplu işlemleri (etiket/kopyala/PDF/sil) ve hızlı yerel SQLite araması</td>
+      <td align="center"><b>🎯 Yapay Zeka Kart Oluşturma</b><br>Notları 21 sanatsal şablonla güzel, özelleştirilebilir paylaşılabilir kartlara dönüştürün</td>
       <td align="center"><b>📦 Medya ve Yedekleme Merkezi</b><br>Büyük dosyalar için akışlı parçalı işleme, tam ZIP içe/dışa aktarma, artımlı senkronizasyon</td>
     </tr>
     <tr>
-      <td align="center"><b>🌍 Bağlam Algılama</b><br>Konumu, hava durumunu ve günün saatine göre ilham bağlamını otomatik yakalar</td>
-      <td align="center"><b>🙈 Gizlilik Koruması</b><br>Gizli etiketler + biyometrik (Parmak İzi / Face ID / Windows Hello) kilit açma</td>
-      <td align="center"><b>💾 Otomatik Taslak Kaydetme</b><br>Anında çökme kurtarma ile gerçek zamanlı taslak otomatik kaydetme; hiçbir düşünceyi kaybetmeyin</td>
+      <td align="center"><b>🗺️ Harita Anıları ve Bağlam</b><br>Yakındaki yer seçici, etkileşimli OpenStreetMap ayak izleri, otomatik hava durumu ve günün saati bağlamı</td>
+      <td align="center"><b>🙈 Gizlilik Koruması</b><br>Gizli etiketler + biyometrik (Parmak İzi / Face ID / Windows Hello) kilit açma ve yedek/senkronizasyon kapıları</td>
+      <td align="center"><b>💾 Otomatik Taslak Kaydetme</b><br>Gerçek zamanlı taslak otomatik kaydetme, çökme kurtarma ve masaüstü kısayolları (`Ctrl/Cmd+S`)</td>
     </tr>
     <tr>
-      <td align="center"><b>⚡ Hızlı Yakalama</b><br>Akıllı pano izleyici, günlük alıntılar (Hitokoto / ZenQuotes vb.), yapay zeka yazma istemleri</td>
-      <td align="center"><b>🎨 El Yapımı Temalar</b><br>Paper & Ink, Plain ve Material 3 dinamik renk belirteçleri</td>
-      <td align="center"><b>🔄 Çoklu Cihaz Senkronizasyonu</b><br>LocalSend LAN yüksek hızlı doğrudan aktarım + WebDAV bulut yedekleme ve geri yükleme</td>
+      <td align="center"><b>⚡ Hızlı Yakalama ve Akıllı Bildirim</b><br>Akıllı pano izleyici, Android sistem alıntısı, günlük alıntılar ve bildirimden hızlı favori</td>
+      <td align="center"><b>🎨 El Yapımı Temalar</b><br>Paper & Ink, Plain (4 mürekkep tonu, dahili serif), özel animasyonlar ve Material 3 dinamik renkleri</td>
+      <td align="center"><b>🔄 Çoklu Cihaz Senkronizasyonu</b><br>LocalSend LAN doğrudan aktarım + WebDAV bulut senkronizasyonu (notlar, medya, AI sohbet ve bellek)</td>
     </tr>
   </table>
 </div>
@@ -148,7 +148,7 @@
     </tr>
     <tr>
       <td align="center"><b>Durum Yönetimi</b></td>
-      <td>Provider, GetIt - Tepkisel orkestrasyon ve bağımlılık enjeksiyonu</td>
+      <td>Provider - Tepkisel durum yönetimi ve bağımlılık enjeksiyonu</td>
     </tr>
     <tr>
       <td align="center"><b>Yerel Veritabanı</b></td>
@@ -156,11 +156,15 @@
     </tr>
     <tr>
       <td align="center"><b>Zengin Metin Motoru</b></td>
-      <td>flutter_quill - Görseller, ses ve video yerleştirmeleriyle zengin tipografi</td>
+      <td>flutter_quill - Görseller, Canlı Fotoğraflar, ses ve video yerleştirmeleriyle zengin tipografi</td>
     </tr>
     <tr>
       <td align="center"><b>Yapay Zeka Mimarisi</b></td>
-      <td>OpenAI uyumlu protokol mimarisi (Ön ayarlar: Ollama, OpenAI, DeepSeek, Gemini, Claude, OpenRouter, SiliconFlow)</td>
+      <td>openai_dart OpenAI uyumlu protokol mimarisi (Ön ayarlar: Ollama Cloud/Yerel, OpenAI, OpenRouter, DeepSeek, SiliconFlow, Zhipu GLM, Moonshot Kimi, Alibaba Bailian, Volcengine Ark, Google Gemini, LM Studio, Özel)</td>
+    </tr>
+    <tr>
+      <td align="center"><b>Harita ve Konum</b></td>
+      <td>flutter_map + OpenStreetMap döşemeleri + flutter_map_marker_cluster + geolocator / geocoding</td>
     </tr>
     <tr>
       <td align="center"><b>Depolama ve Güvenlik</b></td>
@@ -220,33 +224,33 @@
     </tr>
     <tr>
       <td>
-        • Multimedya (görseller, ses, video) içeren zengin metin düzenleyici<br>
-        • OpenAI uyumlu çoklu yapay zeka sağlayıcı mimarisi<br>
-        • Özel uzun süreli belleğe sahip Thoughter yapay zeka ajanı<br>
-        • Paper & Ink / Plain / Material 3 imza tema belirteçleri<br>
-        • Özelleştirilebilir paylaşım şablonlarıyla yapay zeka kart oluşturma<br>
-        • Büyük dosya akışı ve tam ZIP yedekleme/geri yükleme<br>
+        • Multimedya (görseller, Canlı Fotoğraflar, ses, video) ve klavye kısayollarıyla zengin metin düzenleyici<br>
+        • OpenAI uyumlu çoklu yapay zeka sağlayıcı mimarisi ve görev bazlı model atama<br>
+        • Uzun süreli bellek, Dreaming yansıması ve etkileşimli istemlere sahip Thoughter yapay zeka ajanı<br>
+        • Yapay zeka ile otomatik yazar ve kaynak çıkarımı<br>
+        • Paper & Ink / Plain / Material 3 temaları, 4 mürekkep tonu ve tema duyarlı animasyonlar<br>
+        • 21 özelleştirilebilir paylaşım şablonuyla yapay zeka kart oluşturma<br>
+        • Birleşik not çoklu seçimi ve toplu işlemler (etiketler, kopyala, PDF dışa aktarma, çöp kutusu)<br>
+        • Harita Anıları (OpenStreetMap ayak izleri) ve yakındaki yer seçici<br>
+        • Büyük dosya akışı ve tam ZIP yedekleme/geri yükleme (AI sohbetleri ve etkin bellek dahil)<br>
         • LocalSend LAN doğrudan aktarımı ve WebDAV bulut senkronizasyonu<br>
         • Akıllı coğrafi kodlama araması ve otomatik hava durumu kaydı<br>
-        • Akıllı pano algılama ve başlangıçta hızlı yakalama<br>
+        • Akıllı pano algılama, Android sistem alıntısı ve bildirimden hızlı favori<br>
         • Dönemsel akıllı içgörüler ve yıllık raporlar<br>
-        • Biyometrik (Parmak İzi/Face ID) korumalı gizli notlar<br>
+        • Biyometrik korumalı gizli notlar ve yedekleme/senkronizasyon güvenlik kapıları<br>
         • Gerçek zamanlı otomatik kaydedilen taslaklar ve çökme kurtarma<br>
-        • Çok dilli destek (Tam EN/ZH/JA/KO; EN'ye geri dönüş)<br>
-        • Windows masaüstü uygulaması (MSIX kurulum dosyası)<br>
-        • iOS platform desteği ve CI derleme hattı<br>
+        • Çok dilli destek (Tam EN/ZH-Hans/ZH-Hant/JA/KO/FR; DE/ES devam ediyor)<br>
+        • Windows masaüstü uygulaması (MSIX kurulum dosyası) ve iOS desteği<br>
         • Canlı tema önizlemeli uygulama içi Sürüm Notları sayfası
       </td>
       <td>
         <b>🔥 Akıllı Giriş Yükseltmeleri</b><br>
         • Yapay zeka doğal dil anlamsal araması<br>
-        • Sesten metne hızlı yakalama<br>
-        • Kamera OCR metin tanıma<br>
-        • Yapay zekâ ile otomatik yazar ve kaynak çıkarımı<br><br>
+        • Gelişmiş sesten metne hızlı yakalama<br>
+        • Kamera OCR metin tanıma<br><br>
         <b>🌍 Kullanıcı Deneyimi ve Bilgi</b><br>
         • Etkileşimli defter temaları ve özel kağıt dokuları<br>
-        • Bilgi grafiği bağlama ve konu kümeleme<br>
-        • Harita konum seçici ve bellek ayak izleri<br><br>
+        • Bilgi grafiği bağlama ve konu kümeleme<br><br>
         <b>✨ Cihaz İçi Yapay Zeka Keşfi</b><br>
         • Cihaz içi hafif çevrimdışı LLM çıkarımı<br>
         • Yerel çevrimdışı OCR ve çevrimdışı konuşmadan metne<br>
@@ -264,8 +268,8 @@ Her türlü katkıyı bekliyoruz! Nasıl dahil olabileceğiniz aşağıda açık
 
 1. **Sorunları veya Önerileri Bildirin**: [GitHub Issues](https://github.com/Shangjin-Xiao/ThoughtEcho/issues) üzerinde bir sorun açın
 2. **Yerelleştirmeye Yardımcı Olun 🌍**:
-   - Çeviri dizelerini (Almanca, İspanyolca, Fransızca vb.) tamamlamaya ve iyileştirmeye yardımcı olun
-   - Mevcut çevirileri (İngilizce, Çince, Japonca, Korece) gözden geçirin ve geliştirin
+   - Çeviri dizelerini (Almanca, İspanyolca vb.) tamamlamaya ve iyileştirmeye yardımcı olun
+   - Mevcut çevirileri (İngilizce, Çince, Japonca, Korece, Fransızca) gözden geçirin ve geliştirin
 3. **Kod Katkısında Bulunun**:
    - Depoyu çatallayın (fork) ve `feature/YourFeature` veya `fix/YourBugFix` dalı oluşturun
    - Kodunuzun analiz ve testlerden geçtiğinden emin olun
@@ -288,4 +292,4 @@ Aşağıdaki açık kaynak projelere ve hizmet sağlayıcılara teşekkürler:
 - [Meigen Oshieruyo](https://meigen.doodlenote.net/) - Japonca günlük alıntı sağlayıcısı
 - [Korean Advice](https://korean-advice-open-api.vercel.app/) - Korece günlük alıntı sağlayıcısı
 - [Open-Meteo](https://open-meteo.com/) - Hava durumu veri hizmeti
-- [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org/) - Coğrafi kodlama hizmeti
+- [OpenStreetMap](https://www.openstreetmap.org/) ve [Nominatim](https://nominatim.openstreetmap.org/) - Harita döşemeleri ve coğrafi kodlama hizmeti

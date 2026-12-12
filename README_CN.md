@@ -17,6 +17,12 @@
     <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases">
       <img src="https://img.shields.io/github/downloads/Shangjin-Xiao/ThoughtEcho/total?style=flat-square&color=0078D7" alt="总下载量">
     </a>
+    <a href="https://flutter.dev/">
+      <img src="https://img.shields.io/badge/Flutter-3.29+-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.29+">
+    </a>
+    <a href="https://github.com/Shangjin-Xiao/ThoughtEcho">
+      <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Android%20%7C%20iOS-informational?style=flat-square" alt="支持平台: Windows | Android | iOS">
+    </a>
     <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/stargazers">
       <img src="https://img.shields.io/github/stars/Shangjin-Xiao/ThoughtEcho?style=flat-square&color=FFD700" alt="GitHub Stars">
     </a>
@@ -28,6 +34,7 @@
   <p>
     <a href="README.md"><b>English</b></a> •
     <a href="README_CN.md"><b>简体中文</b></a> •
+    <a href="README.zh-Hant.md"><b>繁體中文</b></a> •
     <a href="README_JA.md"><b>日本語</b></a> •
     <a href="README_KO.md"><b>한국어</b></a> •
     <a href="README.tr.md"><b>Türkçe</b></a> •
@@ -44,7 +51,7 @@
   </p>
 
   <p><sub>Windows：推荐从 Microsoft Store 安装（自动更新）· Android：推荐从 Google Play 安装（自动更新），也可从 <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest">GitHub Releases</a> 下载 <a href="https://github.com/Shangjin-Xiao/ThoughtEcho/releases/latest/download/thoughtecho-standard64-release.apk">64 位 APK</a></sub></p>
-  <p><sub>🌍 语言支持：完整支持 <b>简体中文</b>、<b>English</b>、<b>日本語</b>、<b>한국어</b>（德语、西语、法语等正在完善中）</sub></p>
+  <p><sub>🌍 语言支持：完整支持 <b>简体中文</b>、<b>繁體中文</b>、<b>English</b>、<b>日本語</b>、<b>한국어</b>、<b>Français</b>（德语、西语等正在完善中）</sub></p>
 
 </div>
 
@@ -54,11 +61,11 @@
 
 **心迹是你的专属灵感摘录本**。它能帮你：
 
-- 📝 **随时随地捕获**：富文本、多媒体（图片/音频/视频），甚至一句话的灵感碎片
-- ✨ **深度理解笔记**：通过 AI 问答、润色与摘要，让笔记产生更多价值
-- 📊 **发现思维脉络**：智能提取周期洞察与年度报告，洞悉成长轨迹
-- 🔄 **无缝多端同步**：局域网 LocalSend 高速直传与 WebDAV 云端同步
-- 🔒 **保护个人隐私**：本地优先存储，敏感笔记支持隐藏标签与生物识别加密
+- 📝 **随时随地捕获**：富文本、多媒体（图片/实况照片/音频/视频），桌面端快捷键与一句话灵感碎片
+- ✨ **深度理解笔记**：Thoughter 智能体、长期记忆与梦境整理、多模型按功能分配，让笔记产生更多价值
+- 🗺️ **足迹与思维脉络**：地图回忆与附近地点选点、周期洞察与年度报告，洞悉生活与成长轨迹
+- 🔄 **无缝多端同步**：局域网 LocalSend 高速直传与 WebDAV 云端同步，支持笔记、媒体、AI 对话与开启状态下的长期记忆
+- 🔒 **保护个人隐私**：本地优先存储，敏感笔记支持隐藏标签与生物识别防护（含备份还原与局域网同步门禁），遥测默认彻底关闭
 
 <br>
 
@@ -72,19 +79,19 @@
       <td align="center" width="33%"><b>📊 洞察与报告</b><br>AI 周期洞察、年度报告与写作趋势深度分析</td>
     </tr>
     <tr>
-      <td align="center"><b>🏷️ 标签与搜索</b><br>多标签筛选、智能过滤与本地全文搜索</td>
-      <td align="center"><b>🎯 AI卡片生成</b><br>将笔记转换为多种精美分享卡片</td>
+      <td align="center"><b>🏷️ 标签、搜索与批量操作</b><br>多标签筛选、统一多选批量操作（改标签/复制/导出 PDF/删除）与本地全文搜索</td>
+      <td align="center"><b>🎯 AI 卡片生成</b><br>内置 21 种精美风格模板，一键将笔记转换为可分享卡片</td>
       <td align="center"><b>📦 媒体与备份中心</b><br>大文件流式处理、ZIP 完整备份与增量同步</td>
     </tr>
     <tr>
-      <td align="center"><b>🌍 情境记录</b><br>自动记录位置、天气与时间段等灵感上下文</td>
-      <td align="center"><b>🙈 隐私保护</b><br>隐藏笔记标签 + 系统生物识别（指纹/面容）解锁</td>
-      <td align="center"><b>💾 草稿自动保存</b><br>编辑实时自动暂存，异常退出内容不丢失</td>
+      <td align="center"><b>🗺️ 地图回忆与情境记录</b><br>附近地点选择、OpenStreetMap 交互足迹地图、自动天气与时间段记录</td>
+      <td align="center"><b>🙈 隐私保护</b><br>隐藏笔记标签 + 系统生物识别（指纹/面容/Windows Hello）解锁与同步还原门禁</td>
+      <td align="center"><b>💾 草稿自动保存</b><br>编辑实时自动暂存、崩溃恢复与桌面快捷键（Ctrl/Cmd+S）</td>
     </tr>
     <tr>
-      <td align="center"><b>⚡ 快速捕获</b><br>剪贴板自动检测、每日一言与灵感写作提示</td>
-      <td align="center"><b>🎨 特色主题风格</b><br>纸与墨、素笺与 Material 3 动态取色</td>
-      <td align="center"><b>🔄 多端数据同步</b><br>LocalSend 局域网高速直连 + WebDAV 云备份</td>
+      <td align="center"><b>⚡ 快速捕获与智能推送</b><br>剪贴板检测、Android 系统摘录、每日一言与通知快捷收藏</td>
+      <td align="center"><b>🎨 特色主题风格</b><br>纸与墨、素笺（四款墨色与内置衬线字体）、自绘动效与 Material 3 动态取色</td>
+      <td align="center"><b>🔄 多端数据同步</b><br>LocalSend 局域网直连 + WebDAV 云同步（含笔记、媒体、AI 对话与长期记忆）</td>
     </tr>
   </table>
 </div>
@@ -126,7 +133,7 @@
     </tr>
     <tr>
       <td align="center"><b>状态管理</b></td>
-      <td>Provider, GetIt - 依赖注入与响应式状态编排</td>
+      <td>Provider - 响应式状态管理与依赖注入</td>
     </tr>
     <tr>
       <td align="center"><b>本地数据库</b></td>
@@ -134,11 +141,15 @@
     </tr>
     <tr>
       <td align="center"><b>富文本引擎</b></td>
-      <td>flutter_quill - 支持富文本排版、图片、音频与视频附件</td>
+      <td>flutter_quill - 支持富文本排版、图片、实况照片、音频与视频附件</td>
     </tr>
     <tr>
       <td align="center"><b>AI 服务集成</b></td>
-      <td>OpenAI 兼容协议架构（内置 Ollama、OpenAI、DeepSeek、Gemini、OpenRouter 等模板）</td>
+      <td>openai_dart OpenAI 兼容协议架构（内置 Ollama 云端/本地、OpenAI、OpenRouter、DeepSeek、硅基流动、智谱 GLM、月之暗面 Kimi、阿里云百炼、火山方舟、Google Gemini、LM Studio 与自定义模板）</td>
+    </tr>
+    <tr>
+      <td align="center"><b>地图与位置</b></td>
+      <td>flutter_map + OpenStreetMap 瓦片 + flutter_map_marker_cluster + geolocator / geocoding</td>
     </tr>
     <tr>
       <td align="center"><b>存储与安全</b></td>
@@ -163,7 +174,7 @@
 
 1. **环境准备**
 
-   确保已安装 Flutter 3.24+ / Dart 3.5+ 环境。运行以下命令检查配置：
+   确保已安装 Flutter 3.29+ / Dart 3.5+ 环境。运行以下命令检查配置：
    ```bash
    flutter doctor
    ```
@@ -198,33 +209,33 @@
     </tr>
     <tr>
       <td>
-        • 富文本编辑器与多媒体（图/音/视频）支持<br>
-        • OpenAI 兼容多 AI 服务商集成架构<br>
-        • Thoughter 智能体与独立长期记忆库<br>
-        • 纸与墨 / 素笺 / Material 3 风格令牌体系<br>
-        • AI 卡片生成与多种精美分享模板<br>
-        • 大文件流式安全备份与 ZIP 全量导出<br>
+        • 富文本编辑器与多媒体（图/实况照片/音/视频）及快捷键支持<br>
+        • OpenAI 兼容多 AI 服务商集成与按任务模型分配<br>
+        • Thoughter 智能体、长期记忆库、梦境整理与交互向导<br>
+        • AI 自动识别摘录作者与出处<br>
+        • 纸与墨 / 素笺 / Material 3 风格令牌、四款墨色与主题自绘动效<br>
+        • AI 卡片生成与 21 种精美分享模板<br>
+        • 笔记统一多选与批量操作（改标签、复制、导出 PDF、回收站管理）<br>
+        • 地图回忆（OpenStreetMap 足迹聚合）与附近地点选择器<br>
+        • 大文件流式安全备份与 ZIP 全量导出（含 AI 对话与开启状态下的长期记忆）<br>
         • LocalSend 局域网直传与 WebDAV 云同步<br>
         • 智能位置反查与天气自动记录<br>
-        • 剪贴板智能识别与快捷摘录<br>
+        • 剪贴板智能识别、Android 系统摘录与智能推送快捷收藏<br>
         • 周期性智能洞察报告与年度回顾<br>
-        • 隐藏笔记与生物识别（指纹/面容）防护<br>
+        • 隐藏笔记生物识别防护及备份/同步安全门禁<br>
         • 编辑草稿实时自动保存与崩溃恢复<br>
-        • 中英日韩多语言支持（英语默认回退）<br>
-        • Windows 桌面端（MSIX 安装包）支持<br>
-        • iOS 平台支持与持续集成流水线<br>
+        • 多语言支持（完整支持中/繁/英/日/韩/法，英语默认回退）<br>
+        • Windows 桌面端（MSIX 安装包）与 iOS 平台支持<br>
         • 更新说明页（Release Notes）内置预览
       </td>
       <td>
         <b>🔥 智能输入升级</b><br>
         • AI 自然语言智能检索<br>
-        • 语音转文字随想速记<br>
-        • 拍照 OCR 智能文字识别<br>
-        • AI 自动提取摘录作者与出处<br><br>
+        • 语音转文字随想速记增强<br>
+        • 拍照 OCR 智能文字识别<br><br>
         <b>🌍 用户体验与分析</b><br>
         • 更多个性化排版与仿真纸张质感<br>
-        • 智能知识库关联与主题聚类<br>
-        • 地图选点与足迹轨迹可视化<br><br>
+        • 智能知识库关联与主题聚类<br><br>
         <b>✨ 端侧 AI 能力探索</b><br>
         • 端侧轻量模型离线推理<br>
         • 本地离线 OCR 识别与离线语音转写<br>
@@ -242,8 +253,8 @@
 
 1. **提交问题或建议**：在 [GitHub Issues](https://github.com/Shangjin-Xiao/ThoughtEcho/issues) 反馈 Bug 或提出新功能提案。
 2. **参与多语言翻译** 🌍：
-   - 帮助完善德语、西班牙语、法语等已有语种的 ARB 词条
-   - 协助校对和优化现有翻译（中/英/日/韩）
+   - 帮助完善德语、西班牙语等进行中语种的 ARB 词条
+   - 协助校对和优化现有翻译（简中/繁中/英/日/韩/法）
 3. **提交代码改进**：
    - Fork 本仓库并新建分支 `feature/YourFeature` 或 `fix/YourBugFix`
    - 遵循项目的代码规范与测试要求
@@ -266,4 +277,4 @@
 - [名言教えるよ](https://meigen.doodlenote.net/) - 每日一言日文名言服务商
 - [Korean Advice](https://korean-advice-open-api.vercel.app/) - 每日一言韩文名言服务商
 - [Open-Meteo](https://open-meteo.com/) - 天气数据服务
-- [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org/) - 地理编码与位置逆查询服务
+- [OpenStreetMap](https://www.openstreetmap.org/) 与 [Nominatim](https://nominatim.openstreetmap.org/) - 地图瓦片与地理编码逆查询服务
