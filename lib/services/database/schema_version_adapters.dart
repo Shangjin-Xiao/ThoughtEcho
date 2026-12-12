@@ -200,6 +200,11 @@ class SchemaVersionAdapters {
       description: 'add quotes.ext_attributes',
       apply: _upgradeToV22,
     ),
+    SchemaVersionAdapter(
+      version: 23,
+      description: 'add non-empty partial index on quotes.sentiment',
+      apply: _upgradeToV23,
+    ),
   ];
 
   Future<void> _upgradeToV2(Transaction transaction) => transaction.execute(
@@ -450,6 +455,15 @@ class SchemaVersionAdapters {
         'ALTER TABLE quotes ADD COLUMN ${DatabaseSchemaDefinitions.extAttributesColumn} TEXT',
       );
     }
+  }
+
+  Future<void> _upgradeToV23(Transaction transaction) async {
+    if (!await _hasColumn(transaction, 'quotes', 'sentiment')) {
+      await transaction.execute('ALTER TABLE quotes ADD COLUMN sentiment TEXT');
+    }
+    await transaction.execute(
+      DatabaseSchemaDefinitions.sentimentNonEmptyIndexSql,
+    );
   }
 
   Future<bool> _hasColumn(

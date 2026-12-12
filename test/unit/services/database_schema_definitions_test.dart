@@ -24,7 +24,7 @@ void main() {
 
   group('DatabaseSchemaDefinitions Constants & Pure Functions', () {
     test('schemaVersion is defined and positive', () {
-      expect(DatabaseSchemaDefinitions.schemaVersion, equals(22));
+      expect(DatabaseSchemaDefinitions.schemaVersion, equals(23));
     });
 
     test('poiNameColumn and extAttributesColumn constants', () {
