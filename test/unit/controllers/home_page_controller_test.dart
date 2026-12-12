@@ -118,5 +118,67 @@ void main() {
       expect(controller.tags, isEmpty);
       // Because it's disposed, it shouldn't update tags
     });
+
+    test('已有标签后台重拉等价数据时复用原实例与列表引用且不发出空转通知', () async {
+      final controller = HomePageController(initialPage: 1);
+      final initialTagA = NoteTag(id: 'tag-a', name: '灵感', iconName: 'star');
+      final initialTagB = NoteTag(id: 'tag-b', name: '阅读', iconName: 'book');
+
+      await controller.loadTags(() async => [initialTagA, initialTagB]);
+      expect(controller.isLoadingTags, isFalse);
+      final initialView = controller.tags;
+
+      var notifications = 0;
+      controller.addListener(() => notifications++);
+
+      // 模拟数据库每次返回全新分配但展示字段一致的 NoteTag 实例
+      await controller.loadTags(
+        () async => [
+          NoteTag(
+            id: 'tag-a',
+            name: '灵感',
+            iconName: 'star',
+            lastModified: '2026-12-11T00:00:00Z',
+          ),
+          NoteTag(
+            id: 'tag-b',
+            name: '阅读',
+            iconName: 'book',
+            lastModified: '2026-12-11T00:00:00Z',
+          ),
+        ],
+      );
+
+      expect(notifications, 0);
+      expect(controller.isLoadingTags, isFalse);
+      expect(identical(controller.tags, initialView), isTrue);
+      expect(identical(controller.tags[0], initialTagA), isTrue);
+      expect(identical(controller.tags[1], initialTagB), isTrue);
+    });
+
+    test('仅修改单个标签时复用其余未变更标签实例且只通知一次不翻转加载态', () async {
+      final controller = HomePageController(initialPage: 1);
+      final initialTagA = NoteTag(id: 'tag-a', name: '灵感', iconName: 'star');
+      final initialTagB = NoteTag(id: 'tag-b', name: '阅读', iconName: 'book');
+
+      await controller.loadTags(() async => [initialTagA, initialTagB]);
+      final loadingStates = <bool>[];
+      controller.addListener(() {
+        loadingStates.add(controller.isLoadingTags);
+      });
+
+      final renamedTagA = NoteTag(id: 'tag-a', name: '随笔', iconName: 'star');
+      await controller.loadTags(
+        () async => [
+          renamedTagA,
+          NoteTag(id: 'tag-b', name: '阅读', iconName: 'book'),
+        ],
+      );
+
+      expect(loadingStates, [false]);
+      expect(controller.tags[0].name, '随笔');
+      expect(identical(controller.tags[0], renamedTagA), isTrue);
+      expect(identical(controller.tags[1], initialTagB), isTrue);
+    });
   });
 }

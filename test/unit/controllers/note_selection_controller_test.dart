@@ -134,5 +134,62 @@ void main() {
       expect(controller.selectedIds, isEmpty);
       expect(modeEvents, 2);
     });
+
+    test('按条目隔离的选中监听仅通知受影响卡片 ID 并在注销后不再触发', () {
+      var n1Events = 0;
+      var n2Events = 0;
+      var n3Events = 0;
+      void onN1() => n1Events++;
+      void onN2() => n2Events++;
+      void onN3() => n3Events++;
+
+      controller.addItemSelectionListener('n1', onN1);
+      controller.addItemSelectionListener('n2', onN2);
+      controller.addItemSelectionListener('n3', onN3);
+
+      controller.enter('n1');
+      expect(n1Events, 1);
+      expect(n2Events, 0);
+      expect(n3Events, 0);
+
+      // 切换单卡 n2 时仅唤醒 n2，不唤醒 n1/n3
+      controller.toggle('n2');
+      expect(n1Events, 1);
+      expect(n2Events, 1);
+      expect(n3Events, 0);
+
+      controller.toggle('n2');
+      expect(n1Events, 1);
+      expect(n2Events, 2);
+      expect(n3Events, 0);
+
+      // 批量增删仅通知实际变更项
+      controller.selectIds(const ['n1', 'n3']);
+      expect(n1Events, 1);
+      expect(n2Events, 2);
+      expect(n3Events, 1);
+
+      controller.removeIds(const ['n3']);
+      expect(n1Events, 1);
+      expect(n2Events, 2);
+      expect(n3Events, 2);
+
+      // 全选与取消全选
+      controller.toggleSelectAll(const ['n1', 'n2', 'n3']);
+      expect(n1Events, 1);
+      expect(n2Events, 3);
+      expect(n3Events, 3);
+
+      controller.pruneNotIn(const {'n1', 'n2'});
+      expect(n1Events, 1);
+      expect(n2Events, 3);
+      expect(n3Events, 4);
+
+      controller.removeItemSelectionListener('n2', onN2);
+      controller.clearSelection();
+      expect(n1Events, 2);
+      expect(n2Events, 3);
+      expect(n3Events, 4);
+    });
   });
 }

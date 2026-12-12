@@ -166,6 +166,9 @@ class NoteListViewState extends State<NoteListView>
   final Set<String> _structuralInsertQuoteIds = {};
   final Map<String, Timer> _animationTimers = {};
 
+  /// 按笔记 ID 隔离的单卡动效状态通道，避免单卡入场/清理/删除折叠触发整表重建。
+  final Map<String, ValueNotifier<_NoteItemMotionState>> _motionNotifiers = {};
+
   /// 兜底清理窗口：正常路径由入场动画播完的回调驱动清理，
   /// 该定时器仅在 item 始终没有 build 出来（数据流一直未回推该笔记）时
   /// 移除挂起状态，避免状态永久残留。
@@ -298,6 +301,14 @@ class NoteListViewState extends State<NoteListView>
   int _quoteItemMemoHits = 0;
   int _quoteItemMemoMisses = 0;
 
+  /// 按笔记 ID 记住列表子项委托产出的完整行级根组件，见 [_obtainNoteListRow]。
+  ///
+  /// 将记忆化边界上提至委托根出口后，分页追加或局部更新遍历已挂载项时，
+  /// 未变更行可在 `Element.updateChild` 顶层直接短路，免除整条外层包装链重建。
+  final Map<String, _NoteListRowMemo> _noteListRowMemos = {};
+  int _noteListRowMemoHits = 0;
+  int _noteListRowMemoMisses = 0;
+
   @visibleForTesting
   Map<String, QuoteItemMemo> get quoteItemMemosForTest => _quoteItemMemos;
 
@@ -306,6 +317,18 @@ class NoteListViewState extends State<NoteListView>
 
   @visibleForTesting
   int get quoteItemMemoMissesForTest => _quoteItemMemoMisses;
+
+  @visibleForTesting
+  int get noteListRowMemoHitsForTest => _noteListRowMemoHits;
+
+  @visibleForTesting
+  int get noteListRowMemoMissesForTest => _noteListRowMemoMisses;
+
+  @visibleForTesting
+  Map<String, NoteTag>? get tagMapForTest => _tagMapCache;
+
+  @visibleForTesting
+  void Function(String quoteId)? debugOnSelectionRowBuild;
 
   /// 标签映射表及其来源，见 [_obtainTagMap]。
   List<NoteTag>? _tagMapSource;
@@ -350,6 +373,12 @@ class NoteListViewState extends State<NoteListView>
   /// 见 `_reuseUnchangedQuoteInstances`。日志里的 `reuse=`。
   int _quoteInstanceReuseCount = 0;
   static const int _plainKeepAliveWindowRadius = 18;
+  static const int _plainKeepAliveHysteresis = 4;
+  static const int _plainKeepAliveWindowStep = 4;
+
+  /// 普通笔记行视口相对保活窗口的独立通知通道，解耦保活状态更新与行根组件重建。
+  final ValueNotifier<_PlainKeepAliveWindow> _plainKeepAliveWindowNotifier =
+      ValueNotifier<_PlainKeepAliveWindow>(_PlainKeepAliveWindow.keepAll);
 
   // 空闲预取：首屏就绪后趁列表静止把后续几页提前取好，
   // 让首次快速下滑不在滚动帧内触发分页（数据事件→整列表重建的级联）。
@@ -1283,6 +1312,12 @@ class NoteListViewState extends State<NoteListView>
       notifier.dispose();
     }
     _expansionNotifiers.clear();
+    for (final notifier in _motionNotifiers.values) {
+      notifier.dispose();
+    }
+    _motionNotifiers.clear();
+    _noteListRowMemos.clear();
+    _plainKeepAliveWindowNotifier.dispose();
     _loadMoreIndicator.dispose();
     _idleCacheExtentBoostNotifier.dispose();
 
@@ -1306,6 +1341,7 @@ class NoteListViewState extends State<NoteListView>
     _quotes.clear();
     _initialLoadErrorMessage = null;
     _rebuildRowIndexByKey();
+    _updatePlainKeepAliveWindow(force: true);
     _hasMore = true;
     await _loadMore();
   }
@@ -1329,39 +1365,37 @@ class NoteListViewState extends State<NoteListView>
 
     _animationTimers[id]?.cancel();
     final nextVersion = (_animatingQuoteVersions[id] ?? 0) + 1;
-    setState(() {
-      _animatingQuoteVersions[id] = nextVersion;
-      if (shouldAnimateListInsertion) {
-        _structuralInsertQuoteIds.add(id);
-      } else {
-        _structuralInsertQuoteIds.remove(id);
-      }
-    });
+    _animatingQuoteVersions[id] = nextVersion;
+    if (shouldAnimateListInsertion) {
+      _structuralInsertQuoteIds.add(id);
+    } else {
+      _structuralInsertQuoteIds.remove(id);
+    }
+    _syncMotionNotifier(id);
+
     _animationTimers[id] = Timer(_insertAnimationSafetyCleanupDelay, () {
       if (mounted) {
         if (_animatingQuoteVersions[id] != nextVersion) {
           return;
         }
-        setState(() {
-          _animatingQuoteVersions.remove(id);
-          _structuralInsertQuoteIds.remove(id);
-          _animationTimers.remove(id);
-        });
+        _animatingQuoteVersions.remove(id);
+        _structuralInsertQuoteIds.remove(id);
+        _animationTimers.remove(id);
+        _syncMotionNotifier(id);
       }
     });
   }
 
-  /// 入场动画播完后的清理（由 TweenAnimationBuilder.onEnd 驱动）。
-  /// 推迟到下一个事件循环执行，避免在动画收尾回调中同步 setState。
+  /// 入场动画播完后的清理（由 [NoteItemMotion.onInsertCompleted] 驱动）。
+  /// 推迟到下一个事件循环执行，避免在动画收尾回调中同步触发更新。
   void _handleInsertAnimationCompleted(String id, int version) {
     Timer.run(() {
       if (!mounted || _animatingQuoteVersions[id] != version) return;
       _animationTimers[id]?.cancel();
-      setState(() {
-        _animatingQuoteVersions.remove(id);
-        _structuralInsertQuoteIds.remove(id);
-        _animationTimers.remove(id);
-      });
+      _animatingQuoteVersions.remove(id);
+      _structuralInsertQuoteIds.remove(id);
+      _animationTimers.remove(id);
+      _syncMotionNotifier(id);
     });
   }
 
@@ -1375,11 +1409,10 @@ class NoteListViewState extends State<NoteListView>
     }
     if (_deletingQuoteIds.contains(quoteId)) return;
 
-    _updateState(() {
-      _deletingQuoteIds.add(quoteId);
-    });
-
+    _deletingQuoteIds.add(quoteId);
     _pendingDeleteQuotes[quoteId] = quote;
+    _syncMotionNotifier(quoteId);
+
     _deleteSafetyTimers[quoteId]?.cancel();
     _deleteSafetyTimers[quoteId] = Timer(
       _noteDeleteAnimationDuration + _deleteAnimationSafetyGrace,
@@ -1395,13 +1428,16 @@ class NoteListViewState extends State<NoteListView>
     _deleteSafetyTimers.remove(quoteId)?.cancel();
     _pendingDeleteQuotes.remove(quoteId);
     if (!_deletingQuoteIds.remove(quoteId)) return;
+    _syncMotionNotifier(quoteId);
 
     if (mounted) {
       _updateState(() {
         _quotes.removeWhere((q) => q.id == quoteId);
         _rebuildRowIndexByKey();
+        _pruneExpansionControllers();
         _pruneSelectionToLoadedQuotes();
       });
+      _updatePlainKeepAliveWindow(force: true);
     }
     widget.onDelete(quote);
   }
@@ -1417,11 +1453,16 @@ class NoteListViewState extends State<NoteListView>
       timer.cancel();
     }
 
-    _updateState(() {
-      _animatingQuoteVersions.clear();
-      _structuralInsertQuoteIds.clear();
-      _animationTimers.clear();
-    });
+    final affectedIds = <String>{
+      ..._animatingQuoteVersions.keys,
+      ..._structuralInsertQuoteIds,
+    };
+    _animatingQuoteVersions.clear();
+    _structuralInsertQuoteIds.clear();
+    _animationTimers.clear();
+    for (final id in affectedIds) {
+      _syncMotionNotifier(id);
+    }
   }
 
   Future<bool> scrollToQuoteById(String quoteId) async {
@@ -1529,6 +1570,34 @@ class NoteListViewState extends State<NoteListView>
     );
   }
 
+  _NoteItemMotionState _currentMotionStateFor(String quoteId) {
+    final version = _animatingQuoteVersions[quoteId];
+    final isDeleting = _deletingQuoteIds.contains(quoteId);
+    if (version == null && !isDeleting) {
+      return _NoteItemMotionState.idle;
+    }
+    return _NoteItemMotionState(
+      insertVersion: version,
+      animateInsertLayout: _structuralInsertQuoteIds.contains(quoteId),
+      isDeleting: isDeleting,
+    );
+  }
+
+  ValueNotifier<_NoteItemMotionState> _obtainMotionNotifier(String quoteId) {
+    return _motionNotifiers.putIfAbsent(
+      quoteId,
+      () => ValueNotifier<_NoteItemMotionState>(
+        _currentMotionStateFor(quoteId),
+      ),
+    );
+  }
+
+  void _syncMotionNotifier(String quoteId) {
+    final notifier = _motionNotifiers[quoteId];
+    if (notifier == null) return;
+    notifier.value = _currentMotionStateFor(quoteId);
+  }
+
   void _pruneExpansionControllers() {
     final activeIds = <String>{};
     for (final quote in _quotes) {
@@ -1545,8 +1614,18 @@ class NoteListViewState extends State<NoteListView>
       }
       return false;
     });
-    // 记忆化的卡片跟着 `_quotes` 走：笔记不在列表里了就没人再问它，留着只占内存。
+    _motionNotifiers.removeWhere((id, notifier) {
+      if (!activeIds.contains(id) &&
+          !_animatingQuoteVersions.containsKey(id) &&
+          !_deletingQuoteIds.contains(id)) {
+        notifier.dispose();
+        return true;
+      }
+      return false;
+    });
+    // 记忆化的卡片与行根组件跟着 `_quotes` 走：笔记不在列表里了就没人再问它，留着只占内存。
     _quoteItemMemos.removeWhere((id, _) => !activeIds.contains(id));
+    _noteListRowMemos.removeWhere((id, _) => !activeIds.contains(id));
   }
 
   @override

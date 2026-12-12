@@ -147,5 +147,53 @@ void main() {
       expect(copied.isDefault, isTrue);
       expect(copied.iconName, equals('original_icon'));
     });
+
+    test('hasSameDisplayContentAs 覆盖所有展示字段并保留仅按 id 判等的集合语义', () {
+      final base = NoteTag(
+        id: 'tag-1',
+        name: '灵感',
+        isDefault: false,
+        iconName: 'lightbulb',
+        lastModified: '2026-12-01T00:00:00Z',
+      );
+      final sameDisplayDifferentTimestamp = NoteTag(
+        id: 'tag-1',
+        name: '灵感',
+        isDefault: false,
+        iconName: 'lightbulb',
+        lastModified: '2026-12-10T00:00:00Z',
+      );
+      final renamed = NoteTag(
+        id: 'tag-1',
+        name: '随想',
+        isDefault: false,
+        iconName: 'lightbulb',
+      );
+      final iconChanged = NoteTag(
+        id: 'tag-1',
+        name: '灵感',
+        isDefault: false,
+        iconName: 'star',
+      );
+      final defaultChanged = NoteTag(
+        id: 'tag-1',
+        name: '灵感',
+        isDefault: true,
+        iconName: 'lightbulb',
+      );
+
+      expect(base.hasSameDisplayContentAs(base), isTrue);
+      expect(
+        base.hasSameDisplayContentAs(sameDisplayDifferentTimestamp),
+        isTrue,
+      );
+      expect(base.hasSameDisplayContentAs(renamed), isFalse);
+      expect(base.hasSameDisplayContentAs(iconChanged), isFalse);
+      expect(base.hasSameDisplayContentAs(defaultChanged), isFalse);
+
+      // 保持 operator == 与 hashCode 仅按 id 比较
+      expect(base == renamed, isTrue);
+      expect(base.hashCode, equals(renamed.hashCode));
+    });
   });
 }

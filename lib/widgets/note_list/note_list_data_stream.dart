@@ -293,6 +293,7 @@ extension _NoteListDataStreamExtension on NoteListViewState {
             // 创建从偏移量 0 开始的新 ListView，导致列表跳回顶部。
             // 搜索/筛选切换动画由 _updateStreamSubscription 的首个数据事件负责递增。
           });
+          _updatePlainKeepAliveWindow();
           applyStopwatch.stop();
           if (profilesLoadMore) {
             NoteListLoadMoreProfile.recordApply(
@@ -674,6 +675,7 @@ extension _NoteListDataStreamExtension on NoteListViewState {
             _pruneExpansionControllers();
             _pruneSelectionToLoadedQuotes();
           });
+          _updatePlainKeepAliveWindow();
           applyStopwatch.stop();
           if (profilesLoadMore) {
             NoteListLoadMoreProfile.recordApply(

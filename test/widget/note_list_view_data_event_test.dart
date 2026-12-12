@@ -179,6 +179,9 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
 
+        final state =
+            tester.state<NoteListViewState>(find.byType(NoteListView));
+        final stateUpdatesBefore = state.stateUpdateCountForTest;
         final motionBefore = _firstItemMotion(tester);
         final itemBefore = _firstItem(tester);
 
@@ -187,9 +190,14 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
 
         expect(
-          identical(_firstItemMotion(tester), motionBefore),
-          isFalse,
+          state.stateUpdateCountForTest,
+          greaterThan(stateUpdatesBefore),
           reason: '这次事件确实重建了列表，否则下面那条断言不成立',
+        );
+        expect(
+          identical(_firstItemMotion(tester), motionBefore),
+          isTrue,
+          reason: '入参没变的行级根组件（含外层动效包装）应当复用同一个实例',
         );
         expect(
           identical(_firstItem(tester), itemBefore),
