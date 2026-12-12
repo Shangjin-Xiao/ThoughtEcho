@@ -971,7 +971,7 @@ void main() {
         final metaBefore = await rawDb.query(
           'chat_metadata',
           where: 'key = ?',
-          whereArgs: const ['chat_schema_v3_state'],
+          whereArgs: const [ChatSessionService.schemaStateKeyForTest],
         );
         expect(metaBefore, hasLength(1));
         final decodedBefore = jsonDecode(metaBefore.first['value'] as String)
@@ -1029,7 +1029,7 @@ void main() {
         final metaAfter = await verifyDb.query(
           'chat_metadata',
           where: 'key = ?',
-          whereArgs: const ['chat_schema_v3_state'],
+          whereArgs: const [ChatSessionService.schemaStateKeyForTest],
         );
         expect(metaAfter, hasLength(1));
         final decodedAfter = jsonDecode(metaAfter.first['value'] as String)
@@ -1120,7 +1120,7 @@ void main() {
         final metaAfter = await verifyDb.query(
           'chat_metadata',
           where: 'key = ?',
-          whereArgs: const <Object?>['chat_schema_v3_state'],
+          whereArgs: const <Object?>[ChatSessionService.schemaStateKeyForTest],
         );
         final decodedAfter = jsonDecode(metaAfter.first['value'] as String)
             as Map<String, dynamic>;
@@ -1135,6 +1135,539 @@ void main() {
           await verifyDb.close();
         }
         await deleteDatabase(chatPath);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+
+    test('chat.db Schema v4 新库初始化与 v3 存量库增量升级精确包含复合索引、清理冗余单列索引并命中快速校验',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('chat_v4_upgrade_test_');
+      final freshPath = path.join(tempDir.path, 'fresh_v4.db');
+      final legacyV3Path = path.join(tempDir.path, 'legacy_v3.db');
+      ChatSessionService? freshService;
+      ChatSessionService? upgradedService;
+      ChatSessionService? reopenedService;
+      Database? rawDb;
+      Database? verifyDb;
+
+      const expectedIndexes = <String>{
+        'idx_chat_sessions_last_active',
+        'idx_chat_messages_content',
+        'idx_chat_messages_session_created',
+        'idx_chat_sessions_pinned_active',
+        'idx_chat_sessions_type_active',
+        'idx_chat_sessions_note_active',
+      };
+      const droppedRedundantIndexes = <String>{
+        'idx_chat_sessions_note_id',
+        'idx_chat_sessions_type',
+        'idx_chat_messages_session_id',
+      };
+
+      Future<Set<String>> readCustomIndexNames(Database db) async {
+        final rows = await db.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'",
+        );
+        return <String>{
+          for (final row in rows) row['name'] as String,
+        };
+      }
+
+      try {
+        expect(ChatSessionService.schemaVersion, equals(4));
+
+        // 1. 验证新库初始化直接落盘 Schema v4 索引集合
+        freshService = ChatSessionService(databasePath: freshPath);
+        await freshService.init();
+        expect(await freshService.tryFastVerifySchemaForTest(), isTrue);
+        await freshService.close();
+        freshService = null;
+
+        verifyDb = await openDatabase(freshPath);
+        expect(await readCustomIndexNames(verifyDb), equals(expectedIndexes));
+        await verifyDb.close();
+        verifyDb = null;
+
+        // 2. 构造真实 Schema v3 存量库（含会话、消息、墓碑与 chat_schema_v3_state）
+        rawDb = await openDatabase(
+          legacyV3Path,
+          version: 3,
+          singleInstance: false,
+          onCreate: (db, _) async {
+            await db.execute('''
+              CREATE TABLE chat_sessions(
+                id TEXT PRIMARY KEY,
+                session_type TEXT NOT NULL DEFAULT 'note',
+                note_id TEXT,
+                title TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                last_active_at TEXT NOT NULL,
+                updated_at TEXT,
+                is_pinned INTEGER NOT NULL DEFAULT 0
+              )
+            ''');
+            await db.execute('''
+              CREATE TABLE chat_messages(
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user',
+                content TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT,
+                included_in_context INTEGER NOT NULL DEFAULT 1,
+                meta_json TEXT,
+                content_format TEXT,
+                delta_json TEXT,
+                FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE
+              )
+            ''');
+            await db.execute('''
+              CREATE TABLE chat_metadata(
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+              )
+            ''');
+            await db.execute('''
+              CREATE TABLE chat_tombstones(
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                deleted_at TEXT NOT NULL,
+                session_id TEXT,
+                PRIMARY KEY(entity_type, entity_id)
+              )
+            ''');
+            await db.execute(
+              'CREATE INDEX idx_chat_sessions_note_id ON chat_sessions(note_id)',
+            );
+            await db.execute(
+              'CREATE INDEX idx_chat_sessions_last_active ON chat_sessions(last_active_at DESC)',
+            );
+            await db.execute(
+              'CREATE INDEX idx_chat_sessions_type ON chat_sessions(session_type)',
+            );
+            await db.execute(
+              'CREATE INDEX idx_chat_messages_session_id ON chat_messages(session_id)',
+            );
+            await db.execute(
+              'CREATE INDEX idx_chat_messages_content ON chat_messages(content)',
+            );
+
+            await db.insert('chat_sessions', <String, Object?>{
+              'id': 'v3-s1',
+              'session_type': 'note',
+              'note_id': 'note-1',
+              'title': 'V3 会话',
+              'created_at': '2026-03-01T10:00:00.000000Z',
+              'last_active_at': '2026-03-01T10:05:00.000000Z',
+              'updated_at': '2026-03-01T10:05:00.000000Z',
+              'is_pinned': 1,
+            });
+            await db.insert('chat_messages', <String, Object?>{
+              'id': 'v3-m1',
+              'session_id': 'v3-s1',
+              'role': 'user',
+              'content': 'V3 历史消息',
+              'created_at': '2026-03-01T10:05:00.000000Z',
+              'updated_at': '2026-03-01T10:05:00.000000Z',
+              'included_in_context': 1,
+            });
+            await db.insert('chat_tombstones', <String, Object?>{
+              'entity_type': 'session',
+              'entity_id': 'v3-deleted',
+              'deleted_at': '2026-03-01T09:00:00.000000Z',
+            });
+            await db.insert('chat_metadata', <String, Object?>{
+              'key': 'chat_schema_v3_state',
+              'value': jsonEncode(<String, Object>{
+                'v': 3,
+                'sMax': 1,
+                'mMax': 1,
+                'tMax': 1,
+                'sTail': 'v3-s1\x1f2026-03-01T10:00:00.000000Z',
+                'mTail': 'v3-m1\x1f2026-03-01T10:05:00.000000Z',
+                'tTail': 'session\x1fv3-deleted\x1f2026-03-01T09:00:00.000000Z',
+                'sOff': 0,
+                'mOff': 0,
+              }),
+            });
+          },
+        );
+        await rawDb.close();
+        rawDb = null;
+
+        // 3. 打开 v3 存量库触发 v3 -> v4 增量升级，验证数据与墓碑完整保留
+        upgradedService = ChatSessionService(databasePath: legacyV3Path);
+        await upgradedService.init();
+        final sessions = await upgradedService.getSessionsForNote('note-1');
+        expect(sessions, hasLength(1));
+        expect(sessions.first.id, equals('v3-s1'));
+        final messages = await upgradedService.getMessages('v3-s1');
+        expect(messages, hasLength(1));
+        expect(messages.first.content, equals('V3 历史消息'));
+        await upgradedService.close();
+        upgradedService = null;
+
+        // 4. 校验升级后的索引集合、冗余单列索引已移除、墓碑保留且元数据已更新至 v4
+        verifyDb = await openDatabase(legacyV3Path);
+        final upgradedIndexes = await readCustomIndexNames(verifyDb);
+        expect(upgradedIndexes, equals(expectedIndexes));
+        for (final redundant in droppedRedundantIndexes) {
+          expect(upgradedIndexes.contains(redundant), isFalse);
+        }
+        final tombstones = await verifyDb.query('chat_tombstones');
+        expect(tombstones, hasLength(1));
+        expect(tombstones.first['entity_id'], equals('v3-deleted'));
+        final v4Meta = await verifyDb.query(
+          'chat_metadata',
+          where: 'key = ?',
+          whereArgs: const <Object?>[ChatSessionService.schemaStateKeyForTest],
+        );
+        expect(v4Meta, hasLength(1));
+        final decodedV4 =
+            jsonDecode(v4Meta.first['value'] as String) as Map<String, dynamic>;
+        expect(decodedV4['v'], equals(4));
+        expect(decodedV4['sMax'], equals(1));
+        expect(decodedV4['mMax'], equals(1));
+        expect(decodedV4['tMax'], equals(1));
+        await verifyDb.close();
+        verifyDb = null;
+
+        // 5. 再次冷启动同一数据库，验证命中快速校验路径
+        reopenedService = ChatSessionService(databasePath: legacyV3Path);
+        await reopenedService.init();
+        expect(await reopenedService.tryFastVerifySchemaForTest(), isTrue);
+      } finally {
+        await freshService?.close();
+        await upgradedService?.close();
+        await reopenedService?.close();
+        if (rawDb != null && rawDb.isOpen) {
+          await rawDb.close();
+        }
+        if (verifyDb != null && verifyDb.isOpen) {
+          await verifyDb.close();
+        }
+        await deleteDatabase(freshPath);
+        await deleteDatabase(legacyV3Path);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+
+    test('EXPLAIN QUERY PLAN 验证目标 6 类查询消除 TEMP B-TREE 并命中复合索引与 NOT EXISTS 覆盖索引',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('chat_v4_eqp_test_');
+      final dbPath = path.join(tempDir.path, 'chat_eqp.db');
+      ChatSessionService? service;
+      Database? rawDb;
+
+      Future<String> explainPlan(
+        Database db,
+        String sql, [
+        List<Object?>? args,
+      ]) async {
+        final rows = await db.rawQuery('EXPLAIN QUERY PLAN $sql', args);
+        return rows.map((r) => '${r['detail']}').join('\n');
+      }
+
+      try {
+        service = ChatSessionService(databasePath: dbPath);
+        await service.init();
+        await service.close();
+        service = null;
+
+        rawDb = await openDatabase(dbPath);
+        // 写入适量样本行并执行 ANALYZE，让查询优化器拥有真实统计信息
+        final batch = rawDb.batch();
+        for (var i = 0; i < 30; i++) {
+          final sid = 's-$i';
+          final ts = DateTime.utc(2026, 3, 1, 10, i).toIso8601String();
+          batch.insert('chat_sessions', <String, Object?>{
+            'id': sid,
+            'session_type': i.isEven ? 'agent' : 'note',
+            'note_id': i.isOdd ? 'note-${i % 5}' : null,
+            'title': 'Session $i',
+            'created_at': ts,
+            'last_active_at': ts,
+            'updated_at': ts,
+            'is_pinned': i < 3 ? 1 : 0,
+          });
+          for (var j = 0; j < 20; j++) {
+            final mts = DateTime.utc(2026, 3, 1, 10, i, j).toIso8601String();
+            batch.insert('chat_messages', <String, Object?>{
+              'id': 'm-$i-$j',
+              'session_id': sid,
+              'role': j.isEven ? 'user' : 'assistant',
+              'content': 'msg $i-$j',
+              'created_at': mts,
+              'updated_at': mts,
+              'included_in_context': 1,
+            });
+          }
+        }
+        await batch.commit(noResult: true);
+        await rawDb.execute('ANALYZE');
+
+        // 1. getAllSessions
+        final planAllSessions = await explainPlan(
+          rawDb,
+          'SELECT * FROM chat_sessions ORDER BY is_pinned DESC, last_active_at DESC LIMIT 50 OFFSET 0',
+        );
+        expect(planAllSessions, contains('idx_chat_sessions_pinned_active'));
+        expect(
+          planAllSessions,
+          isNot(contains('USE TEMP B-TREE FOR ORDER BY')),
+        );
+
+        // 2. getRecentAgentSessions
+        final planRecentAgent = await explainPlan(
+          rawDb,
+          'SELECT * FROM chat_sessions WHERE session_type = ? ORDER BY last_active_at DESC LIMIT 5',
+          <Object?>['agent'],
+        );
+        expect(planRecentAgent, contains('idx_chat_sessions_type_active'));
+        expect(
+          planRecentAgent,
+          isNot(contains('USE TEMP B-TREE FOR ORDER BY')),
+        );
+
+        // 3. getSessionsForNote & getLatestSessionForNote
+        final planNoteSessions = await explainPlan(
+          rawDb,
+          'SELECT * FROM chat_sessions WHERE note_id = ? ORDER BY last_active_at DESC',
+          <Object?>['note-1'],
+        );
+        expect(planNoteSessions, contains('idx_chat_sessions_note_active'));
+        expect(
+          planNoteSessions,
+          isNot(contains('USE TEMP B-TREE FOR ORDER BY')),
+        );
+
+        final planLatestNoteSession = await explainPlan(
+          rawDb,
+          'SELECT * FROM chat_sessions WHERE note_id = ? ORDER BY last_active_at DESC LIMIT 1',
+          <Object?>['note-1'],
+        );
+        expect(
+          planLatestNoteSession,
+          contains('idx_chat_sessions_note_active'),
+        );
+        expect(
+          planLatestNoteSession,
+          isNot(contains('USE TEMP B-TREE FOR ORDER BY')),
+        );
+
+        // 4. getMessages
+        final planMessages = await explainPlan(
+          rawDb,
+          'SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC',
+          <Object?>['s-0'],
+        );
+        expect(planMessages, contains('idx_chat_messages_session_created'));
+        expect(planMessages, isNot(contains('USE TEMP B-TREE FOR ORDER BY')));
+
+        // 5. getSessionOverviews（纯规范 UTC 快速路径 + 混合时间戳路径）
+        final fastOverviewSql =
+            ChatSessionService.buildSessionOverviewsSqlForTest(
+          2,
+          includeNonCanonicalCheck: false,
+        );
+        expect(fastOverviewSql, isNot(contains('NOT GLOB')));
+        final planFastOverviews = await explainPlan(
+          rawDb,
+          fastOverviewSql,
+          <Object?>['s-0', 's-1'],
+        );
+        expect(
+          planFastOverviews,
+          contains('idx_chat_messages_session_created'),
+        );
+        expect(
+          planFastOverviews,
+          isNot(contains('USE TEMP B-TREE FOR ORDER BY')),
+        );
+
+        final mixedOverviewSql =
+            ChatSessionService.buildSessionOverviewsSqlForTest(
+          2,
+          includeNonCanonicalCheck: true,
+        );
+        expect(mixedOverviewSql, contains('NOT GLOB'));
+        final planMixedOverviews = await explainPlan(
+          rawDb,
+          mixedOverviewSql,
+          <Object?>['s-0', 's-1'],
+        );
+        expect(
+          planMixedOverviews,
+          contains('COVERING INDEX idx_chat_messages_session_created'),
+        );
+        expect(
+          planMixedOverviews,
+          isNot(contains('USE TEMP B-TREE FOR ORDER BY')),
+        );
+
+        // 6. _cleanupEmptySessions (NOT EXISTS 覆盖索引存在性短路)
+        final planCleanup = await explainPlan(
+          rawDb,
+          '''
+          SELECT s.id, s.created_at FROM chat_sessions s
+          WHERE NOT EXISTS (
+            SELECT 1 FROM chat_messages m WHERE m.session_id = s.id
+          )
+          ''',
+        );
+        expect(
+          planCleanup,
+          contains('COVERING INDEX idx_chat_messages_session_created'),
+        );
+      } finally {
+        await service?.close();
+        if (rawDb != null && rawDb.isOpen) {
+          await rawDb.close();
+        }
+        await deleteDatabase(dbPath);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+
+    test(
+        '纯规范 UTC 库命中快速路径，混合时间戳库回退 UTC 精确排序且 getSessionOverviews 与 getMessages 结果严格一致',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('chat_v4_utc_fast_path_');
+      final utcDbPath = path.join(tempDir.path, 'pure_utc.db');
+      final mixedDbPath = path.join(tempDir.path, 'mixed_ts.db');
+      ChatSessionService? utcService;
+      ChatSessionService? mixedService;
+      Database? rawMixedDb;
+
+      try {
+        // 1. 纯规范 UTC 库：验证命中快速路径，getMessages 与 getSessionOverviews 返回精确结果
+        utcService = ChatSessionService(databasePath: utcDbPath);
+        final sUtc = await utcService.createSession(
+          sessionType: 'agent',
+          title: 'Pure UTC',
+        );
+        await utcService.addMessage(
+          sUtc.id,
+          ChatMessage(
+            id: 'utc-m2',
+            content: '第二条消息',
+            isUser: false,
+            role: 'assistant',
+            timestamp: DateTime.utc(2026, 3, 1, 10, 2),
+          ),
+        );
+        await utcService.addMessage(
+          sUtc.id,
+          ChatMessage(
+            id: 'utc-m1',
+            content: '第一条消息',
+            isUser: true,
+            role: 'user',
+            timestamp: DateTime.utc(2026, 3, 1, 10, 1),
+          ),
+        );
+        await utcService.addMessage(
+          sUtc.id,
+          ChatMessage(
+            id: 'utc-m3',
+            content: '第三条最新消息',
+            isUser: true,
+            role: 'user',
+            timestamp: DateTime.utc(2026, 3, 1, 10, 3),
+          ),
+        );
+        await utcService.close();
+
+        utcService = ChatSessionService(databasePath: utcDbPath);
+        await utcService.init();
+        expect(utcService.hasOffsetlessMessageTimestampsForTest, isFalse);
+
+        final utcMessages = await utcService.getMessages(sUtc.id);
+        expect(
+          utcMessages.map((m) => m.id).toList(),
+          equals(<String>['utc-m1', 'utc-m2', 'utc-m3']),
+        );
+        final utcOverviews = await utcService.getSessionOverviews(
+          <String>[sUtc.id],
+        );
+        expect(utcOverviews[sUtc.id]?.messageCount, equals(3));
+        expect(utcOverviews[sUtc.id]?.snippet, equals('第三条最新消息'));
+
+        // 2. 混合时间戳库（包含无时区偏移本地 ISO 与规范 UTC 字符串）：验证回退精确排序
+        mixedService = ChatSessionService(databasePath: mixedDbPath);
+        await mixedService.init();
+        await mixedService.close();
+        mixedService = null;
+
+        final earlyLocal = DateTime(2026, 3, 1, 12, 0);
+        final lateUtc = earlyLocal.toUtc().add(const Duration(minutes: 30));
+        // 构造无时区偏移串 + 规范 UTC 串，验证 getMessages 与 getSessionOverviews 严格按真实 UTC 时刻排序
+        final earlyOffsetlessStr = earlyLocal.toIso8601String();
+        final lateUtcStr =
+            '${lateUtc.toIso8601String().split('.').first}.000000Z';
+
+        rawMixedDb = await openDatabase(mixedDbPath);
+        await rawMixedDb.insert('chat_sessions', <String, Object?>{
+          'id': 's-mixed',
+          'session_type': 'agent',
+          'title': 'Mixed Timestamps',
+          'created_at': '2026-03-01T00:00:00.000000Z',
+          'last_active_at': lateUtcStr,
+          'updated_at': lateUtcStr,
+          'is_pinned': 0,
+        });
+        await rawMixedDb.insert('chat_messages', <String, Object?>{
+          'id': 'm-offsetless-earlier',
+          'session_id': 's-mixed',
+          'role': 'user',
+          'content': '较早的无偏移消息',
+          'created_at': earlyOffsetlessStr,
+          'updated_at': earlyOffsetlessStr,
+          'included_in_context': 1,
+        });
+        await rawMixedDb.insert('chat_messages', <String, Object?>{
+          'id': 'm-utc-later',
+          'session_id': 's-mixed',
+          'role': 'assistant',
+          'content': '较晚的规范 UTC 消息',
+          'created_at': lateUtcStr,
+          'updated_at': lateUtcStr,
+          'included_in_context': 1,
+        });
+        await rawMixedDb.close();
+        rawMixedDb = null;
+
+        mixedService = ChatSessionService(databasePath: mixedDbPath);
+        await mixedService.init();
+        expect(mixedService.hasOffsetlessMessageTimestampsForTest, isTrue);
+
+        final mixedMessages = await mixedService.getMessages('s-mixed');
+        expect(
+          mixedMessages.map((m) => m.id).toList(),
+          equals(<String>['m-offsetless-earlier', 'm-utc-later']),
+        );
+        final mixedOverviews = await mixedService.getSessionOverviews(
+          <String>['s-mixed'],
+        );
+        expect(mixedOverviews['s-mixed']?.messageCount, equals(2));
+        expect(mixedOverviews['s-mixed']?.snippet, equals('较晚的规范 UTC 消息'));
+      } finally {
+        await utcService?.close();
+        await mixedService?.close();
+        if (rawMixedDb != null && rawMixedDb.isOpen) {
+          await rawMixedDb.close();
+        }
+        await deleteDatabase(utcDbPath);
+        await deleteDatabase(mixedDbPath);
         if (await tempDir.exists()) {
           await tempDir.delete(recursive: true);
         }

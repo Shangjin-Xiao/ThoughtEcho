@@ -42,14 +42,22 @@ class ChatSessionService extends ChangeNotifier {
   bool _hasOffsetlessMessageTimestamps = false;
   bool _offsetlessFlagInitialized = false;
 
-  static const int _schemaVersion = 3;
+  static const int _schemaVersion = 4;
   static const int schemaVersion = _schemaVersion;
   static const String _legacyMainDbMigrationKey =
       'legacy_main_db_chat_migration_complete';
   static const String _chatSchemaV3StateKey = 'chat_schema_v3_state';
+  static const String _chatSchemaStateKey = 'chat_schema_v4_state';
   static const Duration _emptySessionCleanupInterval = Duration(minutes: 1);
   static final Expando<bool> _schemaVerifiedConnections =
       Expando<bool>('ChatSchemaVerified');
+
+  @visibleForTesting
+  static const String schemaStateKeyForTest = _chatSchemaStateKey;
+
+  @visibleForTesting
+  bool get hasOffsetlessMessageTimestampsForTest =>
+      _hasOffsetlessMessageTimestamps;
 
   /// 校验覆盖恢复场景下 `chat` 段顶层及内部容器结构；非法或缺失外部消息分片时立即抛 [FormatException]。
   static void validateChatSectionPayload(Object? rawSection) {
@@ -288,7 +296,7 @@ class ChatSessionService extends ChangeNotifier {
         );
         await metaBatch.commit(noResult: true);
         await _refreshOffsetlessTimestampFlag(txn);
-        await _persistChatSchemaV3State(txn);
+        await _persistChatSchemaState(txn);
       });
       logInfo(
         '已迁移 ${legacySessions.length} 个旧聊天会话到独立聊天数据库',
@@ -381,7 +389,11 @@ class ChatSessionService extends ChangeNotifier {
           await _ensureChatSchema(db);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
-          await _ensureChatSchema(db, forceFullCheck: true);
+          if (oldVersion == 3 && newVersion == _schemaVersion) {
+            await _upgradeChatSchemaV3ToV4(db);
+          } else {
+            await _ensureChatSchema(db, forceFullCheck: true);
+          }
         },
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
@@ -440,27 +452,86 @@ class ChatSessionService extends ChangeNotifier {
     'table:chat_messages',
     'table:chat_metadata',
     'table:chat_tombstones',
-    'index:idx_chat_sessions_note_id',
     'index:idx_chat_sessions_last_active',
-    'index:idx_chat_sessions_type',
-    'index:idx_chat_messages_session_id',
     'index:idx_chat_messages_content',
+    'index:idx_chat_messages_session_created',
+    'index:idx_chat_sessions_pinned_active',
+    'index:idx_chat_sessions_type_active',
+    'index:idx_chat_sessions_note_active',
   };
 
+  /// v3 存量库增量升级至 v4：仅补建复合索引、移除被最左前缀覆盖的冗余单列索引，
+  /// 并复用既有 rowid 锚点刷新快速校验状态，避免触发全表扫描。
+  Future<void> _upgradeChatSchemaV3ToV4(Database db) async {
+    final tables = await db.rawQuery('''
+      SELECT name
+      FROM sqlite_master
+      WHERE type = 'table'
+        AND name IN ('chat_sessions', 'chat_messages', 'chat_metadata', 'chat_tombstones')
+    ''');
+    if (tables.length == 4) {
+      await _ensureChatIndexesV4(db);
+      if (await _tryFastVerifyOrIncrementalChatSchema(
+        db,
+        stateKey: _chatSchemaV3StateKey,
+      )) {
+        _schemaVerifiedConnections[db] = true;
+        return;
+      }
+    }
+    await _ensureChatSchema(db, forceFullCheck: true);
+  }
+
+  /// 幂等创建 Schema v4 复合索引与保留索引，并移除已被最左前缀完全覆盖的冗余单列索引。
+  Future<void> _ensureChatIndexesV4(DatabaseExecutor db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_chat_sessions_last_active ON chat_sessions(last_active_at DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_chat_messages_content ON chat_messages(content)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_chat_messages_session_created ON chat_messages(session_id, created_at DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_chat_sessions_pinned_active ON chat_sessions(is_pinned DESC, last_active_at DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_chat_sessions_type_active ON chat_sessions(session_type, last_active_at DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_chat_sessions_note_active ON chat_sessions(note_id, last_active_at DESC)',
+    );
+
+    // 移除已被上述复合索引最左前缀完全覆盖的冗余单列索引，降低写入维护成本
+    await db.execute('DROP INDEX IF EXISTS idx_chat_sessions_note_id');
+    await db.execute('DROP INDEX IF EXISTS idx_chat_sessions_type');
+    await db.execute('DROP INDEX IF EXISTS idx_chat_messages_session_id');
+  }
+
+  @visibleForTesting
+  Future<bool> tryFastVerifySchemaForTest() async {
+    final db = await _getDatabaseForRead();
+    if (db == null) return false;
+    return _tryFastVerifyOrIncrementalChatSchema(db);
+  }
+
   Future<bool> _tryFastVerifyOrIncrementalChatSchema(
-    DatabaseExecutor db,
-  ) async {
+    DatabaseExecutor db, {
+    String? stateKey,
+  }) async {
     try {
       final objects = await db.rawQuery('''
         SELECT type, name
         FROM sqlite_master
         WHERE (type = 'table' AND name IN ('chat_sessions', 'chat_messages', 'chat_metadata', 'chat_tombstones'))
            OR (type = 'index' AND name IN (
-             'idx_chat_sessions_note_id',
              'idx_chat_sessions_last_active',
-             'idx_chat_sessions_type',
-             'idx_chat_messages_session_id',
-             'idx_chat_messages_content'
+             'idx_chat_messages_content',
+             'idx_chat_messages_session_created',
+             'idx_chat_sessions_pinned_active',
+             'idx_chat_sessions_type_active',
+             'idx_chat_sessions_note_active'
            ))
       ''');
       if (objects.length < _expectedChatObjects.length) {
@@ -473,6 +544,7 @@ class ChatSessionService extends ChangeNotifier {
         return false;
       }
 
+      final effectiveStateKey = stateKey ?? _chatSchemaStateKey;
       final stateRows = await db.rawQuery(
         '''
         SELECT
@@ -484,7 +556,7 @@ class ChatSessionService extends ChangeNotifier {
           (SELECT COALESCE(MAX(rowid), 0) FROM chat_tombstones) AS t_max,
           (SELECT entity_type || char(31) || entity_id || char(31) || COALESCE(deleted_at, '') FROM chat_tombstones ORDER BY rowid DESC LIMIT 1) AS t_tail
         ''',
-        <Object?>[_chatSchemaV3StateKey],
+        <Object?>[effectiveStateKey],
       );
       if (stateRows.isEmpty) return false;
       final row = stateRows.first;
@@ -493,6 +565,11 @@ class ChatSessionService extends ChangeNotifier {
 
       final decoded = json.decode(rawState);
       if (decoded is! Map) return false;
+
+      final savedVersion = safeParseInt(decoded['v'], 0);
+      final expectedVersion =
+          effectiveStateKey == _chatSchemaV3StateKey ? 3 : _schemaVersion;
+      if (savedVersion != expectedVersion) return false;
 
       final savedSMax = safeParseInt(decoded['sMax'], -1);
       final savedMMax = safeParseInt(decoded['mMax'], -1);
@@ -557,6 +634,17 @@ class ChatSessionService extends ChangeNotifier {
         _hasOffsetlessTimestamps = savedSOff;
         _hasOffsetlessMessageTimestamps = savedMOff;
         _offsetlessFlagInitialized = true;
+        if (effectiveStateKey != _chatSchemaStateKey) {
+          await _persistChatSchemaState(
+            db,
+            sMax: curSMax,
+            mMax: curMMax,
+            tMax: curTMax,
+            sTail: curSTail ?? '',
+            mTail: curMTail ?? '',
+            tTail: curTTail ?? '',
+          );
+        }
         return true;
       }
 
@@ -632,7 +720,7 @@ class ChatSessionService extends ChangeNotifier {
       _hasOffsetlessTimestamps = savedSOff || deltaSOff;
       _hasOffsetlessMessageTimestamps = savedMOff || deltaMOff;
       _offsetlessFlagInitialized = true;
-      await _persistChatSchemaV3State(
+      await _persistChatSchemaState(
         db,
         sMax: curSMax,
         mMax: curMMax,
@@ -653,7 +741,7 @@ class ChatSessionService extends ChangeNotifier {
     }
   }
 
-  Future<void> _persistChatSchemaV3State(
+  Future<void> _persistChatSchemaState(
     DatabaseExecutor db, {
     int? sMax,
     int? mMax,
@@ -693,7 +781,7 @@ class ChatSessionService extends ChangeNotifier {
     }
     await _setMetadataValue(
       db,
-      _chatSchemaV3StateKey,
+      _chatSchemaStateKey,
       json.encode(<String, Object>{
         'v': _schemaVersion,
         'sMax': resolvedSMax,
@@ -847,24 +935,10 @@ class ChatSessionService extends ChangeNotifier {
       WHERE updated_at IS NULL OR updated_at = ''
     ''');
 
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_chat_sessions_note_id ON chat_sessions(note_id)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_chat_sessions_last_active ON chat_sessions(last_active_at DESC)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_chat_sessions_type ON chat_sessions(session_type)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(session_id)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_chat_messages_content ON chat_messages(content)',
-    );
+    await _ensureChatIndexesV4(db);
 
     await _refreshOffsetlessTimestampFlag(db);
-    await _persistChatSchemaV3State(db);
+    await _persistChatSchemaState(db);
   }
 
   Future<void> _refreshOffsetlessTimestampFlag(DatabaseExecutor db) async {
@@ -1506,6 +1580,9 @@ class ChatSessionService extends ChangeNotifier {
     if (sessionIds.isEmpty) return const {};
     final db = await _getDatabaseForRead();
     if (db == null) return const {};
+    await _ensureOffsetlessTimestampFlagsLoaded(db);
+    final checkMixedTimestamps =
+        !_offsetlessFlagInitialized || _hasOffsetlessMessageTimestamps;
     const chunkSize = 500;
     final result = <String, ChatSessionOverview>{};
     final mixedTimeSessionIds = <String>[];
@@ -1514,15 +1591,27 @@ class ChatSessionService extends ChangeNotifier {
       final id = row['id'] as String?;
       if (id == null) return;
       result[id] = _parseOverviewRow(row);
-      if (safeParseInt(row['has_non_canonical_time']) != 0) {
-        mixedTimeSessionIds.add(id);
+      if (checkMixedTimestamps) {
+        if (safeParseInt(row['has_non_canonical_time']) != 0) {
+          mixedTimeSessionIds.add(id);
+        }
+      } else {
+        final lastCreatedAt = row['last_created_at'] as String?;
+        if (lastCreatedAt != null &&
+            lastCreatedAt.isNotEmpty &&
+            !LWWUtils.isCanonicalFixedUtcIso(lastCreatedAt)) {
+          mixedTimeSessionIds.add(id);
+        }
       }
     }
 
     // 如果只需要查询一个批次，直接使用 db.rawQuery 以避免创建 batch 的开销
     if (sessionIds.length <= chunkSize) {
       final rows = await db.rawQuery(
-        _buildSessionOverviewsSql(sessionIds.length),
+        _buildSessionOverviewsSql(
+          sessionIds.length,
+          includeNonCanonicalCheck: checkMixedTimestamps,
+        ),
         sessionIds,
       );
       for (final row in rows) {
@@ -1537,7 +1626,10 @@ class ChatSessionService extends ChangeNotifier {
             : sessionIds.length;
         final chunk = sessionIds.sublist(i, end);
         batch.rawQuery(
-          _buildSessionOverviewsSql(chunk.length),
+          _buildSessionOverviewsSql(
+            chunk.length,
+            includeNonCanonicalCheck: checkMixedTimestamps,
+          ),
           chunk,
         );
       }
@@ -1637,8 +1729,36 @@ class ChatSessionService extends ChangeNotifier {
     }
   }
 
-  static String _buildSessionOverviewsSql(int count) {
+  @visibleForTesting
+  static String buildSessionOverviewsSqlForTest(
+    int count, {
+    required bool includeNonCanonicalCheck,
+  }) =>
+      _buildSessionOverviewsSql(
+        count,
+        includeNonCanonicalCheck: includeNonCanonicalCheck,
+      );
+
+  static String _buildSessionOverviewsSql(
+    int count, {
+    required bool includeNonCanonicalCheck,
+  }) {
     final placeholders = List.filled(count, '?').join(',');
+    if (!includeNonCanonicalCheck) {
+      return '''
+SELECT s.id,
+  (SELECT COUNT(*) FROM chat_messages c WHERE c.session_id = s.id)
+    AS message_count,
+  (SELECT m.content FROM chat_messages m
+    WHERE m.session_id = s.id
+    ORDER BY m.created_at DESC LIMIT 1) AS last_content,
+  (SELECT m.created_at FROM chat_messages m
+    WHERE m.session_id = s.id
+    ORDER BY m.created_at DESC LIMIT 1) AS last_created_at
+FROM chat_sessions s
+WHERE s.id IN ($placeholders)
+''';
+    }
     return '''
 SELECT s.id,
   (SELECT COUNT(*) FROM chat_messages c WHERE c.session_id = s.id)
@@ -1882,11 +2002,12 @@ WHERE s.id IN ($placeholders)
   /// 清理没有消息的会话（修复之前保存失败残留的脏数据，排除最近5分钟内新创建的）
   Future<bool> _cleanupEmptySessions(Database db) async {
     try {
-      // 查找没有关联 chat_messages 的 chat_sessions
+      // 查找没有关联 chat_messages 的 chat_sessions（NOT EXISTS 覆盖索引存在性短路）
       final emptySessions = await db.rawQuery('''
         SELECT s.id, s.created_at FROM chat_sessions s
-        LEFT JOIN chat_messages m ON s.id = m.session_id
-        WHERE m.id IS NULL
+        WHERE NOT EXISTS (
+          SELECT 1 FROM chat_messages m WHERE m.session_id = s.id
+        )
       ''');
 
       final now = DateTime.now().toUtc();
@@ -2461,6 +2582,7 @@ WHERE s.id IN ($placeholders)
     final db = await _getDatabaseForRead();
     if (db == null) return [];
     try {
+      await _ensureOffsetlessTimestampFlagsLoaded(db);
       final rows = await db.query(
         'chat_messages',
         where: 'session_id = ?',
@@ -2468,7 +2590,8 @@ WHERE s.id IN ($placeholders)
         orderBy: 'created_at ASC',
       );
       final parsed = _parseMessagesFromRows(rows);
-      if (parsed.length > 1) {
+      if (parsed.length > 1 &&
+          (!_offsetlessFlagInitialized || _hasOffsetlessMessageTimestamps)) {
         final indexById = <String, int>{
           for (var i = 0; i < parsed.length; i++) parsed[i].id: i,
         };

@@ -126,7 +126,10 @@ void main() {
         await upgraded.init();
 
         final inspectDb = await openDatabase(legacyPath, singleInstance: true);
-        expect(await inspectDb.getVersion(), 3);
+        expect(
+          await inspectDb.getVersion(),
+          ChatSessionService.schemaVersion,
+        );
 
         final sessionRows = await inspectDb.query(
           'chat_sessions',
