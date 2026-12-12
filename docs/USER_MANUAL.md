@@ -34,11 +34,11 @@
 
 ### 主页界面
 
-- **底部导航**：首页、笔记列表、洞察、设置
+- **底部导航**：首页、笔记、探索、设置
 - **每日灵感**：显示一言和 AI 生成的写作提示
 - **快速捕获按钮（+）**：
-  - 短按：快速添加笔记
-  - 长按：语音输入
+  - 短按：快速添加笔记（若开启「跳过非全屏编辑器」，则直接进入全屏富文本编辑器）
+  - 长按：语音输入（需在实验设置中开启语音转文字功能）
 - **剪贴板检测**：切回应用时自动检测剪贴板内容并提示保存
 
 ![主页界面](https://img.shangjinyun.cn/projects/thoughtecho/home_page.jpg)
@@ -133,7 +133,7 @@ Ollama 官方提供了云端接口服务，支持直接调用多种主流开源�
 进入「设置」→「AI 设置」→「AI 服务与模型」，您可以同时管理多个 AI 服务，并按习惯分配模型：
 
 - **切换主力服务**：在「我的 AI 服务」列表中点击其他服务即可切换为主力服务，也可在「基础分配」模式下点击「主力模型」选择；当前服务暂时不可用时会自动尝试其他已启用的服务。
-- **基础分配（默认）**：「主力模型」负责 Thoughter 对话、周期回顾洞察与 AI 卡片生成；您还可以单独指定一个响应更快、更省额度的「轻量模型」负责每日心迹提示、对话标题生成与长期记忆整理（未指定时自动跟随主力服务）。
+- **基础分配（默认）**：「主力模型」负责 Thoughter 对话、长期记忆整理与 AI 卡片生成；您还可以单独指定一个响应更快、更省额度的「轻量模型」负责每日心迹提示、周期回顾洞察与对话标题生成（未指定时自动跟随主力服务）。
 - **按功能自选**：支持为 Thoughter 对话、每日心迹提示、周期回顾洞察、AI 卡片生成、对话标题生成、长期记忆整理 6 项功能逐一指定专属服务，也可随时恢复「跟随默认服务」。
 
 ### AI 功能开关与 Thoughter 记忆
@@ -212,9 +212,9 @@ Ollama 官方提供了云端接口服务，支持直接调用多种主流开源�
 #### 位置和天气
 
 - **位置开关**：开启后会自动获取您当前的位置
+- **附近地点选择**：支持搜索附近建筑或商圈并自动整理为清晰的「市 · 区」地名，也可在地图上浏览定位或一键清除
 - **天气开关**：开启后会自动获取当前天气信息
-- 在编辑模式下可以手动修改位置
-- 如果是记录过去的事情，可以手动选择当时的天气
+- **手动修改**：在编辑模式下可随时更换地点或为过去的事件手动选择当时的天气
 
 ### 快速捕获与系统级摘录 (Android)
 
@@ -227,10 +227,13 @@ Ollama 官方提供了云端接口服务，支持直接调用多种主流开源�
   - 心迹将自动新建笔记并填入您选中的文本。
   - **更智能的是**：心迹会尝试自动预填充该内容的**来源应用**信息以及相关的**标签**，让您的知识管理更加无缝。
 
-### 自动保存与默认模板
+### 自动保存、快捷键与默认模板
 
 - **草稿自动保存**：每 2 秒自动保存草稿到本地存储。
 - **草稿恢复**：重新打开编辑器时可恢复上次草稿。
+- **桌面键盘快捷键**：
+  - `Ctrl+S`（Windows）/ `Cmd+S`（外接键盘）：原地保存当前笔记而不退出编辑器。
+  - `Esc`：若已展开选区工具栏则先收起工具栏；否则触发返回（有未保存修改时弹窗提示确认）。
 - **笔记默认模板**：您可以在设置中开启此功能，每次新建笔记时将自动带入预设的文本格式（如每日回顾的固定结构）。
 - **手动保存**：点击顶部工具栏的 💾 按钮。
 - **保存进度**：显示实时保存状态和进度条。
@@ -253,8 +256,20 @@ Ollama 官方提供了云端接口服务，支持直接调用多种主流开源�
 
 ### 回收站
 
-- 支持软删除笔记，可在回收站中恢复或永久删除。
+- 支持软删除笔记，可在回收站中单条或批量恢复、永久删除。
 - 支持配置 7天/30天/90天 的保留期，到期自动清理。
+
+### 统一多选与批量操作
+
+在笔记列表与回收站中均支持多选模式：
+
+- **进入方式**：移动端长按笔记卡片（触控/触控笔），或点击顶部菜单中的「多选」进入多选状态。
+- **笔记列表批量操作**：
+  - **改标签**：为所选笔记批量追加或移除标签（不会覆盖原有其他标签）。
+  - **复制**：一键汇总并复制多条笔记文本（自动附带作者与出处）。
+  - **导出 PDF**：将选中的多条笔记批量导出为 A4 富文本 PDF。
+  - **删除**：批量移入回收站。
+- **回收站批量操作**：支持批量恢复或批量永久删除。
 
 ### 筛选选项（3 类）
 
@@ -288,6 +303,7 @@ Ollama 官方提供了云端接口服务，支持直接调用多种主流开源�
 | 操作         | 方式                       | 说明                                     |
 | ------------ | -------------------------- | ---------------------------------------- |
 | **编辑**     | 菜单 → 编辑                | 打开富文本编辑器                         |
+| **复制文本** | 菜单 → 复制文本            | 一键复制笔记正文，自动在下一行整洁附上作者与出处 |
 | **问 AI**    | 菜单 → 问 AI               | 与 AI 对话讨论笔记                       |
 | **生成卡片** | 菜单 → 生成卡片            | AI 生成精美分享卡片                      |
 | **导出 PDF** | 菜单 / 批量选择 → 导出 PDF | 生成标准 A4 尺寸富文本 PDF，支持打印预览 |
@@ -302,19 +318,20 @@ Ollama 官方提供了云端接口服务，支持直接调用多种主流开源�
 - **智能行数自适应**：根据卡片展示区域自动调整标题与正文预览行数，即便是数万字的长文笔记也能保持整洁清爽。
 - **右侧图文自适应缩略图**：自动识别笔记中的首张图片，并在卡片右侧生成精致的缩略图，提供赏心悦目的图文混排效果。
 
-### AI 卡片生成（20 种模板）
+### AI 卡片生成（21 种模板）
 
 点击「生成卡片」后，AI 会根据笔记内容生成 SVG 格式的精美卡片。
 
 **卡片风格**：
 
 - **Knowledge** - 极光渐变、玻璃拟态、高对比度
-- **现代前沿** - 网格渐变、浮动卡片、动态阴影
+- **现代前沿（SOTA Modern）** - 网格渐变、浮动卡片、动态阴影
 - **Mindful** - 有机形状、大地色系、纸张纹理
 - **Neon Cyber** - 深色网格、霓虹线条、等宽字体
 - **Quote** - 居中文字、蓝色网格背景
 - **Philosophical** - 极简主义与象征元素
 - **Minimalist** - 简约排版
+- **Gradient** - 现代渐变背景风格
 - **Nature** - 自然元素、自然色彩
 - **Retro** - 复古设计美学
 - **Ink** - 传统水墨风格
@@ -363,8 +380,8 @@ Thoughter 是心迹内置的 AI 对话助手，支持自然语言对话、笔记
 | -------------------------------------------- | ------------------------------------------------------------------- |
 | **搜索笔记（ExploreNotesTool）**             | 按关键词、标签、日期、天气、时段等条件检索您的笔记                  |
 | **获取笔记详情（GetNoteDetailTool）**        | 读取特定笔记的完整内容及元数据                                      |
-| **获取标签列表（GetTagsTool）**              | 查询您已有的全部标签                                                |
-| **获取位置和天气（GetLocationWeatherTool）** | 获取当前位置与天气信息                                              |
+| **获取标签列表（get_tags）**                 | 查询您已有的全部标签                                                |
+| **获取位置和天气（get_location_weather）**   | 获取当前位置与天气信息                                              |
 | **联网搜索（WebSearchTool）**                | 通过搜索引擎检索实时信息（只读）                                    |
 | **抓取网页（WebFetchTool）**                 | 读取指定网址的页面内容（只读）                                      |
 | **提议新建笔记（ProposeNoteCreateTool）**    | 生成新笔记草稿，由您确认后保存                                      |
@@ -381,7 +398,7 @@ Thoughter 是心迹内置的 AI 对话助手，支持自然语言对话、笔记
 **跨会话长期记忆与个性化**：
 
 - **长期记忆**：Thoughter 支持跨会话记住您的写作偏好、表达习惯与个人背景，并在对话中自动保持一致。
-- **隐私与本地独立数据库隔离**：长期记忆存储于本地独立数据库，绝不上传云端，不进入多端同步与数据备份，保障您的绝对隐私。
+- **本地独立存储与同步控制**：长期记忆保存在本地独立数据库（`agent_memory.db`）中。**开启长期记忆开关时**，它会随手动备份/恢复、LocalSend 局域网同步与 WebDAV 同步按规则安全合并；**关闭长期记忆开关时**，备份导出与多端同步均会跳过记忆数据（WebDAV 同步时也会保留云端已有记忆不被抹除），保障您的自主控制权。
 - **用户称呼**：支持在 Thoughter 中设置自定义昵称，让 AI 按照您喜欢的方式称呼您。
 - **记忆管理**：可在「设置」→「AI 设置」→「查看与管理记忆」中随时查看当前已记录的画像条目，或通过「清空记忆」一键重置。
 
@@ -418,9 +435,9 @@ Thoughter 梦境整理是心迹 v4.1.0 推出的后台长期记忆提炼机制�
 - **近况关注 (`recent`)**：客观梳理您近期反复提到的主题、去过的地点或在做的事（如“近期关注个人笔记工具整理与习惯养成”），只陈述客观事实，**绝不做任何主观情绪评价**。
 - **笔名与署名推断**：从原创笔记中自动推断并提炼您的固定笔名或署名，帮助 AI 在提议卡片中精准称呼。
 
-#### 3. 100% 本地隐私与静默失败机制
+#### 3. 本地隐私控制与静默失败机制
 
-- **100% 本地存储**：归纳出的长期记忆条目仅保存在您设备本地的独立数据库中，绝不上传至任何云端服务器，亦不包含在多端同步与备份数据中。
+- **本地独立存储与开关隔离**：归纳出的长期记忆条目保存在设备本地独立数据库中，仅在开启长期记忆开关时参与手动备份、局域网同步与 WebDAV 同步；关闭开关后立即停用读取、记录、导出与合并。
 - **静默失败无打扰**：若在整理过程中遇到网络波动、模型返回格式解析失败或数据库异常，梦境整理会**无声静默终止**并保留原有记忆，不弹出任何报错提示或 Toast 弹窗，绝不抢占前台冷启动资源或打扰您的当前记录。
 
 ---
@@ -438,7 +455,7 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
 
 ### 周期性报告
 
-**访问路径**：洞察 → 周期报告
+**访问路径**：探索 → 周期报告（探索页会自动记住您上次选择的周 / 月 / 年周期）
 
 **报告类型**：
 
@@ -455,11 +472,19 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
 - AI 生成的诗意洞察
 - 精选笔记卡片展示
 
+### 地图回忆
+
+**访问路径**：探索 → 地图回忆
+
+- **足迹聚合浏览**：基于 OpenStreetMap 瓦片将带有地理位置信息的笔记以标记聚合方式呈现在交互地图上。
+- **深色模式适配**：自动适配深色主题底图与平滑瓦片过渡。
+- **按地点回顾**：点击地图上的足迹标记即可展开在该地点记录的笔记，重温当时的心境。
+
 ### AI 洞察分析
 
 ![洞察分析](https://img.shangjinyun.cn/projects/thoughtecho/insights_page.jpg)
 
-**访问路径**：洞察 → AI 洞察
+**访问路径**：探索 → Thoughter（在对话中发起 AI 洞察分析，或由周期报告延伸进入 Thoughter 追问）
 
 #### 分析类型（4 种）
 
@@ -505,8 +530,9 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
 心迹支持使用 WebDAV 协议进行安全可靠的云端同步：
 
 - **配置路径**：设置 → WebDAV 同步
+- **同步范围**：同步笔记、标签、删除记录、媒体文件、AI 对话记录及开启状态下的长期记忆（不同步应用偏好设置、API 密钥与已保存的 AI 分析报告）。
 - **安全与网址自动补全**：默认推荐并使用 HTTPS 加密传输。服务器地址输入框提供 `https://` 前缀提示与智能补全，未输入前缀时也会自动补全，避免网址格式填写错误。同时可限制移动网络下同步以节省流量。
-- **冲突隔离**：在多端云同步时，如果发生笔记内容冲突将被妥善隔离，避免您的数据遭到意外覆盖。
+- **哈希校验与冲突隔离**：远端媒体下载会先写入临时文件并执行哈希校验后再原子落盘；多端同步遇到内容冲突时将被妥善隔离，避免数据被意外覆盖。
 
 ### 局域网直接同步
 
@@ -514,7 +540,8 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
 
 - **设备标识码**：系统为每台设备生成简短的“设备标识码”（如 `#A1B2C3`）用于识别设备。
 - **清晰简明状态显示**：设备列表默认展示简单清晰的网络状态（如“局域网在线 · 192.168.1.100”），自动隐藏复杂的端口与网址协议头。长按设备卡片可复制完整的网络调试地址。
-- **智能增量传输**：在局域网同步时，系统会自动比对两端设备的图片、音频与视频等媒体文件，仅传输新增或修改的内容。
+- **智能增量传输**：在局域网同步时，系统会自动比对两端设备的图片、音频与视频等媒体文件，仅传输新增或修改的内容，同时支持同步 AI 对话记录与开启状态下的长期记忆。
+- **生物识别安全门禁**：若已开启隐藏笔记生物识别保护，局域网接收与合并敏感数据链路需通过单次生物识别鉴权，防止未经授权的覆盖或泄露。
 - **快速跳过与节省流量**：对已存在且未变更的媒体文件自动跳过，大幅缩短后续同步耗时并节省局域网带宽。
 - **全版本平滑兼容**：与旧版本心迹设备同步时会自动平滑调整传输策略，确保不同版本间依然能够正常同步。
 
@@ -555,24 +582,34 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
 
 ![备份与恢复](https://img.shangjinyun.cn/projects/thoughtecho/backup_restore_page.jpg)
 
-### 备份格式
+### 备份格式与内容范围
 
-心迹的备份文件为 ZIP 格式，包含：
+心迹的备份文件默认为 ZIP 格式（也支持不含媒体的 JSON 导出及旧版 JSON 导入）：
 
-- 所有笔记数据
-- 图片、视频、音频等媒体文件
+**会随备份保存**：
 
-旧版本的 JSON 格式备份也可以导入，应用会自动识别和转换。
+- **全部笔记与附件信息**：正文与富文本格式、标签、出处、时间、位置与天气、心情/关键词/摘要、收藏状态与卡片颜色（含隐藏笔记、回收站笔记及删除记录）。
+- **被引用的媒体文件**（导出 ZIP 且勾选「包含媒体文件」时）：笔记关联的图片、录音与视频。
+- **应用设置与外观偏好**：启动页、语言、隐私与显示偏好、每日一言来源、智能推送设置、回收站保留天数、主题风格与配色（含 AI 服务地址与模型配置，**不含 API 密钥**）。
+- **已保存的 AI 分析报告**：手动生成并保存的分析报告记录。
+- **AI 对话记录与长期记忆**：Thoughter 聊天会话与消息，以及**开启长期记忆开关时**的用户画像、事实与近期切片（关闭时不导出、不合并）。
+
+**仅留在当前设备**：
+
+- AI 接口 API Key 与 WebDAV 服务器凭据（仅加密保存在本机安全存储中，换机或恢复后需重新填写）。
+- 编辑器中未保存的草稿、已关闭状态下的长期记忆、周期洞察缓存、未被任何笔记引用的孤立媒体文件及运行诊断日志。
+
+> 🔐 **生物识别门禁**：若已启用隐藏笔记生物识别保护，执行备份恢复或导入设置前将要求进行生物识别验证，保障隐私安全。
 
 ### 恢复模式
 
 导入备份时可以选择三种模式：
 
-| 模式     | 说明                                 | 适用场景                 |
-| -------- | ------------------------------------ | ------------------------ |
-| **覆盖** | 清空当前所有数据，完全替换为备份内容 | 换新设备，想完整恢复数据 |
-| **合并** | 智能合并备份和当前数据               | 从其他设备同步数据       |
-| **追加** | 直接添加备份中的笔记                 | 导入补充数据             |
+| 模式     | 说明                                                                                                     | 适用场景                 |
+| -------- | -------------------------------------------------------------------------------------------------------- | ------------------------ |
+| **覆盖** | 清空当前数据，完整恢复笔记、媒体（ZIP）、应用设置、已保存 AI 报告、AI 对话记录与开启状态下的长期记忆     | 换新设备，想完整恢复数据 |
+| **合并** | 智能合并笔记、标签、媒体（ZIP）、AI 对话记录、开启状态下的长期记忆与回收站保留天数，保留当前应用偏好设置 | 从其他设备同步数据       |
+| **追加** | 直接添加备份中的笔记                                                                                     | 导入补充数据             |
 
 ### 备份操作步骤
 
@@ -610,7 +647,7 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
 
 ### 语言设置
 
-应用支持多种语言，包括简体中文、繁体中文、英文、日文、韩文、西班牙文、法文、德文等。也可以选择跟随系统语言。
+应用完整支持简体中文、繁体中文、英文、日文、韩文、法文，德文与西班牙文正在持续完善中（未翻译词条默认回退英文）。也可以选择跟随系统语言。
 
 ### 主题设置
 
@@ -657,20 +694,23 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
 
 ### 偏好设置
 
-| 设置              | 类型 | 说明                          |
-| ----------------- | ---- | ----------------------------- |
-| 剪贴板监控        | 开关 | 自动捕获剪贴板文本            |
-| 显示收藏按钮      | 开关 | 在界面中显示收藏功能          |
-| 显示精确时间      | 开关 | 显示精确时间戳 vs 相对时间    |
-| 显示笔记编辑时间  | 开关 | 在笔记中显示最后编辑时间      |
-| 优先显示加粗内容  | 开关 | 折叠视图中优先显示加粗文本    |
-| 仅使用本地笔记    | 开关 | 限制为本地笔记 vs 云同步      |
-| 自动附加位置      | 开关 | 自动为笔记添加位置            |
-| 自动附加天气      | 开关 | 自动为笔记添加天气信息        |
-| 每日提示生成 (AI) | 开关 | 启用 AI 每日提示              |
-| 周期报告 AI 洞察  | 开关 | 启用周期报告的 AI 分析        |
-| AI 卡片生成       | 开关 | 启用 AI 卡片生成功能          |
-| 生物识别认证      | 开关 | 需要指纹/面部解锁查看隐藏笔记 |
+| 偏好设置项         | 类型 | 说明                                                        |
+| ------------------ | ---- | ----------------------------------------------------------- |
+| 剪贴板监控         | 开关 | 自动捕获剪贴板文本                                          |
+| 显示收藏按钮       | 开关 | 在界面中显示收藏功能                                        |
+| 显示精确时间       | 开关 | 显示精确时间戳 vs 相对时间                                  |
+| 显示笔记编辑时间   | 开关 | 在笔记中显示最后编辑时间                                    |
+| 优先显示加粗内容   | 开关 | 折叠视图中优先显示加粗文本                                  |
+| 自动附加位置       | 开关 | 自动为笔记添加位置                                          |
+| 自动附加天气       | 开关 | 自动为笔记添加天气信息                                      |
+| 系统级摘录 (Android) | 开关 | 开启/关闭其他应用选中文本后的系统分享摘录入口             |
+| 跳过非全屏编辑器   | 开关 | 点击「+」时直接进入全屏富文本编辑器                         |
+| 默认作者 / 默认出处 | 文本 | 为新建笔记预填默认作者或出处                                |
+| 仅使用本地笔记     | 开关 | 首页每日灵感仅从本地笔记随机抽取（不联网请求每日一言）      |
+| 每日提示生成 (AI)  | 开关 | 启用 AI 每日提示                                            |
+| 周期报告 AI 洞察   | 开关 | 启用周期报告的 AI 分析                                      |
+| AI 卡片生成        | 开关 | 启用 AI 卡片生成功能                                        |
+| 生物识别认证       | 开关 | 查看隐藏笔记、关闭保护及备份还原/局域网同步时要求生物识别验证 |
 
 ### AI 设置与长期记忆
 
@@ -758,6 +798,7 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
 - 标签筛选
 - 天气类型筛选
 - 最近推送历史（最多 30 条，防止重复）
+- **通知快捷收藏（Android）**：在 Android 端收到过去笔记推送通知时，可直接点击通知上的「收藏」操作按钮静默收藏该笔记，无需打开应用。
 
 ### 分类与标签管理
 
@@ -895,11 +936,11 @@ Welcome to ThoughtEcho, your personal AI-powered inspiration notebook. This manu
 
 ### Home Interface
 
-- **Bottom Navigation**: Home, Notes, Insights, Settings
+- **Bottom Navigation**: Home, Notes, Explore, Settings
 - **Daily Inspiration**: Displays daily quotes and AI-powered writing prompts
 - **Quick Capture Button (+)**:
-  - Short press: Quick add note
-  - Long press: Voice input
+  - Short press: Quick add note (or opens the full-screen rich text editor directly if "Skip Non-Fullscreen Editor" is enabled)
+  - Long press: Voice input (when speech-to-text is enabled in experimental settings)
 - **Clipboard Detection**: Auto-detects clipboard content when returning to app
 
 ![Home Interface](https://img.shangjinyun.cn/projects/thoughtecho/l10n/en/home_page.jpg)
@@ -997,7 +1038,7 @@ Local AI runs on your own computer, free and offline.
 Open "Settings" → "AI Settings" → "AI Services & Models" to manage multiple AI services and assign models to fit your workflow:
 
 - **Switching Primary Service**: Tap another service in "My AI Services", or choose one under "Primary Model" in "Basic Split" mode. Other enabled services are tried automatically if the active one is unavailable.
-- **Basic Split (Default)**: Your **Primary Model** handles Thoughter chat, periodic insights, and AI card design, while an optional **Light Model** takes care of daily prompts, chat titles, and memory organization (follows your primary service when unset).
+- **Basic Split (Default)**: Your **Primary Model** handles Thoughter chat, long-term memory organization, and AI card design, while an optional **Light Model** takes care of daily prompts, periodic report insights, and chat titles (follows your primary service when unset).
 - **Per Feature**: Assign dedicated services individually across all 6 features (Thoughter chat, daily prompts, periodic insights, AI card design, chat titles, and memory organization), or switch any feature back to "Follow Default Service".
 
 ### AI Features & Thoughter Memory
@@ -1076,9 +1117,9 @@ Click ✏️ button or "Edit Extra Information" to edit note information:
 #### Location & Weather
 
 - **Location Toggle**: Auto-fetch your current location when enabled
+- **Nearby Place Picker**: Search nearby places or landmarks (formatted cleanly as "City · District"), browse on the map, or clear location with one tap
 - **Weather Toggle**: Auto-fetch current weather when enabled
-- Can manually modify location in edit mode
-- Manual weather selection for past events
+- **Manual Editing**: Modify location or manually select weather for past events anytime in edit mode
 
 ### Quick Capture & System-wide Excerpt (Android)
 
@@ -1091,10 +1132,13 @@ ThoughtEcho provides several ways to capture inspiration quickly:
   - ThoughtEcho will create a new note with the selected text.
   - **Smart Feature**: It automatically pre-populates the **Source App**, **Author** (if detectable), and relevant **Tags** for a seamless experience.
 
-### Auto-Save & Default Templates
+### Auto-Save, Keyboard Shortcuts & Default Templates
 
 - **Draft Auto-Save**: Automatically saves draft every 2 seconds.
 - **Draft Recovery**: Restore last draft when reopening editor.
+- **Desktop Keyboard Shortcuts**:
+  - `Ctrl+S` (Windows) / `Cmd+S` (external keyboard): Save the current note in-place without leaving the editor.
+  - `Esc`: Dismisses an open text selection toolbar first, or triggers back navigation (with an unsaved-changes confirmation dialog if modified).
 - **Default Note Templates**: Enable this in settings to automatically populate new notes with a pre-defined text structure (e.g., for daily reflections).
 - **Manual Save**: Click 💾 button in toolbar.
 - **Save Progress**: Displays real-time save status and progress bar.
@@ -1117,8 +1161,20 @@ Each supports ascending/descending toggle.
 
 ### Recycle Bin
 
-- Supports soft deleting notes, which can be restored or permanently deleted from the Recycle Bin.
+- Supports soft deleting notes, which can be restored or permanently deleted individually or in batches from the Recycle Bin.
 - Configurable retention periods (7/30/90 days) with automatic cleanup.
+
+### Unified Multi-Select & Batch Actions
+
+Both the Note List and Recycle Bin support multi-select mode:
+
+- **How to Enter**: Long-press a note card on touch/stylus devices, or choose "Multi-select" from the top menu.
+- **Note List Batch Actions**:
+  - **Edit Tags**: Batch add or remove tags across selected notes without overwriting unrelated tags.
+  - **Copy**: Copy combined text of selected notes (with authors and sources neatly formatted).
+  - **Export PDF**: Batch export selected notes into a standard A4 rich-text PDF.
+  - **Delete**: Move selected notes to the Recycle Bin in one tap.
+- **Recycle Bin Batch Actions**: Batch restore or batch permanently delete selected notes.
 
 ### Filter Options (3 Categories)
 
@@ -1150,6 +1206,7 @@ All filters can be combined and reset.
 | Action            | Method                              | Description                                                |
 | ----------------- | ----------------------------------- | ---------------------------------------------------------- |
 | **Edit**          | Menu → Edit                         | Open rich text editor                                      |
+| **Copy Text**     | Menu → Copy Text                    | Copy full note text with author/source formatted neatly    |
 | **Ask AI**        | Menu → Ask AI                       | Chat with AI about note                                    |
 | **Generate Card** | Menu → Generate Card                | AI creates beautiful share card                            |
 | **Export PDF**    | Menu / Batch Selection → Export PDF | Export standard A4 rich-text PDF with native print preview |
@@ -1164,19 +1221,20 @@ ThoughtEcho optimizes note list card loading and preview performance:
 - **Adaptive Line Budgeting**: Line limits automatically adjust based on card height, keeping long notes clean, compact, and responsive.
 - **Adaptive Right-Side Media Thumbnail**: Automatically detects the first image or media attachment in a note and displays an elegant thumbnail on the right side of the card.
 
-### AI Card Generation (20 Templates)
+### AI Card Generation (21 Templates)
 
 Clicking "Generate Card" creates SVG format cards based on note content.
 
 **Card Styles**:
 
 - **Knowledge** - Aurora gradients, glassmorphism, high contrast
-- **Modern Frontier** - Mesh gradients, floating card, dynamic shadows
+- **Modern Frontier (SOTA Modern)** - Mesh gradients, floating card, dynamic shadows
 - **Mindful** - Organic shapes, earth tones, paper texture
 - **Neon Cyber** - Dark grid, neon lines, monospace font
 - **Quote** - Centered text, blue grid background
 - **Philosophical** - Minimalist with symbolic elements
 - **Minimalist** - Simple typography focus
+- **Gradient** - Modern gradient backdrop style
 - **Nature** - Organic elements, natural colors
 - **Retro** - Vintage design aesthetic
 - **Ink** - Traditional brush/ink style
@@ -1225,8 +1283,8 @@ In Agent mode, Thoughter can use the following tools. Tool actions are shown in 
 | --------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | **Explore Notes (ExploreNotesTool)**                | Search notes by keyword, tag, date, weather, time period, and more                                 |
 | **Get Note Detail (GetNoteDetailTool)**             | Read the full content and metadata of a specific note                                              |
-| **Get Tags (GetTagsTool)**                          | Retrieve your complete tag list                                                                    |
-| **Get Location & Weather (GetLocationWeatherTool)** | Fetch current location and weather information                                                     |
+| **Get Tags (get_tags)**                             | Retrieve your complete tag list                                                                    |
+| **Get Location & Weather (get_location_weather)**   | Fetch current location and weather information                                                     |
 | **Web Search (WebSearchTool)**                      | Search for real-time information via a search engine (read-only)                                   |
 | **Web Fetch (WebFetchTool)**                        | Read the content of a specific URL (read-only)                                                     |
 | **Propose New Note (ProposeNoteCreateTool)**        | Generate a new note draft for you to review and save                                               |
@@ -1243,7 +1301,7 @@ When Thoughter proposes creating or editing a note, it displays the result as a 
 **Cross-Session Long-Term Memory & Personalization**:
 
 - **Long-Term Memory**: Thoughter remembers your writing style, preferences, and personal background across sessions, keeping its tone and assistance consistent over time.
-- **Privacy & Local Isolated Database**: Long-term memory is stored locally in a separate database, never uploaded to any cloud server, and excluded from multi-device sync and data backups for complete privacy.
+- **Local Storage & Sync Control**: Long-term memory is stored locally in a dedicated database (`agent_memory.db`). **When Long-Term Memory is enabled**, it participates in manual backup/restore, LocalSend LAN sync, and WebDAV cloud sync with deterministic merging; **when disabled**, memory data is neither exported nor merged (and WebDAV sync preserves existing remote memory untouched).
 - **Custom Nickname**: Set your preferred name or nickname in Thoughter settings for a more natural conversation experience.
 - **Memory Management**: View currently stored profile facts or clear memory with one tap under "Settings" → "AI Settings" → "View & Manage Memory".
 
@@ -1280,9 +1338,9 @@ Dreaming strictly separates your clipped quotes from your original personal note
 - **Recent Focus (`recent`)**: Summarizes recurring topics, places visited, or recent activities into a **"Recent"** slice (e.g., "Focusing on personal note organization and daily habit tracking"). Stated purely factually **without any subjective emotional judgment**.
 - **Signature & Alias Inference**: Automatically identifies recurring author signatures from original notes to personalize AI address titles.
 
-#### 3. 100% On-Device Privacy & Silent Failure Mechanism
+#### 3. Local Privacy Controls & Silent Failure Mechanism
 
-- **100% On-Device Storage**: Distilled memory profiles are stored exclusively in an isolated local database on your device. Memory data is never uploaded to external servers and is excluded from multi-device sync and backups.
+- **Dedicated Local Storage & Opt-in Sync**: Distilled memory profiles are stored in an isolated local database on your device. They participate in manual backups, LAN sync, and WebDAV sync only while Long-Term Memory is enabled; turning the switch off immediately stops reading, recording, exporting, and merging.
 - **Silent Failure Protection**: If network interruptions, model parsing errors, or database exceptions occur during distillation, Dreaming **silently aborts** and preserves existing memories. It produces no error dialogs or toast notifications, ensuring zero disruption to cold startup or active note-taking.
 
 ---
@@ -1300,7 +1358,7 @@ AI generates personalized writing prompts based on time, weather, and location.
 
 ### Periodic Reports
 
-**Access Path**: Insights → Periodic Reports
+**Access Path**: Explore → Periodic Reports (Explore remembers your last selected period: week, month, or year)
 
 **Report Types**:
 
@@ -1317,11 +1375,19 @@ AI generates personalized writing prompts based on time, weather, and location.
 - AI-generated poetic insights
 - Featured note cards display
 
+### Map Memories
+
+**Access Path**: Explore → Map Memories
+
+- **Interactive Footprint Map**: Displays notes with location metadata on an OpenStreetMap map with marker clustering.
+- **Dark Mode Adaptation**: Automatically switches to dark map tiles with smooth tile fade-in transitions.
+- **Location Recall**: Tap any marker or cluster to browse past notes written at that location.
+
 ### AI Insight Analysis
 
 ![Insights](https://img.shangjinyun.cn/projects/thoughtecho/l10n/en/insights_page.jpg)
 
-**Access Path**: Insights → AI Insights
+**Access Path**: Explore → Thoughter (launch AI insight analysis inside the conversation, or continue into Thoughter from a periodic report)
 
 #### Analysis Types (4 Types)
 
@@ -1365,8 +1431,9 @@ Chat with AI about specific note content.
 ThoughtEcho supports secure cloud synchronization via the WebDAV protocol:
 
 - **Path**: Settings → WebDAV Sync
+- **Sync Scope**: Syncs notes, tags, deletion records, media files, AI chat history, and long-term memory (when enabled). App settings, API keys, and saved AI reports are not synced via WebDAV.
 - **Security & Address Auto-completion**: Enforces HTTPS encryption with an `https://` prefix indicator and automatic URL completion on the server address field to prevent format errors. Also supports restricting sync over cellular networks.
-- **Conflict Isolation**: Notes modified simultaneously on different devices are isolated safely to prevent data loss.
+- **Hash Verification & Conflict Isolation**: Downloaded media files are streamed to temporary files and hash-verified before atomic placement; notes modified simultaneously on different devices are isolated safely to prevent data loss.
 
 ### Local Network Sync
 
@@ -1374,7 +1441,8 @@ ThoughtEcho also supports direct sync between devices on the same WiFi network, 
 
 - **Device ID**: Uses a short, secure "Device ID" (e.g., `#A1B2C3`) to uniquely identify devices.
 - **Clean Connection Status**: Nearby device cards display a clear connection status (e.g., "LAN Online · 192.168.1.100"), hiding technical port numbers and address prefixes. Long-pressing a device card copies the complete network address for troubleshooting.
-- **Smart Incremental Media Sync**: Prior to media transfer, devices compare media inventory (images, audio, video) and transmit only new or modified attachments.
+- **Smart Incremental Media Sync**: Prior to media transfer, devices compare media inventory (images, audio, video) and transmit only new or modified attachments, while also syncing AI chat history and enabled long-term memory.
+- **Biometric Security Gate**: When hidden-note biometric protection is enabled, receiving and merging LAN sync packages requires one-time biometric verification to prevent unauthorized access or overwrites.
 - **Fast Skip & Bandwidth Savings**: Already existing media files are skipped automatically, speeding up subsequent syncs and saving network bandwidth.
 - **Seamless Backward Compatibility**: Automatically adjusts sync methods when connecting with older client versions to ensure seamless data exchange.
 
@@ -1413,24 +1481,34 @@ After sync completes, shows:
 
 ## 7. Backup & Restore
 
-### Backup Formats
+### Backup Formats & Scope
 
-ThoughtEcho backup files are in ZIP format, containing:
+ThoughtEcho backup files default to ZIP format (JSON export without media and legacy JSON import are also supported):
 
-- All note data
-- Media files (images, videos, audio)
+**Saved in backup**:
 
-Legacy JSON format backups can also be imported, the app will automatically recognize and convert them.
+- **All notes & metadata**: Note text and rich formatting, tags, sources, timestamps, location & weather, mood/keywords/summary, favorites, and card colors (including hidden notes, trash notes, and deletion records).
+- **Referenced media files** (ZIP with "Include media files" checked): Photos, audio, and videos linked to your notes.
+- **App settings & appearance**: Start page, language, display & privacy preferences, daily quote source, smart push settings, trash retention, and theme mode/style/colors (includes AI endpoints & model settings, **without API keys**).
+- **Saved AI analysis reports**: Reports you generated and saved.
+- **AI chat history & long-term memory**: Thoughter conversations and messages, plus profile directives, facts, and recent slices **while long-term memory is enabled** (omitted and skipped when turned off).
+
+**Stays on this device only**:
+
+- AI API keys & WebDAV credentials (stored encrypted in device secure storage only; must be re-entered on a new device).
+- Unsaved editor drafts, disabled long-term memory, periodic insight caches, unreferenced/orphaned media files, and diagnostic logs.
+
+> 🔐 **Biometric Gate**: When hidden-note biometric protection is enabled, biometric verification is required before restoring backups or importing settings.
 
 ### Restore Modes
 
 When importing a backup, you can choose from three modes:
 
-| Mode          | Description                                    | Use Case                                       |
-| ------------- | ---------------------------------------------- | ---------------------------------------------- |
-| **Overwrite** | Clear all current data and replace with backup | Switching to new device, want complete restore |
-| **Merge**     | Intelligently merge backup with current data   | Syncing data from another device               |
-| **Append**    | Directly add notes from backup                 | Importing supplemental data                    |
+| Mode          | Description                                                                                                                                                  | Use Case                                       |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------- |
+| **Overwrite** | Clears current data and restores notes, media (ZIP), app settings, saved AI reports, AI chat history, and long-term memory (when enabled)                    | Switching to new device, want complete restore |
+| **Merge**     | Intelligently merges notes, tags, media (ZIP), AI chat history, long-term memory (when enabled), and trash retention while keeping your current app settings | Syncing data from another device               |
+| **Append**    | Directly adds notes from backup                                                                                                                              | Importing supplemental data                    |
 
 ### Backup Operation Steps
 
@@ -1468,7 +1546,7 @@ When importing a backup, you can choose from three modes:
 
 ### Language Settings
 
-The app supports multiple languages including Simplified and Traditional Chinese, English, Japanese, Korean, Spanish, French, German, etc. You can also choose to follow system language.
+The app provides full support for English, Simplified Chinese, Traditional Chinese, Japanese, Korean, and French, with German and Spanish in progress (untranslated keys fall back to English). You can also choose to follow the system language.
 
 ### Theme Settings
 
@@ -1515,20 +1593,23 @@ ThoughtEcho embeds elegant serif typography directly into the app:
 
 ### Preferences
 
-| Setting                      | Type   | Description                                      |
-| ---------------------------- | ------ | ------------------------------------------------ |
-| Clipboard Monitoring         | Toggle | Auto-capture clipboard text                      |
-| Show Favorite Button         | Toggle | Display favorites in interface                   |
-| Show Exact Time              | Toggle | Precise timestamps vs relative time              |
-| Show Note Edit Time          | Toggle | Display the last edited time in notes            |
-| Prioritize Bold Content      | Toggle | Show bold text first in collapsed view           |
-| Use Local Notes Only         | Toggle | Restrict to local quotes vs cloud sync           |
-| Auto-Attach Location         | Toggle | Automatically add location to notes              |
-| Auto-Attach Weather          | Toggle | Automatically add weather info to notes          |
-| Daily Prompt Generation (AI) | Toggle | Enable AI daily prompts                          |
-| Periodic Report AI Insights  | Toggle | Enable AI analysis for periodic reports          |
-| AI Card Generation           | Toggle | Enable AI card generation feature                |
-| Biometric Authentication     | Toggle | Require fingerprint/face unlock for hidden notes |
+| Setting                       | Type   | Description                                                                       |
+| ----------------------------- | ------ | --------------------------------------------------------------------------------- |
+| Clipboard Monitoring          | Toggle | Auto-capture clipboard text                                                       |
+| Show Favorite Button          | Toggle | Display favorites in interface                                                    |
+| Show Exact Time               | Toggle | Precise timestamps vs relative time                                               |
+| Show Note Edit Time           | Toggle | Display the last edited time in notes                                             |
+| Prioritize Bold Content       | Toggle | Show bold text first in collapsed view                                            |
+| Auto-Attach Location          | Toggle | Automatically add location to notes                                               |
+| Auto-Attach Weather           | Toggle | Automatically add weather info to notes                                           |
+| System-wide Excerpt (Android) | Toggle | Enable/disable system share text excerpting from other apps                       |
+| Skip Non-Fullscreen Editor    | Toggle | Open the full-screen rich text editor directly when tapping "+"                   |
+| Default Author / Source       | Text   | Pre-fill default author or source for new notes                                   |
+| Use Local Notes Only          | Toggle | Pull home daily quotes from local notes only (offline, no remote quote requests)  |
+| Daily Prompt Generation (AI)  | Toggle | Enable AI daily prompts                                                           |
+| Periodic Report AI Insights   | Toggle | Enable AI analysis for periodic reports                                           |
+| AI Card Generation            | Toggle | Enable AI card generation feature                                                 |
+| Biometric Authentication      | Toggle | Require fingerprint/face unlock for hidden notes, disabling protection, restore & LAN sync |
 
 ### AI Settings & Long-Term Memory Controls
 
@@ -1616,6 +1697,7 @@ For full details on AI service setup, model assignment, feature switches, and Th
 - Tag filtering
 - Weather type filtering
 - Recent push history (max 30 notes, prevents duplicates)
+- **Quick Favorite from Notification (Android)**: Past-note push notifications on Android include a silent "Favorite" action button to favorite the note directly from the notification shade without opening the app.
 
 ### Category & Tag Management
 

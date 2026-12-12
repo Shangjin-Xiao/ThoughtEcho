@@ -107,7 +107,8 @@
 | 动态颜色 | dynamic_color | Android 12+ Material You 动态取色 |
 | 位置与天气 | geolocator / geocoding | 地理位置获取与原生反向地理编码 |
 | 权限管理 | permission_handler | 运行时系统权限请求与状态管理 |
-| 高性能存储 | mmkv | 高性能键值对存储（支持 32 位设备回退） |
+| 地图与足迹 | flutter_map / latlong2 / flutter_map_marker_cluster | OpenStreetMap 瓦片地图回忆与足迹标记聚合 |
+| 匿名统计（可选） | aptabase_flutter | 默认关闭的隐私友好功能使用统计（严格 Opt-in） |
 | 富文本编辑 | flutter_quill | 富文本编辑器（Quill Delta JSON） |
 | 列表分页 | infinite_scroll_pagination | 笔记列表高性能流式分页 |
 | 动画与视觉 | CustomPainter / flutter_svg | 自绘动画与 SVG 矢量图渲染 |
@@ -429,7 +430,7 @@ lib/
 - 遵循语义化版本号（Semantic Versioning）：`v主版本.次版本.修订号`（如 `v3.7.0`、`v4.0.0`）
 
 ### 8.4 关键API参考
-- 数据库与存储: `DatabaseService`、`DatabaseSchemaManager`、`MMKVService`、`LargeFileManager`
+- 数据库与存储: `DatabaseService`、`DatabaseSchemaManager`、`LargeFileManager`
 - AI 智能体与长期记忆: `ThoughterPage`、`AgentMemoryService` (独立库 `agent_memory.db`)、`OpenAIStreamService`、`QuillStructuredEdit`
 - 数据同步与备份: `NoteSyncService` (LocalSend 局域网)、`WebDavService` (WebDAV 云同步)、`BackupService`
 - 状态与设置: `SettingsService`、`AppShapeTokens`、`UnifiedLogService`
