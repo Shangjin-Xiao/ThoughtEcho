@@ -26,8 +26,8 @@ void main() {
     return rows.map((row) => row['name'] as String).toSet();
   }
 
-  /// 构造包含遗留 idx_quotes_is_deleted 的旧版 v22 数据库（无回收站部分索引）
-  Future<void> createLegacyV22Database(Database db) async {
+  /// 构造包含遗留 idx_quotes_is_deleted 的旧版 v23 数据库（具备 sentiment 部分索引，无回收站部分索引）
+  Future<void> createLegacyV23Database(Database db) async {
     await db.execute(DatabaseSchemaDefinitions.categoriesTableSql);
     final definitions = DatabaseSchemaDefinitions();
     await db.execute(definitions.quotesTableSql('quotes'));
@@ -36,14 +36,14 @@ void main() {
     await definitions.ensureQuoteTombstonesTable(db);
     await definitions.ensureMediaReferencesTable(db);
 
-    // 还原为 v22 索引状态：移除 v23 部分索引，建回 v20~v22 的低选择性单列布尔索引
+    // 还原为 v23 索引状态：移除 v24 部分索引，建回 v20~v23 的低选择性单列布尔索引
     await db.execute('DROP INDEX IF EXISTS idx_quotes_trash_deleted_at');
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_quotes_is_deleted ON quotes(is_deleted)',
     );
   }
 
-  /// 构造包含遗留 idx_quotes_is_deleted 且不含 ext_attributes 的旧版 v21 数据库
+  /// 构造包含遗留 idx_quotes_is_deleted 且不含 ext_attributes 与 sentiment 部分索引的旧版 v21 数据库
   Future<void> createLegacyV21Database(Database db) async {
     await db.execute(DatabaseSchemaDefinitions.categoriesTableSql);
     await db.execute('''
@@ -81,6 +81,7 @@ void main() {
     await definitions.ensureQuoteTombstonesTable(db);
     await definitions.ensureMediaReferencesTable(db);
 
+    await db.execute('DROP INDEX IF EXISTS idx_quotes_sentiment_nonempty');
     await db.execute('DROP INDEX IF EXISTS idx_quotes_trash_deleted_at');
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_quotes_is_deleted ON quotes(is_deleted)',
@@ -152,7 +153,7 @@ void main() {
     return rows.map((row) => row['detail'].toString()).toList(growable: false);
   }
 
-  group('Schema v23 迁移：退役 idx_quotes_is_deleted 并建立回收站部分索引', () {
+  group('Schema v24 迁移：退役 idx_quotes_is_deleted 并建立回收站部分索引', () {
     test('全新建库直接创建回收站部分索引且不创建 idx_quotes_is_deleted', () async {
       final db = await openIsolatedMemoryDb();
       addTearDown(() async => db.close());
@@ -176,11 +177,11 @@ void main() {
       );
     });
 
-    test('从 v22 升级至 v23 自动删除 idx_quotes_is_deleted、建立部分索引并保留数据', () async {
+    test('从 v23 升级至 v24 自动删除 idx_quotes_is_deleted、建立部分索引并保留数据', () async {
       final db = await openIsolatedMemoryDb();
       addTearDown(() async => db.close());
 
-      await createLegacyV22Database(db);
+      await createLegacyV23Database(db);
       await db.insert('quotes', {
         'id': 'q-active',
         'content': '活跃笔记',
@@ -200,12 +201,13 @@ void main() {
       expect(beforeIndexes, isNot(contains('idx_quotes_trash_deleted_at')));
 
       final manager = DatabaseSchemaManager();
-      await manager.upgradeDatabase(db, 22, 23);
+      await manager.upgradeDatabase(db, 23, 24);
       await manager.validateSchema(db);
 
       final afterIndexes = await listNonAutoIndexNames(db);
       expect(afterIndexes, isNot(contains('idx_quotes_is_deleted')));
       expect(afterIndexes, contains('idx_quotes_trash_deleted_at'));
+      expect(afterIndexes, contains('idx_quotes_sentiment_nonempty'));
 
       final rows = await db.query('quotes', orderBy: 'id ASC');
       expect(rows, hasLength(2));
@@ -213,7 +215,8 @@ void main() {
       expect(rows[1]['id'], equals('q-trash'));
     });
 
-    test('跨版本从 v21 升级至 v23 同时完成 ext_attributes 列升级与索引替换', () async {
+    test('跨版本从 v21 升级至 v24 同时完成 ext_attributes 列、sentiment 部分索引与回收站部分索引升级',
+        () async {
       final db = await openIsolatedMemoryDb();
       addTearDown(() async => db.close());
 
@@ -225,7 +228,7 @@ void main() {
       });
 
       final manager = DatabaseSchemaManager();
-      await manager.upgradeDatabase(db, 21, 23);
+      await manager.upgradeDatabase(db, 21, 24);
       await manager.validateSchema(db);
 
       final columns =
@@ -234,25 +237,92 @@ void main() {
 
       final afterIndexes = await listNonAutoIndexNames(db);
       expect(afterIndexes, isNot(contains('idx_quotes_is_deleted')));
+      expect(afterIndexes, contains('idx_quotes_sentiment_nonempty'));
       expect(afterIndexes, contains('idx_quotes_trash_deleted_at'));
     });
 
-    test('v23 升级事务内发生异常时完整回滚，不残留半迁移状态', () async {
+    test('缺少 is_deleted 和 deleted_at 列的异常旧库升级至 v24 时自动补齐列并创建部分索引', () async {
       final db = await openIsolatedMemoryDb();
       addTearDown(() async => db.close());
 
-      await createLegacyV22Database(db);
+      await db.execute(DatabaseSchemaDefinitions.categoriesTableSql);
+      await db.execute('''
+        CREATE TABLE quotes(
+          id TEXT PRIMARY KEY,
+          content TEXT NOT NULL,
+          date TEXT NOT NULL,
+          source TEXT,
+          source_author TEXT,
+          source_work TEXT,
+          ai_analysis TEXT,
+          sentiment TEXT,
+          keywords TEXT,
+          summary TEXT,
+          category_id TEXT DEFAULT '',
+          color_hex TEXT,
+          location TEXT,
+          latitude REAL,
+          longitude REAL,
+          poi_name TEXT,
+          weather TEXT,
+          temperature TEXT,
+          edit_source TEXT,
+          delta_content TEXT,
+          day_period TEXT,
+          last_modified TEXT,
+          favorite_count INTEGER DEFAULT 0,
+          ext_attributes TEXT
+        )
+      ''');
+      await db.insert('quotes', {
+        'id': 'q-missing-trash-cols',
+        'content': '缺少软删除列的异常旧库笔记',
+        'date': '2026-12-01T10:00:00.000Z',
+      });
+
+      final manager = DatabaseSchemaManager();
+      await manager.upgradeDatabase(
+        db,
+        23,
+        DatabaseSchemaManager.schemaVersion,
+      );
+      await manager.validateSchema(db);
+
+      final columns =
+          await DatabaseSchemaDefinitions().columnNames(db, 'quotes');
+      expect(columns, containsAll(<String>['is_deleted', 'deleted_at']));
+
+      final afterIndexes = await listNonAutoIndexNames(db);
+      expect(afterIndexes, isNot(contains('idx_quotes_is_deleted')));
+      expect(afterIndexes, contains('idx_quotes_trash_deleted_at'));
+
+      final rows = await db.query(
+        'quotes',
+        where: 'id = ?',
+        whereArgs: ['q-missing-trash-cols'],
+      );
+      expect(rows, hasLength(1));
+      expect(rows.first['content'], equals('缺少软删除列的异常旧库笔记'));
+      expect(rows.first['is_deleted'], equals(0));
+      expect(rows.first['deleted_at'], isNull);
+    });
+
+    test('v24 升级事务内发生异常时完整回滚，不残留半迁移状态', () async {
+      final db = await openIsolatedMemoryDb();
+      addTearDown(() async => db.close());
+
+      await createLegacyV23Database(db);
       final definitions = DatabaseSchemaDefinitions();
       final adapters = SchemaVersionAdapters(
         definitions,
         SchemaLegacyTagAdapter(definitions),
       );
-      final v23Adapter = adapters.adapters.firstWhere((a) => a.version == 23);
+      final v24Adapter = adapters.adapters.firstWhere((a) => a.version == 24);
 
       await expectLater(
         () => db.transaction((txn) async {
-          await v23Adapter.apply(txn);
-          throw StateError('simulated post-v23 failure');
+          await v24Adapter.apply(txn);
+          throw StateError('simulated post-v24 failure');
         }),
         throwsA(isA<StateError>()),
       );
@@ -266,7 +336,7 @@ void main() {
       final db = await openIsolatedMemoryDb();
       addTearDown(() async => db.close());
 
-      await createLegacyV22Database(db);
+      await createLegacyV23Database(db);
       final manager = DatabaseSchemaManager();
 
       // 旧备份包含退役索引：validateSchema 应报错，repair 应自动清除退役索引并建好部分索引
@@ -282,7 +352,7 @@ void main() {
       expect(repairedIndexes, isNot(contains('idx_quotes_is_deleted')));
       expect(repairedIndexes, contains('idx_quotes_trash_deleted_at'));
 
-      // 已干净的 v23 数据库在 PRAGMA query_only = ON 下必须命中只读快速路径，不触发写事务
+      // 已干净的 v24 数据库在 PRAGMA query_only = ON 下必须命中只读快速路径，不触发写事务
       await db.execute('PRAGMA query_only = ON');
       try {
         await manager.checkAndFixDatabaseStructure(db);

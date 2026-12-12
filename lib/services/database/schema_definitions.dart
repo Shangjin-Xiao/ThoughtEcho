@@ -2,10 +2,16 @@ part of '../database_schema_manager.dart';
 
 /// The authoritative SQL definitions for the current main notes schema.
 class DatabaseSchemaDefinitions {
-  static const int schemaVersion = 23;
+  static const int schemaVersion = 24;
 
   static const String poiNameColumn = 'poi_name';
   static const String extAttributesColumn = 'ext_attributes';
+  static const String sentimentNonEmptyIndexSql =
+      'CREATE INDEX IF NOT EXISTS idx_quotes_sentiment_nonempty '
+      "ON quotes(sentiment) WHERE sentiment IS NOT NULL AND sentiment != ''";
+  static const String trashDeletedAtIndexSql =
+      'CREATE INDEX IF NOT EXISTS idx_quotes_trash_deleted_at '
+      'ON quotes(deleted_at DESC) WHERE is_deleted = 1';
 
   static const Set<String> requiredTables = <String>{
     'quotes',
@@ -55,10 +61,11 @@ class DatabaseSchemaDefinitions {
     'CREATE INDEX IF NOT EXISTS idx_quotes_day_period ON quotes(day_period)',
     'CREATE INDEX IF NOT EXISTS idx_quotes_last_modified ON quotes(last_modified)',
     'CREATE INDEX IF NOT EXISTS idx_quotes_favorite_count ON quotes(favorite_count)',
-    'CREATE INDEX IF NOT EXISTS idx_quotes_trash_deleted_at ON quotes(deleted_at DESC) WHERE is_deleted = 1',
+    trashDeletedAtIndexSql,
     'CREATE INDEX IF NOT EXISTS idx_quotes_deleted_at ON quotes(deleted_at)',
     'CREATE INDEX IF NOT EXISTS idx_quotes_poi_name ON quotes(poi_name)',
     'CREATE INDEX IF NOT EXISTS idx_quotes_coordinates ON quotes(latitude, longitude)',
+    sentimentNonEmptyIndexSql,
   ];
 
   static const List<String> requiredIndexNames = <String>[
@@ -75,6 +82,7 @@ class DatabaseSchemaDefinitions {
     'idx_quotes_deleted_at',
     'idx_quotes_poi_name',
     'idx_quotes_coordinates',
+    'idx_quotes_sentiment_nonempty',
     'idx_categories_last_modified',
     'idx_quote_tags_quote_id',
     'idx_quote_tags_composite',

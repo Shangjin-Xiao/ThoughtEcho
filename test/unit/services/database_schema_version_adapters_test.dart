@@ -648,15 +648,10 @@ void main() {
       await assertV21Applied();
     });
 
-    test(
-        'v23 drops idx_quotes_is_deleted and creates partial idx_quotes_trash_deleted_at',
+    test('v23 creates non-empty partial index on quotes.sentiment idempotently',
         () async {
-      await database.execute(
-        'CREATE TABLE quotes (id TEXT PRIMARY KEY, is_deleted INTEGER DEFAULT 0, deleted_at TEXT)',
-      );
-      await database.execute(
-        'CREATE INDEX idx_quotes_is_deleted ON quotes(is_deleted)',
-      );
+      await database
+          .execute('CREATE TABLE quotes (id TEXT PRIMARY KEY, sentiment TEXT)');
       final adapterV23 =
           schemaAdapters.adapters.firstWhere((a) => a.version == 23);
 
@@ -665,6 +660,41 @@ void main() {
       });
 
       Future<void> assertV23Applied() async {
+        final indexes = await database.rawQuery(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_quotes_sentiment_nonempty'",
+        );
+        expect(indexes, hasLength(1));
+        final sql = indexes.first['sql'] as String;
+        expect(
+            sql, contains("WHERE sentiment IS NOT NULL AND sentiment != ''"));
+      }
+
+      await assertV23Applied();
+
+      // Idempotency re-run must not throw and must not change the schema
+      await database.transaction((txn) async {
+        await adapterV23.apply(txn);
+      });
+      await assertV23Applied();
+    });
+
+    test(
+        'v24 drops idx_quotes_is_deleted and creates partial idx_quotes_trash_deleted_at',
+        () async {
+      await database.execute(
+        'CREATE TABLE quotes (id TEXT PRIMARY KEY, is_deleted INTEGER DEFAULT 0, deleted_at TEXT)',
+      );
+      await database.execute(
+        'CREATE INDEX idx_quotes_is_deleted ON quotes(is_deleted)',
+      );
+      final adapterV24 =
+          schemaAdapters.adapters.firstWhere((a) => a.version == 24);
+
+      await database.transaction((txn) async {
+        await adapterV24.apply(txn);
+      });
+
+      Future<void> assertV24Applied() async {
         final retired = await database.rawQuery(
           "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_quotes_is_deleted'",
         );
@@ -680,13 +710,39 @@ void main() {
         );
       }
 
-      await assertV23Applied();
+      await assertV24Applied();
 
       // Idempotency re-run must not throw and must keep the partial index intact
       await database.transaction((txn) async {
-        await adapterV23.apply(txn);
+        await adapterV24.apply(txn);
       });
-      await assertV23Applied();
+      await assertV24Applied();
+    });
+
+    test(
+        'v24 backfills missing is_deleted and deleted_at columns before creating partial index',
+        () async {
+      await database.execute(
+        'CREATE TABLE quotes (id TEXT PRIMARY KEY, content TEXT NOT NULL)',
+      );
+      final adapterV24 =
+          schemaAdapters.adapters.firstWhere((a) => a.version == 24);
+
+      await database.transaction((txn) async {
+        await adapterV24.apply(txn);
+      });
+
+      final columns = await schemaDefinitions.columnNames(database, 'quotes');
+      expect(columns, containsAll(<String>['is_deleted', 'deleted_at']));
+
+      final partial = await database.rawQuery(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_quotes_trash_deleted_at'",
+      );
+      expect(partial, hasLength(1));
+      expect(
+        partial.first['sql'] as String,
+        contains('WHERE is_deleted = 1'),
+      );
     });
 
     test(

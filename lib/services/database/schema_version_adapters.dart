@@ -202,8 +202,13 @@ class SchemaVersionAdapters {
     ),
     SchemaVersionAdapter(
       version: 23,
-      description: 'replace idx_quotes_is_deleted with partial trash index',
+      description: 'add non-empty partial index on quotes.sentiment',
       apply: _upgradeToV23,
+    ),
+    SchemaVersionAdapter(
+      version: 24,
+      description: 'replace idx_quotes_is_deleted with partial trash index',
+      apply: _upgradeToV24,
     ),
   ];
 
@@ -458,10 +463,28 @@ class SchemaVersionAdapters {
   }
 
   Future<void> _upgradeToV23(Transaction transaction) async {
-    await transaction.execute('DROP INDEX IF EXISTS idx_quotes_is_deleted');
+    if (!await _hasColumn(transaction, 'quotes', 'sentiment')) {
+      await transaction.execute('ALTER TABLE quotes ADD COLUMN sentiment TEXT');
+    }
     await transaction.execute(
-      'CREATE INDEX IF NOT EXISTS idx_quotes_trash_deleted_at '
-      'ON quotes(deleted_at DESC) WHERE is_deleted = 1',
+      DatabaseSchemaDefinitions.sentimentNonEmptyIndexSql,
+    );
+  }
+
+  Future<void> _upgradeToV24(Transaction transaction) async {
+    await transaction.execute('DROP INDEX IF EXISTS idx_quotes_is_deleted');
+    if (!await _hasColumn(transaction, 'quotes', 'is_deleted')) {
+      await transaction.execute(
+        'ALTER TABLE quotes ADD COLUMN is_deleted INTEGER DEFAULT 0',
+      );
+    }
+    if (!await _hasColumn(transaction, 'quotes', 'deleted_at')) {
+      await transaction.execute(
+        'ALTER TABLE quotes ADD COLUMN deleted_at TEXT',
+      );
+    }
+    await transaction.execute(
+      DatabaseSchemaDefinitions.trashDeletedAtIndexSql,
     );
   }
 

@@ -1923,7 +1923,7 @@ extension ChatSessionSyncExtension on ChatSessionService {
         }
       }
       await _refreshOffsetlessTimestampFlag(txn);
-      await _persistChatSchemaV3State(txn);
+      await _persistChatSchemaState(txn);
     });
 
     final stats = ChatMergeStats(
@@ -2092,7 +2092,7 @@ extension ChatSessionSyncExtension on ChatSessionService {
         await batch.commit(noResult: true);
       }
       await _refreshOffsetlessTimestampFlag(txn);
-      await _persistChatSchemaV3State(txn);
+      await _persistChatSchemaState(txn);
     });
 
     _notifySyncListeners();
