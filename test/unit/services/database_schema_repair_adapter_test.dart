@@ -97,6 +97,24 @@ void main() {
         ),
       );
     });
+
+    test('throws StateError when a retired index is still present', () async {
+      await definitions.createCurrentSchema(database);
+      await database.execute(
+        'CREATE INDEX idx_quotes_is_deleted ON quotes(is_deleted)',
+      );
+
+      await expectLater(
+        validation.validate(database),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('数据库包含已退役索引'),
+          ),
+        ),
+      );
+    });
   });
 
   group('SchemaRepairAdapter', () {
@@ -191,6 +209,26 @@ void main() {
 
       await expectLater(repairAdapter.repair(database), completes);
       await expectLater(validation.validate(database), completes);
+    });
+
+    test(
+        'repair drops retired idx_quotes_is_deleted and creates idx_quotes_trash_deleted_at',
+        () async {
+      await definitions.createCurrentSchema(database);
+      await database.execute('DROP INDEX idx_quotes_trash_deleted_at');
+      await database.execute(
+        'CREATE INDEX idx_quotes_is_deleted ON quotes(is_deleted)',
+      );
+
+      await repairAdapter.repair(database);
+      await validation.validate(database);
+
+      final indexRows = await database.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'index'",
+      );
+      final indexNames = indexRows.map((row) => row['name'] as String).toSet();
+      expect(indexNames, isNot(contains('idx_quotes_is_deleted')));
+      expect(indexNames, contains('idx_quotes_trash_deleted_at'));
     });
 
     test('rethrows exception when repair fails inside transaction', () async {

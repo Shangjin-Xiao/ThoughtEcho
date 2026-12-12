@@ -225,7 +225,11 @@ void main() {
       });
 
       final manager = DatabaseSchemaManager();
-      await manager.upgradeDatabase(db, 22, 23);
+      await manager.upgradeDatabase(
+        db,
+        22,
+        DatabaseSchemaManager.schemaVersion,
+      );
       await manager.validateSchema(db);
 
       final columns =

@@ -679,6 +679,73 @@ void main() {
     });
 
     test(
+        'v24 drops idx_quotes_is_deleted and creates partial idx_quotes_trash_deleted_at',
+        () async {
+      await database.execute(
+        'CREATE TABLE quotes (id TEXT PRIMARY KEY, is_deleted INTEGER DEFAULT 0, deleted_at TEXT)',
+      );
+      await database.execute(
+        'CREATE INDEX idx_quotes_is_deleted ON quotes(is_deleted)',
+      );
+      final adapterV24 =
+          schemaAdapters.adapters.firstWhere((a) => a.version == 24);
+
+      await database.transaction((txn) async {
+        await adapterV24.apply(txn);
+      });
+
+      Future<void> assertV24Applied() async {
+        final retired = await database.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_quotes_is_deleted'",
+        );
+        expect(retired, isEmpty);
+
+        final partial = await database.rawQuery(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_quotes_trash_deleted_at'",
+        );
+        expect(partial, hasLength(1));
+        expect(
+          partial.first['sql'] as String,
+          contains('WHERE is_deleted = 1'),
+        );
+      }
+
+      await assertV24Applied();
+
+      // Idempotency re-run must not throw and must keep the partial index intact
+      await database.transaction((txn) async {
+        await adapterV24.apply(txn);
+      });
+      await assertV24Applied();
+    });
+
+    test(
+        'v24 backfills missing is_deleted and deleted_at columns before creating partial index',
+        () async {
+      await database.execute(
+        'CREATE TABLE quotes (id TEXT PRIMARY KEY, content TEXT NOT NULL)',
+      );
+      final adapterV24 =
+          schemaAdapters.adapters.firstWhere((a) => a.version == 24);
+
+      await database.transaction((txn) async {
+        await adapterV24.apply(txn);
+      });
+
+      final columns = await schemaDefinitions.columnNames(database, 'quotes');
+      expect(columns, containsAll(<String>['is_deleted', 'deleted_at']));
+
+      final partial = await database.rawQuery(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_quotes_trash_deleted_at'",
+      );
+      expect(partial, hasLength(1));
+      expect(
+        partial.first['sql'] as String,
+        contains('WHERE is_deleted = 1'),
+      );
+    });
+
+    test(
         'SchemaRepairAdapter fast path, backfill, and bounded planner optimize respect PRAGMA query_only = ON on steady-state databases',
         () async {
       final lifecycle = DatabaseSchemaLifecycle.standard();
