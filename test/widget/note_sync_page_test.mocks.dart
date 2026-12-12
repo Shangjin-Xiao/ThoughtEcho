@@ -10,6 +10,7 @@ import 'package:mockito/mockito.dart' as _i1;
 import 'package:mockito/src/dummies.dart' as _i7;
 import 'package:thoughtecho/services/ai_analysis_database_service.dart' as _i5;
 import 'package:thoughtecho/services/backup_service.dart' as _i2;
+import 'package:thoughtecho/services/biometric_service.dart' as _i13;
 import 'package:thoughtecho/services/database_service.dart' as _i3;
 import 'package:thoughtecho/services/localsend/localsend_send_provider.dart'
     as _i8;
@@ -238,13 +239,22 @@ class MockNoteSyncService extends _i1.Mock implements _i6.NoteSyncService {
       ) as _i9.Future<void>);
 
   @override
-  void approveIncoming(String? sessionId) => super.noSuchMethod(
+  void clearReceiveBiometricAuth() => super.noSuchMethod(
+        Invocation.method(
+          #clearReceiveBiometricAuth,
+          [],
+        ),
+        returnValueForMissingStub: null,
+      );
+
+  @override
+  _i9.Future<bool> approveIncoming(String? sessionId) => (super.noSuchMethod(
         Invocation.method(
           #approveIncoming,
           [sessionId],
         ),
-        returnValueForMissingStub: null,
-      );
+        returnValue: _i9.Future<bool>.value(false),
+      ) as _i9.Future<bool>);
 
   @override
   void rejectIncoming([String? sessionId]) => super.noSuchMethod(
@@ -298,10 +308,15 @@ class MockNoteSyncService extends _i1.Mock implements _i6.NoteSyncService {
       ) as _i9.Future<String>);
 
   @override
-  _i9.Future<void> setSkipSyncConfirmation(bool? value) => (super.noSuchMethod(
+  _i9.Future<void> setSkipSyncConfirmation(
+    bool? value, {
+    _i13.BiometricAuthToken? authToken,
+  }) =>
+      (super.noSuchMethod(
         Invocation.method(
           #setSkipSyncConfirmation,
           [value],
+          {#authToken: authToken},
         ),
         returnValue: _i9.Future<void>.value(),
         returnValueForMissingStub: _i9.Future<void>.value(),

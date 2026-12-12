@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:thoughtecho/services/note_sync_service.dart';
 import 'package:thoughtecho/services/backup_service.dart';
+import 'package:thoughtecho/services/biometric_service.dart';
 import 'package:thoughtecho/services/database_service.dart';
 import 'package:thoughtecho/services/settings_service.dart';
 import 'package:thoughtecho/services/ai_analysis_database_service.dart';
@@ -114,6 +115,7 @@ class MockBackupService implements BackupService {
     Function(int current, int total)? onProgress,
     CancelToken? cancelToken,
     String? sourceDevice,
+    BiometricAuthToken? authToken,
   }) async {
     // 返回一个空的合并报告或 null（当 merge=false 时与真实逻辑一致）
     if (merge) {

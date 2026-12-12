@@ -18,6 +18,7 @@ import 'package:thoughtecho/services/ai_analysis_database_service.dart';
 import 'package:thoughtecho/services/app_preferences_service.dart';
 import 'package:thoughtecho/services/assistant_data_sync_service.dart';
 import 'package:thoughtecho/services/backup_service.dart';
+import 'package:thoughtecho/services/biometric_service.dart';
 import 'package:thoughtecho/services/chat_session_service.dart';
 import 'package:thoughtecho/services/database_schema_manager.dart';
 import 'package:thoughtecho/services/database_service.dart';
@@ -51,6 +52,7 @@ class _FakeBackupService implements BackupService {
     Function(int current, int total)? onProgress,
     lfm.CancelToken? cancelToken,
     String? sourceDevice,
+    BiometricAuthToken? authToken,
   }) async {
     return null;
   }
@@ -109,9 +111,21 @@ class _FakeDatabaseService implements DatabaseService {
 
 class _FakeSettingsService implements SettingsService {
   bool skipConfirm = false;
+  bool requireBiometric = false;
 
   @override
   bool get syncSkipConfirm => skipConfirm;
+
+  @override
+  bool get requireBiometricForHidden => requireBiometric;
+
+  @override
+  String? get localeCode => 'zh';
+
+  @override
+  Future<void> setSyncSkipConfirm(bool value) async {
+    skipConfirm = value;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -1545,6 +1559,553 @@ void main() {
             ),
           ),
         );
+      },
+    );
+  });
+
+  group('NoteSyncService LAN sync biometric gate', () {
+    const authChannel = MethodChannel('plugins.flutter.io/local_auth');
+
+    late Directory tempDir;
+    late Database rawNotesDb;
+    late DatabaseService databaseService;
+    late SettingsService settingsService;
+    late ChatSessionService chatService;
+    late AgentMemoryService memoryService;
+    late AssistantDataSyncService assistantSync;
+    late BackupService backupService;
+    late NoteSyncService syncService;
+    HttpOverrides? originalHttpOverrides;
+
+    bool biometricAuthenticated = false;
+    int biometricAuthCalls = 0;
+
+    Uint8List buildZipBytes(
+      Map<String, dynamic> payload, {
+      Map<String, List<int>> mediaEntries = const <String, List<int>>{},
+    }) {
+      final jsonBytes = utf8.encode(jsonEncode(payload));
+      final archive = Archive()
+        ..addFile(ArchiveFile('backup_data.json', jsonBytes.length, jsonBytes));
+      for (final entry in mediaEntries.entries) {
+        archive.addFile(
+          ArchiveFile(entry.key, entry.value.length, entry.value),
+        );
+      }
+      return Uint8List.fromList(ZipEncoder().encode(archive));
+    }
+
+    setUpAll(() async {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+      await TestHarness.initialize();
+      await AppPreferencesService().init();
+    });
+
+    tearDownAll(TestHarness.tearDown);
+
+    setUp(() async {
+      originalHttpOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+      tempDir = await Directory.systemTemp.createTemp('note_sync_biometric_');
+      await AppPreferencesService().clear();
+      SharedPreferences.resetStatic();
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      settingsService = SettingsService(await SharedPreferences.getInstance());
+      await settingsService.setAgentMemoryEnabled(true);
+
+      rawNotesDb = await databaseFactory.openDatabase(
+        inMemoryDatabasePath,
+        options: OpenDatabaseOptions(singleInstance: false),
+      );
+      await DatabaseSchemaManager().createTables(rawNotesDb);
+      DatabaseService.setTestDatabase(rawNotesDb);
+      databaseService = DatabaseService();
+      await databaseService.init();
+
+      chatService = ChatSessionService(
+        databasePath: p.join(tempDir.path, 'chat.db'),
+      );
+      await chatService.init();
+
+      memoryService = AgentMemoryService(
+        settingsService: settingsService,
+        databasePath: p.join(tempDir.path, 'agent_memory.db'),
+      );
+
+      assistantSync = AssistantDataSyncService(
+        chatSessionService: chatService,
+        agentMemoryService: memoryService,
+        settingsService: settingsService,
+        databaseService: databaseService,
+      );
+
+      final aiAnalysisDb = _FakeAIAnalysisDatabaseService();
+      backupService = BackupService(
+        databaseService: databaseService,
+        settingsService: settingsService,
+        aiAnalysisDbService: aiAnalysisDb,
+        assistantDataSyncService: assistantSync,
+      );
+
+      syncService = NoteSyncService(
+        backupService: backupService,
+        databaseService: databaseService,
+        settingsService: settingsService,
+        aiAnalysisDbService: aiAnalysisDb,
+      );
+
+      biometricAuthenticated = false;
+      biometricAuthCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(authChannel, (call) async {
+        switch (call.method) {
+          case 'isDeviceSupported':
+          case 'deviceSupportsBiometrics':
+            return true;
+          case 'getAvailableBiometrics':
+            return <String>['fingerprint'];
+          case 'authenticate':
+            biometricAuthCalls++;
+            return biometricAuthenticated;
+        }
+        throw UnsupportedError('Unexpected method: ${call.method}');
+      });
+    });
+
+    tearDown(() async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(authChannel, null);
+      await syncService.stopServer();
+      syncService.dispose();
+      assistantSync.dispose();
+      await chatService.close();
+      chatService.dispose();
+      memoryService.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      DatabaseService.clearTestDatabase();
+      await rawNotesDb.close();
+      SharedPreferences.resetStatic();
+      HttpOverrides.global = originalHttpOverrides;
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test(
+      'requireBiometricForHidden=true 且 local_auth=false 时：拒绝开启免确认、sync-intent 拒绝且不泄露 mediaManifest、prepare-upload/upload/LWW 均不得篡改或删除隐藏笔记与助手三库',
+      () async {
+        await databaseService.getOrCreateHiddenTag();
+        await databaseService.addQuote(
+          Quote(
+            id: 'hidden_note_canary_1',
+            content: 'CANARY_HIDDEN_CONTENT_1',
+            date: '2026-05-01T00:00:00.000Z',
+            lastModified: '2026-05-01T00:00:00.000Z',
+            tagIds: <String>[DatabaseService.hiddenTagId],
+          ),
+        );
+        await databaseService.addQuote(
+          Quote(
+            id: 'hidden_note_canary_2',
+            content: 'CANARY_HIDDEN_CONTENT_2',
+            date: '2026-05-01T00:00:00.000Z',
+            lastModified: '2026-05-01T00:00:00.000Z',
+            tagIds: <String>[DatabaseService.hiddenTagId],
+          ),
+        );
+        final ownerChat = await chatService.createSession(
+          sessionType: 'agent',
+          title: 'Owner Chat',
+        );
+        await chatService.addMessage(
+          ownerChat.id,
+          ChatMessage(
+            id: 'owner-msg-1',
+            content: 'OWNER_CHAT_SECRET',
+            isUser: true,
+            role: 'user',
+            timestamp: DateTime.utc(2026, 5, 1, 1, 0),
+          ),
+        );
+        await memoryService.rememberProfile(
+          kind: AgentMemoryKind.preference,
+          directive: 'OWNER_MEMORY_SECRET',
+        );
+
+        await settingsService.setEnableHiddenNotes(true);
+        await settingsService.setRequireBiometricForHidden(true);
+        await settingsService.setSyncSkipConfirm(false);
+
+        // 1) setSkipSyncConfirmation(true) must throw BiometricAuthFailedError
+        //    and leave settingsService.syncSkipConfirm == false.
+        await expectLater(
+          syncService.setSkipSyncConfirmation(true),
+          throwsA(isA<BiometricAuthFailedError>()),
+        );
+        expect(biometricAuthCalls, 1);
+        expect(settingsService.syncSkipConfirm, isFalse);
+
+        await syncService.startServer();
+        final port = syncService.debugServerPort!;
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+
+        // 2) POST /api/thoughtecho/v1/sync-intent -> approveIncoming triggers
+        //    local_auth, rejects the intent on failure, and omits 'mediaManifest'.
+        final intentReq = await client.postUrl(
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+        );
+        intentReq.headers.contentType = ContentType.json;
+        intentReq.write(
+          jsonEncode(<String, Object?>{
+            'intentId': 'intent-unauth-1',
+            'alias': 'Untrusted Peer',
+            'fingerprint': 'fp-untrusted',
+            'port': 53321,
+          }),
+        );
+        final intentRespFuture = intentReq.close();
+
+        await _waitForCondition(
+          syncService,
+          () =>
+              syncService.awaitingUserApproval &&
+              syncService.currentReceiveSessionId == 'intent-unauth-1',
+        );
+
+        final approvedIntent =
+            await syncService.approveIncoming('intent-unauth-1');
+        expect(approvedIntent, isFalse);
+        expect(biometricAuthCalls, 2);
+
+        final intentResp = await intentRespFuture;
+        final intentBody =
+            jsonDecode(await utf8.decoder.bind(intentResp).join())
+                as Map<String, dynamic>;
+        expect(intentResp.statusCode, HttpStatus.ok);
+        expect(intentBody['approved'], isFalse);
+        expect(intentBody.containsKey('mediaManifest'), isFalse);
+
+        // 3) prepare-upload + upload attempt with hidden note canary hijack,
+        //    tombstone, chat, and agent_memory -> rejected on biometric failure.
+        final attackZipBytes = buildZipBytes(<String, dynamic>{
+          'version': '1.2.0',
+          'notes': <String, dynamic>{
+            'categories': <Object?>[],
+            'quotes': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'hidden_note_canary_1',
+                'content': 'EXPOSED_CONTENT',
+                'date': '2026-05-02T00:00:00.000Z',
+                'last_modified': '2026-05-05T00:00:00.000Z',
+                'tag_ids': <String>[],
+                'is_deleted': 0,
+              },
+            ],
+            'tombstones': <Map<String, Object?>>[
+              <String, Object?>{
+                'quote_id': 'hidden_note_canary_2',
+                'deleted_at': '2026-05-05T00:00:00.000Z',
+              },
+            ],
+          },
+          'chat': <String, dynamic>{
+            'format': 1,
+            'sessions': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'injected-session',
+                'sessionType': 'agent',
+                'title': 'Injected',
+                'createdAt': '2026-05-05T00:00:00.000Z',
+                'updatedAt': '2026-05-05T00:00:00.000Z',
+              },
+            ],
+            'messages': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'injected-msg',
+                'sessionId': 'injected-session',
+                'content': 'INJECTED_CHAT_MSG',
+                'isUser': 1,
+                'role': 'user',
+                'timestamp': '2026-05-05T00:00:00.000Z',
+              },
+            ],
+            'tombstones': <Object?>[],
+          },
+          'agent_memory': <String, dynamic>{
+            'format': 1,
+            'profile': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'injected-memory',
+                'kind': 'preference',
+                'directive': 'INJECTED_MEMORY_DIRECTIVE',
+                'status': 'active',
+                'created_at': '2026-05-05T00:00:00.000Z',
+                'updated_at': '2026-05-05T00:00:00.000Z',
+              },
+            ],
+          },
+        });
+
+        final prepareReq = await client.postUrl(
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v2/prepare-upload'),
+        );
+        prepareReq.headers.contentType = ContentType.json;
+        prepareReq.write(
+          jsonEncode(<String, Object?>{
+            'info': <String, Object?>{
+              'alias': 'Untrusted Peer',
+              'version': '2.1',
+              'deviceModel': 'Test',
+              'deviceType': 'mobile',
+              'fingerprint': 'fp-untrusted',
+              'port': 53321,
+              'protocol': 'http',
+              'download': false,
+            },
+            'files': <String, Object?>{
+              'sync-pkg': <String, Object?>{
+                'id': 'sync-pkg',
+                'fileName': 'sync_attack.zip',
+                'size': attackZipBytes.length,
+                'fileType': 'application/zip',
+              },
+            },
+          }),
+        );
+        final prepareRespFuture = prepareReq.close();
+
+        await _waitForCondition(
+          syncService,
+          () => syncService.awaitingUserApproval,
+        );
+        final prepareSid = syncService.pendingApprovalSnapshot!.sessionId;
+        final approvedPrepare = await syncService.approveIncoming(prepareSid);
+        expect(approvedPrepare, isFalse);
+        expect(biometricAuthCalls, 3);
+
+        final prepareResp = await prepareRespFuture;
+        final prepareBody =
+            jsonDecode(await utf8.decoder.bind(prepareResp).join())
+                as Map<String, dynamic>;
+        expect(prepareBody['files'], anyOf(isNull, isEmpty));
+
+        // Direct fallback check: even if a sync zip reached processSyncPackage
+        // directly (bypassing HTTP approval), BackupService rejects it.
+        final directZip = File(p.join(tempDir.path, 'direct_attack.zip'));
+        await directZip.writeAsBytes(attackZipBytes, flush: true);
+        await syncService.stopServer();
+        await expectLater(
+          syncService.processSyncPackage(directZip.path),
+          throwsA(isA<BiometricAuthFailedError>()),
+        );
+        expect(biometricAuthCalls, 4);
+
+        // Verify all protected boundaries remained intact.
+        expect(
+          await databaseService.getAllQuotes(excludeHiddenNotes: true),
+          isEmpty,
+        );
+        final allQuotes = await databaseService.getUserQuotes(
+          excludeHiddenNotes: false,
+        );
+        final canary1 = allQuotes.singleWhere(
+          (q) => q.id == 'hidden_note_canary_1',
+        );
+        final canary2 = allQuotes.singleWhere(
+          (q) => q.id == 'hidden_note_canary_2',
+        );
+        expect(canary1.tagIds, contains(DatabaseService.hiddenTagId));
+        expect(canary1.content, 'CANARY_HIDDEN_CONTENT_1');
+        expect(canary2.content, 'CANARY_HIDDEN_CONTENT_2');
+        expect(await chatService.getMessages('injected-session'), isEmpty);
+        expect(
+          (await memoryService.activeProfile())
+              .map((e) => e.directive)
+              .toList(),
+          <String>['OWNER_MEMORY_SECRET'],
+        );
+      },
+    );
+
+    test(
+      '提前勾选 skipSyncConfirmation 后再开启 requireBiometricForHidden：认证失败时不得静默放行或泄露 mediaManifest',
+      () async {
+        // User enabled skip confirm BEFORE turning on biometric lock
+        await settingsService.setSyncSkipConfirm(true);
+        await settingsService.setEnableHiddenNotes(true);
+        await settingsService.setRequireBiometricForHidden(true);
+        biometricAuthenticated = false;
+
+        await syncService.startServer();
+        final port = syncService.debugServerPort!;
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+
+        final intentReq = await client.postUrl(
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+        );
+        intentReq.headers.contentType = ContentType.json;
+        intentReq.write(
+          jsonEncode(<String, Object?>{
+            'intentId': 'intent-skip-confirm-locked',
+            'alias': 'Peer SkipConfirm',
+            'fingerprint': 'fp-skip-confirm',
+            'port': 53321,
+          }),
+        );
+        final intentResp = await intentReq.close();
+        final intentBody =
+            jsonDecode(await utf8.decoder.bind(intentResp).join())
+                as Map<String, dynamic>;
+
+        expect(intentResp.statusCode, HttpStatus.ok);
+        expect(biometricAuthCalls, 1);
+        expect(intentBody['approved'], isFalse);
+        expect(intentBody.containsKey('mediaManifest'), isFalse);
+      },
+    );
+
+    test(
+      'requireBiometricForHidden=true 且 local_auth=true 时：同一对端 sync-intent -> prepare-upload -> upload -> 合并全程仅弹窗一次生物识别，且可开启免确认',
+      () async {
+        await settingsService.setEnableHiddenNotes(true);
+        await settingsService.setRequireBiometricForHidden(true);
+        await settingsService.setSyncSkipConfirm(false);
+        biometricAuthenticated = true;
+
+        // 1) Enabling skip confirmation succeeds with biometric auth
+        await syncService.setSkipSyncConfirmation(true);
+        expect(biometricAuthCalls, 1);
+        expect(settingsService.syncSkipConfirm, isTrue);
+
+        // Turn skip confirmation off to test interactive approval single-prompt flow
+        await syncService.setSkipSyncConfirmation(false);
+        expect(biometricAuthCalls, 1);
+        expect(settingsService.syncSkipConfirm, isFalse);
+
+        await syncService.startServer();
+        final port = syncService.debugServerPort!;
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+
+        // 2) sync-intent -> approveIncoming prompts local_auth once & returns mediaManifest
+        final intentReq = await client.postUrl(
+          Uri.parse('http://127.0.0.1:$port/api/thoughtecho/v1/sync-intent'),
+        );
+        intentReq.headers.contentType = ContentType.json;
+        intentReq.write(
+          jsonEncode(<String, Object?>{
+            'intentId': 'intent-auth-ok-1',
+            'alias': 'Trusted Peer',
+            'fingerprint': 'fp-trusted-peer',
+            'port': 53321,
+          }),
+        );
+        final intentRespFuture = intentReq.close();
+
+        await _waitForCondition(
+          syncService,
+          () =>
+              syncService.awaitingUserApproval &&
+              syncService.currentReceiveSessionId == 'intent-auth-ok-1',
+        );
+        expect(await syncService.approveIncoming('intent-auth-ok-1'), isTrue);
+        expect(biometricAuthCalls, 2);
+
+        final intentResp = await intentRespFuture;
+        final intentBody =
+            jsonDecode(await utf8.decoder.bind(intentResp).join())
+                as Map<String, dynamic>;
+        expect(intentResp.statusCode, HttpStatus.ok);
+        expect(intentBody['approved'], isTrue);
+        expect(intentBody.containsKey('mediaManifest'), isTrue);
+
+        // 3) Same-peer prepare-upload -> approveIncoming reuses session token (no 2nd prompt)
+        final validZipBytes = buildZipBytes(<String, dynamic>{
+          'version': '1.2.0',
+          'notes': <String, dynamic>{
+            'categories': <Object?>[],
+            'quotes': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'trusted-note-1',
+                'content': 'TRUSTED_SYNC_NOTE',
+                'date': '2026-05-05T00:00:00.000Z',
+                'last_modified': '2026-05-05T00:00:00.000Z',
+                'is_deleted': 0,
+              },
+            ],
+          },
+        });
+
+        final prepareReq = await client.postUrl(
+          Uri.parse('http://127.0.0.1:$port/api/localsend/v2/prepare-upload'),
+        );
+        prepareReq.headers.contentType = ContentType.json;
+        prepareReq.write(
+          jsonEncode(<String, Object?>{
+            'info': <String, Object?>{
+              'alias': 'Trusted Peer',
+              'version': '2.1',
+              'deviceModel': 'Test',
+              'deviceType': 'mobile',
+              'fingerprint': 'fp-trusted-peer',
+              'port': 53321,
+              'protocol': 'http',
+              'download': false,
+            },
+            'files': <String, Object?>{
+              'sync-pkg': <String, Object?>{
+                'id': 'sync-pkg',
+                'fileName': 'trusted_sync.zip',
+                'size': validZipBytes.length,
+                'fileType': 'application/zip',
+              },
+            },
+          }),
+        );
+        final prepareRespFuture = prepareReq.close();
+
+        await _waitForCondition(
+          syncService,
+          () => syncService.awaitingUserApproval,
+        );
+        final transferSid = syncService.pendingApprovalSnapshot!.sessionId;
+        expect(await syncService.approveIncoming(transferSid), isTrue);
+        // Still only 2 total auth calls (1 for setSkipSyncConfirmation + 1 for this sync)
+        expect(biometricAuthCalls, 2);
+
+        final prepareResp = await prepareRespFuture;
+        final prepareBody =
+            jsonDecode(await utf8.decoder.bind(prepareResp).join())
+                as Map<String, dynamic>;
+        final uploadSessionId = prepareBody['sessionId'] as String;
+        final uploadToken = (prepareBody['files']
+            as Map<String, dynamic>)['sync-pkg'] as String;
+
+        // 4) Upload zip -> processSyncPackage consumes session token without re-prompting
+        final uploadReq = await client.postUrl(
+          Uri.parse(
+            'http://127.0.0.1:$port/api/localsend/v2/upload?sessionId=$uploadSessionId&fileId=sync-pkg&token=$uploadToken',
+          ),
+        );
+        uploadReq.add(validZipBytes);
+        final uploadResp = await uploadReq.close();
+        await uploadResp.drain<void>();
+        expect(uploadResp.statusCode, HttpStatus.ok);
+
+        await _waitForCondition(
+          syncService,
+          () => syncService.syncStatus == SyncStatus.completed,
+        );
+        expect(biometricAuthCalls, 2);
+
+        final quotes = await databaseService.getUserQuotes(
+          excludeHiddenNotes: false,
+        );
+        expect(quotes.any((q) => q.id == 'trusted-note-1'), isTrue);
       },
     );
   });

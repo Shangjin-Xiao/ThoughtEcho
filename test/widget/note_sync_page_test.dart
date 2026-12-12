@@ -6,6 +6,7 @@ import 'package:mockito/mockito.dart';
 import 'package:mockito/annotations.dart';
 import 'package:provider/provider.dart';
 import 'package:thoughtecho/pages/note_sync_page.dart';
+import 'package:thoughtecho/services/biometric_service.dart';
 import 'package:thoughtecho/services/note_sync_service.dart';
 import 'package:thoughtecho/services/localsend/models/device.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -43,6 +44,7 @@ void main() {
       ).thenReturn((Stream<List<Device>>.value(const []), () {}));
       when(mockSyncService.startServer()).thenAnswer((_) async {});
       when(mockSyncService.stopServer()).thenAnswer((_) async {});
+      when(mockSyncService.approveIncoming(any)).thenAnswer((_) async => true);
     });
 
     Widget createTestWidget() {
@@ -688,6 +690,84 @@ void main() {
         expect(endpointFinder, findsOneWidget);
         expect(tester.getSize(endpointFinder).height, greaterThan(28));
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '勾选免确认接收触发 BiometricAuthFailedError 时保持复选框原状态并展示认证失败提示',
+      (WidgetTester tester) async {
+        const snapshot = ReceiveApprovalSnapshot(
+          sessionId: 'session-bio-001',
+          senderAlias: 'Peer Bio',
+          senderIp: '192.168.1.50',
+          senderPort: 53320,
+          senderFingerprint: 'fp-bio-123456',
+          totalBytes: 1024,
+        );
+        when(mockSyncService.syncStatus).thenReturn(SyncStatus.receiving);
+        when(mockSyncService.awaitingUserApproval).thenReturn(true);
+        when(mockSyncService.currentReceiveSessionId)
+            .thenReturn('session-bio-001');
+        when(mockSyncService.pendingApprovalSnapshot).thenReturn(snapshot);
+        when(mockSyncService.skipSyncConfirmation).thenReturn(false);
+        when(mockSyncService.setSkipSyncConfirmation(true)).thenAnswer(
+          (_) async => throw BiometricAuthFailedError('身份验证失败'),
+        );
+
+        await tester.pumpWidget(createTestWidget());
+        await pumpUi(tester);
+
+        final checkboxFinder = find.byType(CheckboxListTile);
+        expect(checkboxFinder, findsOneWidget);
+        expect(tester.widget<CheckboxListTile>(checkboxFinder).value, isFalse);
+
+        await tester.tap(checkboxFinder);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump(const Duration(milliseconds: 300));
+
+        verify(mockSyncService.setSkipSyncConfirmation(true)).called(1);
+        expect(tester.widget<CheckboxListTile>(checkboxFinder).value, isFalse);
+        expect(find.text('身份验证失败'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      '点击接受按钮等待异步 approveIncoming 期间禁用重复点击防止重入',
+      (WidgetTester tester) async {
+        final approvalCompleter = Completer<bool>();
+        const snapshot = ReceiveApprovalSnapshot(
+          sessionId: 'session-reentry-001',
+          senderAlias: 'Peer Reentry',
+          senderIp: '192.168.1.51',
+          senderPort: 53320,
+          senderFingerprint: 'fp-reentry-123456',
+          totalBytes: 1024,
+        );
+        when(mockSyncService.syncStatus).thenReturn(SyncStatus.receiving);
+        when(mockSyncService.awaitingUserApproval).thenReturn(true);
+        when(mockSyncService.currentReceiveSessionId)
+            .thenReturn('session-reentry-001');
+        when(mockSyncService.pendingApprovalSnapshot).thenReturn(snapshot);
+        when(mockSyncService.skipSyncConfirmation).thenReturn(false);
+        when(mockSyncService.approveIncoming('session-reentry-001'))
+            .thenAnswer((_) => approvalCompleter.future);
+
+        await tester.pumpWidget(createTestWidget());
+        await pumpUi(tester);
+
+        await tester.tap(find.text('接受'));
+        await tester.pump();
+
+        final acceptButtonWhilePending = tester.widget<FilledButton>(
+          find.widgetWithText(FilledButton, '接受'),
+        );
+        expect(acceptButtonWhilePending.onPressed, isNull);
+        verify(mockSyncService.approveIncoming('session-reentry-001'))
+            .called(1);
+
+        approvalCompleter.complete(true);
+        await tester.pump();
       },
     );
   });

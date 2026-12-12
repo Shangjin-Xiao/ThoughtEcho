@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'dart:async';
 import 'package:provider/provider.dart';
+import 'package:thoughtecho/services/biometric_service.dart';
 import 'package:thoughtecho/services/note_sync_service.dart';
 import 'package:thoughtecho/services/localsend/models/device.dart';
 import 'package:thoughtecho/services/device_identity_manager.dart';
@@ -153,7 +154,8 @@ class NoteSyncPage extends StatefulWidget {
   State<NoteSyncPage> createState() => _NoteSyncPageState();
 }
 
-class _NoteSyncPageState extends State<NoteSyncPage> {
+class _NoteSyncPageState extends State<NoteSyncPage>
+    with WidgetsBindingObserver {
   List<Device> _nearbyDevices = [];
   bool _isScanning = false;
   bool _isSending = false; // 是否存在发送任务（全局禁用其他按钮用）
@@ -183,9 +185,19 @@ class _NoteSyncPageState extends State<NoteSyncPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     AptabaseHelper.trackPageView('note_sync');
     _initializeSyncService();
     _loadLocalFingerprint();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _syncService?.clearReceiveBiometricAuth();
+    }
   }
 
   @override
@@ -284,6 +296,7 @@ class _NoteSyncPageState extends State<NoteSyncPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     // 取消流式发现资源
     _cancelDiscovery?.call();
     _discoverySub?.cancel();
@@ -992,6 +1005,8 @@ class _NoteSyncPageState extends State<NoteSyncPage> {
     final dialogContext = context;
     final l10n = AppLocalizations.of(context);
     var cancellationHandled = false;
+    var isUpdatingSkipConfirm = false;
+    var isApprovingIncoming = false;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -1288,10 +1303,37 @@ class _NoteSyncPageState extends State<NoteSyncPage> {
                                 SizedBox(height: 12),
                                 CheckboxListTile(
                                   value: s.skipSyncConfirmation,
-                                  onChanged: (v) async {
-                                    await s.setSkipSyncConfirmation(v ?? false);
-                                    setLocal(() {});
-                                  },
+                                  onChanged: isUpdatingSkipConfirm
+                                      ? null
+                                      : (v) async {
+                                          final nextValue = v ?? false;
+                                          if (ctx.mounted) {
+                                            setLocal(() {
+                                              isUpdatingSkipConfirm = true;
+                                            });
+                                          }
+                                          try {
+                                            await s.setSkipSyncConfirmation(
+                                              nextValue,
+                                            );
+                                          } on BiometricAuthFailedError {
+                                            if (mounted) {
+                                              ScaffoldMessenger.of(
+                                                dialogContext,
+                                              ).clearSnackBars();
+                                              AppSnackBar.error(
+                                                dialogContext,
+                                                l10n.biometricAuthFailed,
+                                              );
+                                            }
+                                          } finally {
+                                            if (ctx.mounted) {
+                                              setLocal(() {
+                                                isUpdatingSkipConfirm = false;
+                                              });
+                                            }
+                                          }
+                                        },
                                   dense: true,
                                   contentPadding: const EdgeInsets.only(
                                     left: 0,
@@ -1342,10 +1384,24 @@ class _NoteSyncPageState extends State<NoteSyncPage> {
                           child: Text(l10n.reject),
                         ),
                         FilledButton(
-                          onPressed: displayedSessionId == null
+                          onPressed: displayedSessionId == null ||
+                                  isApprovingIncoming
                               ? null
-                              : () {
-                                  s.approveIncoming(displayedSessionId);
+                              : () async {
+                                  if (ctx.mounted) {
+                                    setLocal(() {
+                                      isApprovingIncoming = true;
+                                    });
+                                  }
+                                  try {
+                                    await s.approveIncoming(displayedSessionId);
+                                  } finally {
+                                    if (ctx.mounted) {
+                                      setLocal(() {
+                                        isApprovingIncoming = false;
+                                      });
+                                    }
+                                  }
                                 },
                           child: Text(l10n.accept),
                         ),

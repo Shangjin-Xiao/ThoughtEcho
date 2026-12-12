@@ -24,6 +24,7 @@ import 'package:thoughtecho/models/quote_model.dart' as _i17;
 import 'package:thoughtecho/models/thoughter_entry.dart' as _i22;
 import 'package:thoughtecho/services/ai_analysis_database_service.dart' as _i24;
 import 'package:thoughtecho/services/backup_service.dart' as _i11;
+import 'package:thoughtecho/services/biometric_service.dart' as _i28;
 import 'package:thoughtecho/services/database_service.dart' as _i15;
 import 'package:thoughtecho/services/large_file_manager.dart' as _i13;
 import 'package:thoughtecho/services/localsend/localsend_send_provider.dart'
@@ -205,6 +206,7 @@ class MockBackupService extends _i1.Mock implements _i11.BackupService {
     )? onProgress,
     _i13.CancelToken? cancelToken,
     String? sourceDevice,
+    _i28.BiometricAuthToken? authToken,
   }) =>
       (super.noSuchMethod(
         Invocation.method(
@@ -216,6 +218,7 @@ class MockBackupService extends _i1.Mock implements _i11.BackupService {
             #onProgress: onProgress,
             #cancelToken: cancelToken,
             #sourceDevice: sourceDevice,
+            #authToken: authToken,
           },
         ),
         returnValue: _i5.Future<_i2.MergeReport?>.value(),
@@ -239,6 +242,7 @@ class MockBackupService extends _i1.Mock implements _i11.BackupService {
     )? onProgress,
     _i13.CancelToken? cancelToken,
     String? sourceDevice,
+    _i28.BiometricAuthToken? authToken,
   }) =>
       (super.noSuchMethod(
         Invocation.method(
@@ -248,6 +252,7 @@ class MockBackupService extends _i1.Mock implements _i11.BackupService {
             #onProgress: onProgress,
             #cancelToken: cancelToken,
             #sourceDevice: sourceDevice,
+            #authToken: authToken,
           },
         ),
         returnValue: _i5.Future<_i2.MergeReport>.value(_FakeMergeReport_0(
@@ -259,6 +264,7 @@ class MockBackupService extends _i1.Mock implements _i11.BackupService {
               #onProgress: onProgress,
               #cancelToken: cancelToken,
               #sourceDevice: sourceDevice,
+              #authToken: authToken,
             },
           ),
         )),
