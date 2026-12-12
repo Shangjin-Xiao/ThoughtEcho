@@ -11,6 +11,7 @@ import '../models/ai_provider_settings.dart';
 import '../models/ai_task.dart';
 import '../models/chat_message.dart' as app_chat;
 import '../models/note_proposal_artifact.dart';
+import '../utils/agent_stream_accumulator.dart';
 import '../utils/ai_endpoint_security.dart';
 import '../utils/ai_request_helper.dart';
 import '../utils/app_logger.dart';
@@ -101,6 +102,14 @@ typedef AgentCompletionRequester = Future<openai.ChatCompletion> Function({
   required int maxTokens,
 });
 
+typedef AgentStreamRequester = Stream<openai.ChatStreamEvent> Function({
+  required AIProviderSettings provider,
+  required List<openai.ChatMessage> messages,
+  required List<openai.Tool> tools,
+  required double temperature,
+  required int maxTokens,
+});
+
 typedef AgentApiKeyResolver = Future<String> Function(String providerId);
 
 /// 每次向模型发起请求前的只读观察钩子。
@@ -142,6 +151,7 @@ class AgentService extends ChangeNotifier {
   List<AgentTool> _tools;
   AgentMemoryService? _memoryService;
   final AgentCompletionRequester? _completionRequester;
+  final AgentStreamRequester? _streamRequester;
   final AgentApiKeyResolver? _apiKeyResolver;
   final AgentRequestObserver? _requestObserver;
 
@@ -252,6 +262,7 @@ class AgentService extends ChangeNotifier {
     required List<AgentTool> tools,
     AgentMemoryService? memoryService,
     AgentCompletionRequester? completionRequester,
+    AgentStreamRequester? streamRequester,
     AgentApiKeyResolver? apiKeyResolver,
     AgentRequestObserver? requestObserver,
     Duration singleToolTimeout = defaultSingleToolTimeout,
@@ -261,6 +272,7 @@ class AgentService extends ChangeNotifier {
         ),
         _memoryService = memoryService,
         _completionRequester = completionRequester,
+        _streamRequester = streamRequester,
         _apiKeyResolver = apiKeyResolver,
         _requestObserver = requestObserver,
         _singleToolTimeout = singleToolTimeout;
@@ -1046,29 +1058,40 @@ class AgentService extends ChangeNotifier {
 
       var backoffMs = 1500;
       for (var attempt = 0; attempt < 2; attempt++) {
-        await _paceGeminiRequestIfNeeded(currentProvider);
+        if (_streamRequester == null) {
+          await _paceGeminiRequestIfNeeded(currentProvider);
+        }
 
-        final config = _buildOpenAIConfig(currentProvider);
-        final client = openai.OpenAIClient(config: config);
+        final client = _streamRequester == null
+            ? openai.OpenAIClient(config: _buildOpenAIConfig(currentProvider))
+            : null;
         _activeStreamClient = client;
-        final accumulator = openai.ChatStreamAccumulator();
+        final accumulator = AgentChatStreamAccumulator();
         String? finishReason;
 
         try {
           _lastUsedModelLabel = label;
           _emitEvent(AgentModelSelectedEvent(label), runId: runId);
-          final request = openai.ChatCompletionCreateRequest(
-            model: currentModel,
-            messages: messages,
-            tools: tools.isEmpty ? null : tools,
-            toolChoice: tools.isEmpty ? openai.ToolChoice.none() : null,
-            parallelToolCalls: true,
-            temperature: temperature,
-            maxTokens: maxTokens,
-            reasoningEffort: _reasoningEffortFor(currentProvider),
-          );
-
-          final stream = client.chat.completions.createStream(request);
+          final stream = _streamRequester != null
+              ? _streamRequester(
+                  provider: currentProvider,
+                  messages: messages,
+                  tools: tools,
+                  temperature: temperature,
+                  maxTokens: maxTokens,
+                )
+              : client!.chat.completions.createStream(
+                  openai.ChatCompletionCreateRequest(
+                    model: currentModel,
+                    messages: messages,
+                    tools: tools.isEmpty ? null : tools,
+                    toolChoice: tools.isEmpty ? openai.ToolChoice.none() : null,
+                    parallelToolCalls: true,
+                    temperature: temperature,
+                    maxTokens: maxTokens,
+                    reasoningEffort: _reasoningEffortFor(currentProvider),
+                  ),
+                );
 
           try {
             await for (final event in stream) {
@@ -1152,7 +1175,7 @@ class AgentService extends ChangeNotifier {
           if (identical(_activeStreamClient, client)) {
             _activeStreamClient = null;
           }
-          client.close();
+          client?.close();
         }
       }
     }

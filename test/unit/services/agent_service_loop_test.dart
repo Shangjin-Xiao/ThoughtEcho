@@ -1859,5 +1859,129 @@ void main() {
         'Bearer sk-openai-key-1234',
       );
     });
+
+    test(
+        'executes parallel tool calls when streaming endpoint returns index 0 with distinct ids',
+        () async {
+      const provider = AIProviderSettings(
+        id: 'gemini_openai',
+        name: 'Google Gemini',
+        apiUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        model: 'gemini-4-hydrogen',
+      );
+      final searchTool = _CountingTool(
+        toolName: 'search_notes',
+        resultContent: '{"notes":[]}',
+        readOnly: true,
+      );
+      final recallTool = _CountingTool(
+        toolName: 'recall',
+        resultContent: '{"memories":[]}',
+        readOnly: true,
+      );
+
+      var round = 0;
+      final service = AgentService(
+        settingsService: _FakeSettingsService(provider),
+        tools: [searchTool, recallTool],
+        apiKeyResolver: (_) async => 'test-gemini-key',
+        streamRequester: ({
+          required provider,
+          required messages,
+          required tools,
+          required temperature,
+          required maxTokens,
+        }) {
+          round++;
+          if (round == 1) {
+            return Stream<openai.ChatStreamEvent>.fromIterable([
+              openai.ChatStreamEvent.fromJson({
+                'id': 'chatcmpl-1',
+                'object': 'chat.completion.chunk',
+                'created': 1700000000,
+                'model': 'gemini-4-hydrogen',
+                'choices': [
+                  {
+                    'index': 0,
+                    'delta': {
+                      'tool_calls': [
+                        {
+                          'index': 0,
+                          'id': 'call_1',
+                          'type': 'function',
+                          'function': {
+                            'name': 'search_notes',
+                            'arguments':
+                                '{"limit":20,"offset":0,"date_start":"2026-01-01","date_end":"2026-12-31"}',
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              openai.ChatStreamEvent.fromJson({
+                'id': 'chatcmpl-1',
+                'object': 'chat.completion.chunk',
+                'created': 1700000000,
+                'model': 'gemini-4-hydrogen',
+                'choices': [
+                  {
+                    'index': 0,
+                    'delta': {
+                      'tool_calls': [
+                        {
+                          'index': 0,
+                          'id': 'call_2',
+                          'type': 'function',
+                          'function': {
+                            'name': 'recall',
+                            'arguments': '{"query":"yearly review"}',
+                          },
+                        },
+                      ],
+                    },
+                    'finish_reason': 'tool_calls',
+                  },
+                ],
+              }),
+            ]);
+          }
+          return Stream<openai.ChatStreamEvent>.fromIterable([
+            openai.ChatStreamEvent.fromJson({
+              'id': 'chatcmpl-2',
+              'object': 'chat.completion.chunk',
+              'created': 1700000001,
+              'model': 'gemini-4-hydrogen',
+              'choices': [
+                {
+                  'index': 0,
+                  'delta': {'content': '已完成并行检索汇总。'},
+                  'finish_reason': 'stop',
+                },
+              ],
+            }),
+          ]);
+        },
+      );
+
+      final response = await service.runAgent(userMessage: '帮我回顾今年笔记');
+
+      expect(response.content, '已完成并行检索汇总。');
+      expect(searchTool.executeCount, 1);
+      expect(recallTool.executeCount, 1);
+      expect(response.toolCalls.map((c) => c.name).toList(), [
+        'search_notes',
+        'recall',
+      ]);
+      expect(response.toolCalls[0].arguments, {
+        'limit': 20,
+        'offset': 0,
+        'date_start': '2026-01-01',
+        'date_end': '2026-12-31',
+      });
+      expect(response.toolCalls[1].arguments, {'query': 'yearly review'});
+      service.dispose();
+    });
   });
 }
