@@ -31,9 +31,11 @@ class NoteEditorState extends ChangeNotifier {
     required this.initialDeltaContent,
     required String draftStorageKey,
     required bool restoredFromDraft,
+    bool? hasPersistedDraft,
   })  : _initialPlainText = initialPlainText,
         _draftStorageKey = draftStorageKey,
         _restoredFromDraft = restoredFromDraft,
+        _hasPersistedDraft = hasPersistedDraft ?? restoredFromDraft,
         _controller = quill.QuillController.basic() {
     _savedDocumentDelta = _controller.document.toDelta();
     _savedDocumentLength = _getDeltaCharacterLength(_savedDocumentDelta!);
@@ -48,6 +50,8 @@ class NoteEditorState extends ChangeNotifier {
   final String? initialDeltaContent;
   String _draftStorageKey;
   bool _restoredFromDraft;
+  bool _hasPersistedDraft;
+  _DraftRevisionFingerprint? _lastPersistedDraftFingerprint;
   bool _draftLoaded = false;
   bool _isLoadingFullQuote = false;
   bool _richTextLoadFailed = false;
@@ -85,6 +89,8 @@ class NoteEditorState extends ChangeNotifier {
   String get initialPlainText => _initialPlainText;
   String get draftStorageKey => _draftStorageKey;
   bool get restoredFromDraft => _restoredFromDraft;
+  bool get hasPersistedDraft => _hasPersistedDraft;
+  bool get hasPendingDraftSave => _draftSaveTimer?.isActive ?? false;
   bool get draftLoaded => _draftLoaded;
   set draftLoaded(bool value) => setDraftLoaded(value);
   bool get isLoadingFullQuote => _isLoadingFullQuote;
@@ -141,12 +147,54 @@ class NoteEditorState extends ChangeNotifier {
   /// Only clears `isDirty` if the editor document still matches [snapshot]; if
   /// the user continued typing while persistence was in flight, advances the
   /// saved baseline to [snapshot] while keeping `isDirty` true.
+  bool matchesPersistedDraftFingerprint({
+    required Object metadataSnapshot,
+    int? documentVersion,
+    String? draftStorageKey,
+  }) {
+    final persisted = _lastPersistedDraftFingerprint;
+    if (!_hasPersistedDraft || persisted == null) return false;
+    return persisted.draftStorageKey == (draftStorageKey ?? _draftStorageKey) &&
+        persisted.documentVersion == (documentVersion ?? _documentVersion) &&
+        persisted.metadataSnapshot == metadataSnapshot;
+  }
+
+  void markDraftPersisted({
+    required Object metadataSnapshot,
+    required int documentVersion,
+    String? draftStorageKey,
+    int? expectedSessionGeneration,
+  }) {
+    if (_disposed) return;
+    final key = draftStorageKey ?? _draftStorageKey;
+    if (key != _draftStorageKey) return;
+    _hasPersistedDraft = true;
+    if (expectedSessionGeneration == null ||
+        expectedSessionGeneration == _sessionGeneration) {
+      _lastPersistedDraftFingerprint = _DraftRevisionFingerprint(
+        draftStorageKey: key,
+        documentVersion: documentVersion,
+        metadataSnapshot: metadataSnapshot,
+      );
+    } else {
+      _lastPersistedDraftFingerprint = null;
+    }
+  }
+
+  void markDraftCleared() {
+    if (_disposed) return;
+    _hasPersistedDraft = false;
+    _lastPersistedDraftFingerprint = null;
+  }
+
   void markNotePersisted(
     NoteEditorDocumentSnapshot snapshot, {
     String? savedNoteId,
   }) {
     if (_disposed) return;
     _restoredFromDraft = false;
+    _hasPersistedDraft = false;
+    _lastPersistedDraftFingerprint = null;
     _initialPlainText = snapshot.plainText;
     if (savedNoteId != null && savedNoteId.isNotEmpty) {
       _draftStorageKey = savedNoteId;
@@ -196,6 +244,7 @@ class NoteEditorState extends ChangeNotifier {
         _isDirty = true;
         notifyListeners();
       }
+      _draftChangeListener?.call();
       return;
     }
 
@@ -207,6 +256,7 @@ class NoteEditorState extends ChangeNotifier {
         _isDirty = false;
         notifyListeners();
       }
+      _draftChangeListener?.call();
       return;
     }
 
@@ -214,6 +264,7 @@ class NoteEditorState extends ChangeNotifier {
       _isDirty = true;
       notifyListeners();
     }
+    _draftChangeListener?.call();
   }
 
   void incrementSessionGeneration() {
@@ -247,16 +298,9 @@ class NoteEditorState extends ChangeNotifier {
     }
     if (identical(_controller, controller)) return;
     final wasDirty = isDirty;
-    final draftChangeListener = _draftChangeListener;
-    if (draftChangeListener != null) {
-      _controller.removeListener(draftChangeListener);
-    }
     _unsubscribeFromDocChanges();
     _controller.dispose();
     _controller = controller;
-    if (draftChangeListener != null) {
-      _controller.addListener(draftChangeListener);
-    }
     _subscribeToDocChanges();
 
     if (savedDocumentDelta != null) {
@@ -287,11 +331,9 @@ class NoteEditorState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setDraftChangeListener(VoidCallback listener) {
-    final previous = _draftChangeListener;
-    if (previous != null) _controller.removeListener(previous);
+  void setDraftChangeListener(VoidCallback? listener) {
+    if (_disposed) return;
     _draftChangeListener = listener;
-    _controller.addListener(listener);
   }
 
   void setDraftLoaded(bool value) {
@@ -303,6 +345,12 @@ class NoteEditorState extends ChangeNotifier {
     _draftSaveTimer?.cancel();
     if (!_draftLoaded || _disposed) return;
     _draftSaveTimer = Timer(delay, save);
+  }
+
+  void cancelPendingDraftTimer() {
+    if (_disposed) return;
+    _draftSaveTimer?.cancel();
+    _draftSaveTimer = null;
   }
 
   void cancelDraftSave() {
@@ -333,12 +381,10 @@ class NoteEditorState extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _draftSaveTimer?.cancel();
+    _draftSaveTimer = null;
+    _draftChangeListener = null;
     _sessionGeneration++;
     _unsubscribeFromDocChanges();
-    final draftChangeListener = _draftChangeListener;
-    if (draftChangeListener != null) {
-      _controller.removeListener(draftChangeListener);
-    }
     _controller.dispose();
     scrollController.dispose();
     focusNode.dispose();
@@ -837,6 +883,56 @@ class _MetadataSnapshot {
         weather != other.weather ||
         temperature != other.temperature;
   }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is _MetadataSnapshot &&
+        !differsFrom(other, compareLocationAndWeather: true);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        author,
+        work,
+        Object.hashAllUnordered(tagIds),
+        colorHex,
+        location,
+        latitude,
+        longitude,
+        poiName,
+        weather,
+        temperature,
+        aiAnalysis,
+      );
+}
+
+class _DraftRevisionFingerprint {
+  const _DraftRevisionFingerprint({
+    required this.draftStorageKey,
+    required this.documentVersion,
+    required this.metadataSnapshot,
+  });
+
+  final String draftStorageKey;
+  final int documentVersion;
+  final Object metadataSnapshot;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is _DraftRevisionFingerprint &&
+        other.draftStorageKey == draftStorageKey &&
+        other.documentVersion == documentVersion &&
+        other.metadataSnapshot == metadataSnapshot;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        draftStorageKey,
+        documentVersion,
+        metadataSnapshot,
+      );
 }
 
 /// Appends window input typed by the user during asynchronous document loading

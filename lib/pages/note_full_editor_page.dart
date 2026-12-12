@@ -152,6 +152,9 @@ class _NoteFullEditorPageState extends State<NoteFullEditorPage> {
       initialDeltaContent: widget.initialQuote?.deltaContent,
       draftStorageKey: _createDraftStorageKey(),
       restoredFromDraft: widget.isRestoredDraft,
+      hasPersistedDraft: widget.isRestoredDraft ||
+          (widget.restoredDraftId?.isNotEmpty ?? false) ||
+          (widget.initialQuote?.id?.isNotEmpty ?? false),
     );
 
     // 如果是编辑模式，异步获取完整笔记数据

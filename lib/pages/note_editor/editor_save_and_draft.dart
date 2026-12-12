@@ -33,7 +33,6 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
             savedDocumentDelta: loadedDelta,
             markCleanIfUnchanged: true,
           );
-          _attachDraftListener();
         });
       }
     } catch (e) {
@@ -81,7 +80,6 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
             savedDocumentDelta: loadedDelta,
             markCleanIfUnchanged: true,
           );
-          _attachDraftListener();
         });
       }
     } catch (e) {
@@ -95,6 +93,32 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
   }
 
   void _onDraftChanged() {
+    if (!mounted || _editorState.isDisposed || !_editorState.draftLoaded) {
+      return;
+    }
+
+    final hasUnsavedChanges = _hasUnsavedChanges();
+    if (!hasUnsavedChanges) {
+      if (!_editorState.hasPersistedDraft) {
+        _editorState.cancelPendingDraftTimer();
+        return;
+      }
+      // 存在已持久化草稿且内容已回退至干净基线：防抖到期后清理陈旧草稿
+      _editorState.scheduleDraftSave(
+        const Duration(seconds: 2),
+        _saveDraft,
+      );
+      return;
+    }
+
+    final metadataSnapshot = _metadataState.captureSnapshotToken();
+    if (_editorState.matchesPersistedDraftFingerprint(
+      metadataSnapshot: metadataSnapshot,
+    )) {
+      _editorState.cancelPendingDraftTimer();
+      return;
+    }
+
     _editorState.scheduleDraftSave(
       const Duration(seconds: 2),
       _saveDraft,
@@ -116,14 +140,32 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
     final key = _editorState.draftStorageKey;
     if (key.isEmpty) return;
 
+    final hasUnsavedChanges = _hasUnsavedChanges();
+    if (!hasUnsavedChanges) {
+      if (_editorState.hasPersistedDraft) {
+        await _deleteDraftKey(key);
+      }
+      return;
+    }
+
+    final metadataSnapshot = _metadataState.captureSnapshotToken();
+    if (_editorState.matchesPersistedDraftFingerprint(
+      draftStorageKey: key,
+      metadataSnapshot: metadataSnapshot,
+    )) {
+      return;
+    }
+
     final docSnapshot = _editorState.captureDocumentSnapshot();
     final plainText = docSnapshot.plainText;
 
     // 只有用户实际编写了正文内容才保存草稿
     // 自动添加的天气、位置、标签等不应该触发草稿保存
     if (plainText.isEmpty) {
-      // 如果正文为空，删除已存在的草稿
-      await _deleteDraftKey(key);
+      // 如果正文为空，仅在存在已持久化草稿时执行删除
+      if (_editorState.hasPersistedDraft) {
+        await _deleteDraftKey(key);
+      }
       return;
     }
 
@@ -133,10 +175,17 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
     try {
       if (!_isDraftSaveValid(snapshotGen)) return;
 
-      // 检查是否有用户实际输入的内容（非自动填充）
-      final hasUserContent = _hasActualUserContent();
-
       final baseQuote = _editorState.fullInitialQuote ?? widget.initialQuote;
+      final hasMetadataChanges = _metadataState.hasChanges(
+        isExistingNote: baseQuote != null,
+      );
+
+      // 复用同一份文档快照的纯文本结果完成用户内容判定，避免重复全文提取
+      final hasUserContent = _hasActualUserContent(
+        plainText,
+        hasMetadataChanges: hasMetadataChanges,
+      );
+
       final deltaJson = await _getDocumentContentSafely(docSnapshot);
 
       if (!_isDraftSaveValid(snapshotGen)) return;
@@ -170,6 +219,12 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
 
       // 使用 DraftService 保存草稿
       await DraftService().saveDraft(key, payload);
+      _editorState.markDraftPersisted(
+        draftStorageKey: key,
+        documentVersion: docSnapshot.version,
+        metadataSnapshot: metadataSnapshot,
+        expectedSessionGeneration: snapshotGen,
+      );
     } catch (e) {
       logDebug('保存草稿失败: $e');
     } finally {
@@ -187,13 +242,14 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
   }
 
   /// 检查是否有用户实际输入的内容（非自动填充的内容）
-  bool _hasActualUserContent() {
-    // 检查正文内容是否有变化
-    final currentPlainText =
-        _editorState.controller.document.toPlainText().trim();
+  bool _hasActualUserContent(
+    String currentPlainText, {
+    bool hasMetadataChanges = false,
+  }) {
     if (currentPlainText.isNotEmpty &&
         (currentPlainText != _editorState.initialPlainText.trim() ||
-            _editorState.isDirty)) {
+            _editorState.isDirty ||
+            hasMetadataChanges)) {
       return true;
     }
 
@@ -209,8 +265,12 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
     final key = _editorState.draftStorageKey;
     if (key.isEmpty) return;
 
+    final hadActiveSaves = _editorState.hasActiveDraftSaves;
     _editorState.cancelDraftSave();
     await _editorState.waitForActiveDraftSaves();
+    if (!hadActiveSaves && !_editorState.hasPersistedDraft) {
+      return;
+    }
     await _deleteDraftKey(key);
   }
 
@@ -219,6 +279,9 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
     if (k.isEmpty) return;
     try {
       await DraftService().deleteDraft(k);
+      if (_editorState.draftStorageKey == k) {
+        _editorState.markDraftCleared();
+      }
     } catch (e) {
       logDebug('清理草稿失败: $e');
     }

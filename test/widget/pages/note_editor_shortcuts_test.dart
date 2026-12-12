@@ -1188,4 +1188,68 @@ void main() {
       expect(routeResult, isTrue);
     },
   );
+
+  testWidgets(
+    'moving selection after Ctrl+S in-place save and exiting via Escape triggers zero draft writes or deletes',
+    (tester) async {
+      final originalOnError = FlutterError.onError;
+      FlutterError.onError = (details) {
+        if (details.exceptionAsString().contains('A RenderFlex overflowed')) {
+          return;
+        }
+        originalOnError?.call(details);
+      };
+      addTearDown(() => FlutterError.onError = originalOnError);
+
+      await tester.pumpWidget(
+        _buildTestApp(databaseService: databaseService),
+      );
+      await tester.pumpAndSettle();
+      await _openEditor(tester);
+
+      final controller =
+          tester.widget<QuillEditor>(find.byType(QuillEditor)).controller;
+      controller.replaceText(
+        0,
+        0,
+        'Saved in place before reading',
+        const TextSelection.collapsed(offset: 29),
+      );
+      await tester.pump();
+
+      await _saveViaShortcut(tester);
+      expect(databaseService.addedQuotes, hasLength(1));
+
+      final draftService = DraftService();
+      draftService.resetDebugCountersForTesting();
+
+      // Browse and select text after Ctrl+S without modifying content
+      controller.updateSelection(
+        const TextSelection.collapsed(offset: 5),
+        ChangeSource.local,
+      );
+      controller.updateSelection(
+        const TextSelection(baseOffset: 0, extentOffset: 14),
+        ChangeSource.local,
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await _flushDraftIo(tester);
+
+      expect(draftService.debugSaveDraftCallCount, 0);
+      expect(draftService.debugDeleteDraftCallCount, 0);
+
+      // Escape exits cleanly without confirmation dialog or redundant deleteDraft
+      await _pressEscape(tester);
+      await _flushDraftIo(tester);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(NoteFullEditorPage), findsNothing);
+      expect(draftService.debugSaveDraftCallCount, 0);
+      expect(draftService.debugDeleteDraftCallCount, 0);
+
+      final latestDraft =
+          await tester.runAsync(() => draftService.getLatestDraft());
+      expect(latestDraft, isNull);
+    },
+  );
 }

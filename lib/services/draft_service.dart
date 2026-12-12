@@ -33,6 +33,20 @@ class DraftService {
   bool _hasPendingLegacyDrafts = false;
   bool _legacyMigrationAttemptedInSession = false;
   Future<void> _dbLock = Future<void>.value();
+  int _debugSaveDraftCallCount = 0;
+  int _debugDeleteDraftCallCount = 0;
+
+  @visibleForTesting
+  int get debugSaveDraftCallCount => _debugSaveDraftCallCount;
+
+  @visibleForTesting
+  int get debugDeleteDraftCallCount => _debugDeleteDraftCallCount;
+
+  @visibleForTesting
+  void resetDebugCountersForTesting() {
+    _debugSaveDraftCallCount = 0;
+    _debugDeleteDraftCallCount = 0;
+  }
 
   Future<T> _withDbLock<T>(Future<T> Function() action) {
     final result = Completer<T>();
@@ -85,6 +99,8 @@ class DraftService {
       _testDatabasePath = null;
       _hasPendingLegacyDrafts = false;
       _legacyMigrationAttemptedInSession = false;
+      _debugSaveDraftCallCount = 0;
+      _debugDeleteDraftCallCount = 0;
       if (db != null && db.isOpen) {
         try {
           await db.close();
@@ -434,6 +450,7 @@ class DraftService {
 
   /// 保存草稿
   Future<void> saveDraft(String id, Map<String, dynamic> data) {
+    _debugSaveDraftCallCount++;
     return _withDbLock(() async {
       try {
         final db = await _ensureDatabaseAndMigrated();
@@ -493,6 +510,7 @@ class DraftService {
 
   /// 删除草稿
   Future<void> deleteDraft(String id) {
+    _debugDeleteDraftCallCount++;
     return _withDbLock(() async {
       try {
         final normalizedId = _normalizeId(id);
