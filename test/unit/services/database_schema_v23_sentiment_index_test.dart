@@ -183,6 +183,71 @@ void main() {
       expect(indexes, hasLength(1));
     });
 
+    test('缺少 sentiment 列的异常旧库升级至 v23 时自动补齐列并创建部分索引', () async {
+      final db = await openIsolatedMemoryDb();
+      addTearDown(() async => db.close());
+
+      await db.execute(DatabaseSchemaDefinitions.categoriesTableSql);
+      await db.execute('''
+        CREATE TABLE quotes(
+          id TEXT PRIMARY KEY,
+          content TEXT NOT NULL,
+          date TEXT NOT NULL,
+          source TEXT,
+          source_author TEXT,
+          source_work TEXT,
+          ai_analysis TEXT,
+          keywords TEXT,
+          summary TEXT,
+          category_id TEXT DEFAULT '',
+          color_hex TEXT,
+          location TEXT,
+          latitude REAL,
+          longitude REAL,
+          poi_name TEXT,
+          weather TEXT,
+          temperature TEXT,
+          edit_source TEXT,
+          delta_content TEXT,
+          day_period TEXT,
+          last_modified TEXT,
+          favorite_count INTEGER DEFAULT 0,
+          is_deleted INTEGER DEFAULT 0,
+          deleted_at TEXT,
+          ext_attributes TEXT
+        )
+      ''');
+      await db.insert('quotes', {
+        'id': 'q-no-sentiment-col',
+        'content': '缺少 sentiment 列的旧库笔记',
+        'date': '2026-12-01T10:00:00.000Z',
+        'day_period': 'morning',
+      });
+
+      final manager = DatabaseSchemaManager();
+      await manager.upgradeDatabase(db, 22, 23);
+      await manager.validateSchema(db);
+
+      final columns =
+          await DatabaseSchemaDefinitions().columnNames(db, 'quotes');
+      expect(columns, contains('sentiment'));
+
+      final indexes = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'index' "
+        "AND name = 'idx_quotes_sentiment_nonempty'",
+      );
+      expect(indexes, hasLength(1));
+
+      final rows = await db.query(
+        'quotes',
+        where: 'id = ?',
+        whereArgs: ['q-no-sentiment-col'],
+      );
+      expect(rows, hasLength(1));
+      expect(rows.first['content'], equals('缺少 sentiment 列的旧库笔记'));
+      expect(rows.first['sentiment'], isNull);
+    });
+
     test('EXPLAIN QUERY PLAN 命中覆盖部分索引，消除全表扫描与临时 B-Tree', () async {
       final db = await openIsolatedMemoryDb();
       addTearDown(() async => db.close());

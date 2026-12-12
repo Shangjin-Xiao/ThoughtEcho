@@ -457,8 +457,14 @@ class SchemaVersionAdapters {
     }
   }
 
-  Future<void> _upgradeToV23(Transaction transaction) =>
-      transaction.execute(DatabaseSchemaDefinitions.sentimentNonEmptyIndexSql);
+  Future<void> _upgradeToV23(Transaction transaction) async {
+    if (!await _hasColumn(transaction, 'quotes', 'sentiment')) {
+      await transaction.execute('ALTER TABLE quotes ADD COLUMN sentiment TEXT');
+    }
+    await transaction.execute(
+      DatabaseSchemaDefinitions.sentimentNonEmptyIndexSql,
+    );
+  }
 
   Future<bool> _hasColumn(
     DatabaseExecutor executor,
