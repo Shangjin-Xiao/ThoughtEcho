@@ -484,7 +484,7 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
 
 ![洞察分析](https://img.shangjinyun.cn/projects/thoughtecho/insights_page.jpg)
 
-**访问路径**：探索 → AI 洞察（或通过 Thoughter 发起分析）
+**访问路径**：探索 → Thoughter（在对话中发起 AI 洞察分析，或由周期报告延伸进入 Thoughter 追问）
 
 #### 分析类型（4 种）
 
@@ -1387,7 +1387,7 @@ AI generates personalized writing prompts based on time, weather, and location.
 
 ![Insights](https://img.shangjinyun.cn/projects/thoughtecho/l10n/en/insights_page.jpg)
 
-**Access Path**: Explore → AI Insights (or launch analysis via Thoughter)
+**Access Path**: Explore → Thoughter (launch AI insight analysis inside the conversation, or continue into Thoughter from a periodic report)
 
 #### Analysis Types (4 Types)
 
