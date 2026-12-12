@@ -69,35 +69,34 @@ class AgentChatStreamAccumulator {
     final incomingName = delta.function?.name;
     final hasIncomingName = incomingName != null && incomingName.isNotEmpty;
     final incomingArgs = delta.function?.arguments;
-    final hasIncomingArgs = incomingArgs != null && incomingArgs.isNotEmpty;
+    final hasIncomingArgs =
+        incomingArgs != null && incomingArgs.trim().isNotEmpty;
 
     _AccumulatedToolCall slot;
 
     if (hasIncomingId) {
       final existingById = choice.slotsById[incomingId];
-      if (existingById != null &&
-          !_shouldSplitSlot(
-            existingById,
-            incomingName: incomingName,
-            hasIncomingName: hasIncomingName,
-            incomingArgs: incomingArgs,
-            hasIncomingArgs: hasIncomingArgs,
-            hasSameId: true,
-          )) {
+      if (existingById != null) {
+        // 已匹配 id 的分片必须留在原槽位，绝不拆出重复 id 槽位。
         slot = existingById;
         choice.activeSlotByIndex[rawIndex] = slot;
       } else {
         final current = choice.activeSlotByIndex[rawIndex];
+        final currentName = current?.functionName.toString();
+        final isLateIdContinuation = current != null &&
+            (current.id == null || current.id!.isEmpty) &&
+            !hasIncomingArgs &&
+            (!hasIncomingName || incomingName == currentName);
         final canAttachToCurrentWithoutId = current != null &&
             (current.id == null || current.id!.isEmpty) &&
-            !_shouldSplitSlot(
-              current,
-              incomingName: incomingName,
-              hasIncomingName: hasIncomingName,
-              incomingArgs: incomingArgs,
-              hasIncomingArgs: hasIncomingArgs,
-              hasSameId: false,
-            );
+            (isLateIdContinuation ||
+                !_shouldSplitSlot(
+                  current,
+                  incomingName: incomingName,
+                  hasIncomingName: hasIncomingName,
+                  incomingArgs: incomingArgs,
+                  hasSameId: false,
+                ));
         if (canAttachToCurrentWithoutId) {
           slot = current;
           slot.id = incomingId;
@@ -114,7 +113,6 @@ class AgentChatStreamAccumulator {
             incomingName: incomingName,
             hasIncomingName: hasIncomingName,
             incomingArgs: incomingArgs,
-            hasIncomingArgs: hasIncomingArgs,
             hasSameId: false,
           )) {
         slot = _createSlot(choice, rawIndex);
@@ -127,7 +125,10 @@ class AgentChatStreamAccumulator {
       slot.type ??= delta.type;
     }
     if (hasIncomingName) {
-      slot.functionName ??= incomingName;
+      final currentName = slot.functionName.toString();
+      if (currentName.isEmpty || incomingName != currentName) {
+        slot.functionName.write(incomingName);
+      }
     }
     if (incomingArgs != null) {
       slot.arguments.write(incomingArgs);
@@ -139,7 +140,11 @@ class AgentChatStreamAccumulator {
     int index, {
     String? id,
   }) {
-    final slot = _AccumulatedToolCall()..id = id;
+    final slot = _AccumulatedToolCall(
+      index: index,
+      creationOrder: choice.toolCalls.length,
+      id: id,
+    );
     choice.toolCalls.add(slot);
     choice.activeSlotByIndex[index] = slot;
     if (id != null && id.isNotEmpty) {
@@ -153,27 +158,27 @@ class AgentChatStreamAccumulator {
     required String? incomingName,
     required bool hasIncomingName,
     required String? incomingArgs,
-    required bool hasIncomingArgs,
     required bool hasSameId,
   }) {
-    final currentName = current.functionName;
-    final hasCurrentName = currentName != null && currentName.isNotEmpty;
+    if (hasSameId) {
+      return false;
+    }
+
+    final currentName = current.functionName.toString();
+    final hasCurrentName = currentName.isNotEmpty;
 
     if (hasCurrentName && hasIncomingName && incomingName != currentName) {
       return true;
     }
 
-    final currentArgs = current.arguments.toString();
-    if (_isCompleteJsonObject(currentArgs)) {
-      if (incomingArgs != null && incomingArgs.trimLeft().startsWith('{')) {
-        return true;
-      }
-      if (!hasSameId && hasCurrentName && hasIncomingName) {
-        return true;
-      }
+    final startsNewJsonObject =
+        incomingArgs != null && incomingArgs.trimLeft().startsWith('{');
+    final repeatsFunctionName = hasCurrentName && hasIncomingName;
+    if (!startsNewJsonObject && !repeatsFunctionName) {
+      return false;
     }
 
-    return false;
+    return _isCompleteJsonObject(current.arguments.toString());
   }
 
   static bool _isCompleteJsonObject(String raw) {
@@ -191,16 +196,23 @@ class AgentChatStreamAccumulator {
   }
 
   List<openai.ToolCall> _buildToolCalls(_AccumulatedChoice choice) {
+    final orderedSlots = List<_AccumulatedToolCall>.of(choice.toolCalls)
+      ..sort((a, b) {
+        final byIndex = a.index.compareTo(b.index);
+        if (byIndex != 0) return byIndex;
+        return a.creationOrder.compareTo(b.creationOrder);
+      });
+
     final usedIds = <String>{
-      for (final tc in choice.toolCalls)
+      for (final tc in orderedSlots)
         if (tc.id != null && tc.id!.isNotEmpty) tc.id!,
     };
     var syntheticCounter = 0;
     final result = <openai.ToolCall>[];
 
-    for (final tc in choice.toolCalls) {
-      final name = tc.functionName;
-      if (name == null || name.isEmpty) continue;
+    for (final tc in orderedSlots) {
+      final name = tc.functionName.toString();
+      if (name.isEmpty) continue;
 
       var id = tc.id;
       if (id == null || id.isEmpty) {
@@ -267,8 +279,16 @@ class _AccumulatedChoice {
 }
 
 class _AccumulatedToolCall {
+  _AccumulatedToolCall({
+    required this.index,
+    required this.creationOrder,
+    this.id,
+  });
+
+  final int index;
+  final int creationOrder;
   String? id;
   String? type;
-  String? functionName;
+  final StringBuffer functionName = StringBuffer();
   final StringBuffer arguments = StringBuffer();
 }

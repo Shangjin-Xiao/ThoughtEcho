@@ -27,80 +27,80 @@ openai.ChatStreamEvent _streamEventFromDelta({
 
 void main() {
   group('AgentChatStreamAccumulator', () {
-    test('accumulates standard OpenAI single and multi-index tool_call chunks',
-        () {
-      final accumulator = AgentChatStreamAccumulator();
+    test(
+      'accumulates standard OpenAI single and multi-index tool_call chunks',
+      () {
+        final accumulator = AgentChatStreamAccumulator();
 
-      accumulator.add(
-        _streamEventFromDelta(
-          content: '先查一下笔记，',
-          toolCalls: [
-            {
-              'index': 0,
-              'id': 'call_1',
-              'type': 'function',
-              'function': {'name': 'search_notes', 'arguments': ''},
-            },
-          ],
-        ),
-      );
-      accumulator.add(
-        _streamEventFromDelta(
-          toolCalls: [
-            {
-              'index': 0,
-              'function': {'arguments': '{"query":"'},
-            },
-          ],
-        ),
-      );
-      accumulator.add(
-        _streamEventFromDelta(
-          toolCalls: [
-            {
-              'index': 1,
-              'id': 'call_2',
-              'type': 'function',
-              'function': {'name': 'recall', 'arguments': '{"topic":'},
-            },
-          ],
-        ),
-      );
-      accumulator.add(
-        _streamEventFromDelta(
-          content: '请稍等。',
-          toolCalls: [
-            {
-              'index': 0,
-              'function': {'arguments': 'coffee"}'},
-            },
-            {
-              'index': 1,
-              'function': {'arguments': '"reading"}'},
-            },
-          ],
-          finishReason: 'tool_calls',
-        ),
-      );
+        accumulator.add(
+          _streamEventFromDelta(
+            content: '先查一下笔记，',
+            toolCalls: [
+              {
+                'index': 0,
+                'id': 'call_1',
+                'type': 'function',
+                'function': {'name': 'search_notes', 'arguments': ''},
+              },
+            ],
+          ),
+        );
+        accumulator.add(
+          _streamEventFromDelta(
+            toolCalls: [
+              {
+                'index': 0,
+                'function': {'arguments': '{"query":"'},
+              },
+            ],
+          ),
+        );
+        accumulator.add(
+          _streamEventFromDelta(
+            toolCalls: [
+              {
+                'index': 1,
+                'id': 'call_2',
+                'type': 'function',
+                'function': {'name': 'recall', 'arguments': '{"topic":'},
+              },
+            ],
+          ),
+        );
+        accumulator.add(
+          _streamEventFromDelta(
+            content: '请稍等。',
+            toolCalls: [
+              {
+                'index': 0,
+                'function': {'arguments': 'coffee"}'},
+              },
+              {
+                'index': 1,
+                'function': {'arguments': '"reading"}'},
+              },
+            ],
+            finishReason: 'tool_calls',
+          ),
+        );
 
-      expect(accumulator.content, '先查一下笔记，请稍等。');
-      expect(accumulator.hasToolCalls, isTrue);
-      expect(accumulator.toolCalls, hasLength(2));
+        expect(accumulator.content, '先查一下笔记，请稍等。');
+        expect(accumulator.hasToolCalls, isTrue);
+        expect(accumulator.toolCalls, hasLength(2));
 
-      expect(accumulator.toolCalls[0].id, 'call_1');
-      expect(accumulator.toolCalls[0].function.name, 'search_notes');
-      expect(
-        accumulator.toolCalls[0].function.argumentsMap,
-        {'query': 'coffee'},
-      );
+        expect(accumulator.toolCalls[0].id, 'call_1');
+        expect(accumulator.toolCalls[0].function.name, 'search_notes');
+        expect(accumulator.toolCalls[0].function.argumentsMap, {
+          'query': 'coffee',
+        });
 
-      expect(accumulator.toolCalls[1].id, 'call_2');
-      expect(accumulator.toolCalls[1].function.name, 'recall');
-      expect(
-        accumulator.toolCalls[1].function.argumentsMap,
-        {'topic': 'reading'},
-      );
-    });
+        expect(accumulator.toolCalls[1].id, 'call_2');
+        expect(accumulator.toolCalls[1].function.name, 'recall');
+        expect(accumulator.toolCalls[1].function.argumentsMap, {
+          'topic': 'reading',
+        });
+      },
+    );
 
     test(
         'splits Google OpenAI-compatible parallel tool_calls sharing index 0 by distinct id (one-shot args)',
@@ -199,10 +199,7 @@ void main() {
               'index': 0,
               'id': 'call_g2',
               'type': 'function',
-              'function': {
-                'name': 'get_note',
-                'arguments': '{"id":',
-              },
+              'function': {'name': 'get_note', 'arguments': '{"id":'},
             },
           ],
         ),
@@ -222,16 +219,13 @@ void main() {
 
       expect(accumulator.toolCalls, hasLength(2));
       expect(accumulator.toolCalls[0].id, 'call_g1');
-      expect(
-        accumulator.toolCalls[0].function.argumentsMap,
-        {'limit': 20, 'offset': 0},
-      );
+      expect(accumulator.toolCalls[0].function.argumentsMap, {
+        'limit': 20,
+        'offset': 0,
+      });
       expect(accumulator.toolCalls[1].id, 'call_g2');
       expect(accumulator.toolCalls[1].function.name, 'get_note');
-      expect(
-        accumulator.toolCalls[1].function.argumentsMap,
-        {'id': 'note_42'},
-      );
+      expect(accumulator.toolCalls[1].function.argumentsMap, {'id': 'note_42'});
     });
 
     test(
@@ -246,19 +240,13 @@ void main() {
               'index': 0,
               'id': 'call_a',
               'type': 'function',
-              'function': {
-                'name': 'search_notes',
-                'arguments': '{"limit":5}',
-              },
+              'function': {'name': 'search_notes', 'arguments': '{"limit":5}'},
             },
             {
               'index': 0,
               'id': 'call_b',
               'type': 'function',
-              'function': {
-                'name': 'recall',
-                'arguments': '{"topic":"goals"}',
-              },
+              'function': {'name': 'recall', 'arguments': '{"topic":"goals"}'},
             },
           ],
           finishReason: 'tool_calls',
@@ -269,10 +257,9 @@ void main() {
       expect(accumulator.toolCalls[0].id, 'call_a');
       expect(accumulator.toolCalls[0].function.argumentsMap, {'limit': 5});
       expect(accumulator.toolCalls[1].id, 'call_b');
-      expect(
-        accumulator.toolCalls[1].function.argumentsMap,
-        {'topic': 'goals'},
-      );
+      expect(accumulator.toolCalls[1].function.argumentsMap, {
+        'topic': 'goals',
+      });
     });
 
     test(
@@ -298,10 +285,7 @@ void main() {
         _streamEventFromDelta(
           toolCalls: [
             {
-              'function': {
-                'name': 'recall',
-                'arguments': '{"topic":"habits"}',
-              },
+              'function': {'name': 'recall', 'arguments': '{"topic":"habits"}'},
             },
           ],
         ),
@@ -312,10 +296,7 @@ void main() {
           toolCalls: [
             {
               'index': 0,
-              'function': {
-                'name': 'recall',
-                'arguments': '{"topic":',
-              },
+              'function': {'name': 'recall', 'arguments': '{"topic":'},
             },
           ],
         ),
@@ -333,25 +314,27 @@ void main() {
       );
 
       expect(accumulator.toolCalls, hasLength(3));
-      expect(accumulator.toolCalls.map((tc) => tc.id).toSet(), hasLength(3));
+      expect(accumulator.toolCalls.map((tc) => tc.id), [
+        'call_stream_0',
+        'call_stream_1',
+        'call_stream_2',
+      ]);
 
       expect(accumulator.toolCalls[0].function.name, 'search_notes');
-      expect(
-        accumulator.toolCalls[0].function.argumentsMap,
-        {'limit': 20, 'offset': 0},
-      );
+      expect(accumulator.toolCalls[0].function.argumentsMap, {
+        'limit': 20,
+        'offset': 0,
+      });
 
       expect(accumulator.toolCalls[1].function.name, 'recall');
-      expect(
-        accumulator.toolCalls[1].function.argumentsMap,
-        {'topic': 'habits'},
-      );
+      expect(accumulator.toolCalls[1].function.argumentsMap, {
+        'topic': 'habits',
+      });
 
       expect(accumulator.toolCalls[2].function.name, 'recall');
-      expect(
-        accumulator.toolCalls[2].function.argumentsMap,
-        {'topic': 'journal'},
-      );
+      expect(accumulator.toolCalls[2].function.argumentsMap, {
+        'topic': 'journal',
+      });
     });
 
     test(
@@ -364,10 +347,7 @@ void main() {
           toolCalls: [
             {
               'index': 0,
-              'function': {
-                'name': 'search_notes',
-                'arguments': '{"limit":',
-              },
+              'function': {'name': 'search_notes', 'arguments': '{"limit":'},
             },
           ],
         ),
@@ -377,10 +357,7 @@ void main() {
           toolCalls: [
             {
               'index': 0,
-              'function': {
-                'name': 'search_notes',
-                'arguments': '20}',
-              },
+              'function': {'name': 'search_notes', 'arguments': '20}'},
             },
           ],
           finishReason: 'tool_calls',
@@ -389,13 +366,58 @@ void main() {
 
       expect(accumulator.toolCalls, hasLength(1));
       expect(accumulator.toolCalls.single.function.name, 'search_notes');
-      expect(
-        accumulator.toolCalls.single.function.argumentsMap,
-        {'limit': 20},
-      );
+      expect(accumulator.toolCalls.single.function.argumentsMap, {'limit': 20});
     });
 
-    test('handles empty id continuation chunks and late-arriving id cleanly',
+    test(
+      'handles empty id continuation chunks and late-arriving id cleanly',
+      () {
+        final accumulator = AgentChatStreamAccumulator();
+
+        accumulator.add(
+          _streamEventFromDelta(
+            toolCalls: [
+              {
+                'index': 0,
+                'function': {'name': 'search_notes', 'arguments': '{"query":'},
+              },
+            ],
+          ),
+        );
+        accumulator.add(
+          _streamEventFromDelta(
+            toolCalls: [
+              {
+                'index': 0,
+                'id': 'call_late_1',
+                'function': {'arguments': '"focus"}'},
+              },
+            ],
+          ),
+        );
+        accumulator.add(
+          _streamEventFromDelta(
+            toolCalls: [
+              {
+                'index': 0,
+                'id': '',
+                'function': {'arguments': '  '},
+              },
+            ],
+            finishReason: 'tool_calls',
+          ),
+        );
+
+        expect(accumulator.toolCalls, hasLength(1));
+        expect(accumulator.toolCalls.single.id, 'call_late_1');
+        expect(accumulator.toolCalls.single.function.argumentsMap, {
+          'query': 'focus',
+        });
+      },
+    );
+
+    test(
+        'keeps same-id slot intact across chunked function names and complete-JSON boundaries',
         () {
       final accumulator = AgentChatStreamAccumulator();
 
@@ -404,10 +426,9 @@ void main() {
           toolCalls: [
             {
               'index': 0,
-              'function': {
-                'name': 'search_notes',
-                'arguments': '{"query":',
-              },
+              'id': 'call_same_1',
+              'type': 'function',
+              'function': {'name': 'search_', 'arguments': '{"query":"focus"}'},
             },
           ],
         ),
@@ -417,8 +438,8 @@ void main() {
           toolCalls: [
             {
               'index': 0,
-              'id': 'call_late_1',
-              'function': {'arguments': '"focus"}'},
+              'id': 'call_same_1',
+              'function': {'name': 'notes', 'arguments': '{"extra":1}'},
             },
           ],
         ),
@@ -428,8 +449,8 @@ void main() {
           toolCalls: [
             {
               'index': 0,
-              'id': '',
-              'function': {'arguments': '  '},
+              'id': 'call_same_1',
+              'function': {'name': 'search_notes'},
             },
           ],
           finishReason: 'tool_calls',
@@ -437,11 +458,120 @@ void main() {
       );
 
       expect(accumulator.toolCalls, hasLength(1));
-      expect(accumulator.toolCalls.single.id, 'call_late_1');
+      expect(accumulator.toolCalls.single.id, 'call_same_1');
+      expect(accumulator.toolCalls.single.function.name, 'search_notes');
       expect(
-        accumulator.toolCalls.single.function.argumentsMap,
-        {'query': 'focus'},
+        accumulator.toolCalls.single.function.arguments,
+        '{"query":"focus"}{"extra":1}',
       );
     });
+
+    test(
+      'attaches late-arriving id with empty arguments after complete JSON',
+      () {
+        final accumulator = AgentChatStreamAccumulator();
+
+        accumulator.add(
+          _streamEventFromDelta(
+            toolCalls: [
+              {
+                'index': 0,
+                'function': {
+                  'name': 'search_notes',
+                  'arguments': '{"query":"focus"}',
+                },
+              },
+            ],
+          ),
+        );
+        accumulator.add(
+          _streamEventFromDelta(
+            toolCalls: [
+              {
+                'index': 0,
+                'id': 'call_late_empty',
+                'function': {'name': 'search_notes', 'arguments': ''},
+              },
+            ],
+            finishReason: 'tool_calls',
+          ),
+        );
+
+        expect(accumulator.toolCalls, hasLength(1));
+        expect(accumulator.toolCalls.single.id, 'call_late_empty');
+        expect(accumulator.toolCalls.single.function.name, 'search_notes');
+        expect(accumulator.toolCalls.single.function.argumentsMap, {
+          'query': 'focus',
+        });
+      },
+    );
+
+    test(
+      'orders tool calls by ascending index with creation order tie-breaker',
+      () {
+        final accumulator = AgentChatStreamAccumulator();
+
+        accumulator.add(
+          _streamEventFromDelta(
+            toolCalls: [
+              {
+                'index': 1,
+                'id': 'call_idx1',
+                'type': 'function',
+                'function': {
+                  'name': 'recall',
+                  'arguments': '{"topic":"second"}',
+                },
+              },
+            ],
+          ),
+        );
+        accumulator.add(
+          _streamEventFromDelta(
+            toolCalls: [
+              {
+                'index': 0,
+                'id': 'call_idx0_a',
+                'type': 'function',
+                'function': {
+                  'name': 'search_notes',
+                  'arguments': '{"query":"first_a"}',
+                },
+              },
+            ],
+          ),
+        );
+        accumulator.add(
+          _streamEventFromDelta(
+            toolCalls: [
+              {
+                'index': 0,
+                'id': 'call_idx0_b',
+                'type': 'function',
+                'function': {
+                  'name': 'search_notes',
+                  'arguments': '{"query":"first_b"}',
+                },
+              },
+            ],
+            finishReason: 'tool_calls',
+          ),
+        );
+
+        expect(accumulator.toolCalls.map((tc) => tc.id).toList(), [
+          'call_idx0_a',
+          'call_idx0_b',
+          'call_idx1',
+        ]);
+        expect(
+          accumulator.toolCalls.map((tc) => tc.function.argumentsMap).toList(),
+          [
+            {'query': 'first_a'},
+            {'query': 'first_b'},
+            {'topic': 'second'},
+          ],
+        );
+      },
+    );
   });
 }
