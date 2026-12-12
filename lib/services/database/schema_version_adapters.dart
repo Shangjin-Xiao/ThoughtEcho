@@ -200,6 +200,11 @@ class SchemaVersionAdapters {
       description: 'add quotes.ext_attributes',
       apply: _upgradeToV22,
     ),
+    SchemaVersionAdapter(
+      version: 23,
+      description: 'add non-empty partial index on quotes.sentiment',
+      apply: _upgradeToV23,
+    ),
   ];
 
   Future<void> _upgradeToV2(Transaction transaction) => transaction.execute(
@@ -451,6 +456,9 @@ class SchemaVersionAdapters {
       );
     }
   }
+
+  Future<void> _upgradeToV23(Transaction transaction) =>
+      transaction.execute(DatabaseSchemaDefinitions.sentimentNonEmptyIndexSql);
 
   Future<bool> _hasColumn(
     DatabaseExecutor executor,

@@ -648,6 +648,36 @@ void main() {
       await assertV21Applied();
     });
 
+    test('v23 creates non-empty partial index on quotes.sentiment idempotently',
+        () async {
+      await database
+          .execute('CREATE TABLE quotes (id TEXT PRIMARY KEY, sentiment TEXT)');
+      final adapterV23 =
+          schemaAdapters.adapters.firstWhere((a) => a.version == 23);
+
+      await database.transaction((txn) async {
+        await adapterV23.apply(txn);
+      });
+
+      Future<void> assertV23Applied() async {
+        final indexes = await database.rawQuery(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_quotes_sentiment_nonempty'",
+        );
+        expect(indexes, hasLength(1));
+        final sql = indexes.first['sql'] as String;
+        expect(
+            sql, contains("WHERE sentiment IS NOT NULL AND sentiment != ''"));
+      }
+
+      await assertV23Applied();
+
+      // Idempotency re-run must not throw and must not change the schema
+      await database.transaction((txn) async {
+        await adapterV23.apply(txn);
+      });
+      await assertV23Applied();
+    });
+
     test(
         'SchemaRepairAdapter fast path, backfill, and bounded planner optimize respect PRAGMA query_only = ON on steady-state databases',
         () async {
