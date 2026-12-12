@@ -79,6 +79,10 @@ class NoteFullEditorPage extends StatefulWidget {
   @visibleForTesting
   static int debugBuildCount = 0;
 
+  /// 测试辅助：在草稿异步序列化阶段挂起，用于验证并发编辑与撤销竞态
+  @visibleForTesting
+  static Future<void> Function()? debugOnDraftSerializeHook;
+
   const NoteFullEditorPage({
     super.key,
     required this.initialContent,
@@ -152,6 +156,9 @@ class _NoteFullEditorPageState extends State<NoteFullEditorPage> {
       initialDeltaContent: widget.initialQuote?.deltaContent,
       draftStorageKey: _createDraftStorageKey(),
       restoredFromDraft: widget.isRestoredDraft,
+      hasPersistedDraft: widget.isRestoredDraft ||
+          (widget.restoredDraftId?.isNotEmpty ?? false) ||
+          (widget.initialQuote?.id?.isNotEmpty ?? false),
     );
 
     // 如果是编辑模式，异步获取完整笔记数据

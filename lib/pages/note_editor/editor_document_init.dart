@@ -142,7 +142,6 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
             savedDocumentDelta: loadedDelta,
             markCleanIfUnchanged: true,
           );
-          _attachDraftListener();
         });
         logDebug('从纯文本生成的富文本初始化完成');
       }
@@ -276,7 +275,6 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
             savedDocumentDelta: loadedDelta,
             markCleanIfUnchanged: true,
           );
-          _attachDraftListener();
           _editorState.richTextLoadFailed = false;
         });
         logDebug('富文本内容直接初始化完成');
@@ -353,7 +351,6 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
             savedDocumentDelta: loadedDelta,
             markCleanIfUnchanged: true,
           );
-          _attachDraftListener();
           _editorState.richTextLoadFailed = false;
         });
         logDebug('富文本内容后台初始化完成');
@@ -393,7 +390,6 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
             ),
             newBaselineWindowDelta: placeholderDocument.toDelta(),
           );
-          _attachDraftListener();
         });
       }
 
@@ -427,7 +423,6 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
             savedDocumentDelta: loadedDelta,
             markCleanIfUnchanged: true,
           );
-          _attachDraftListener();
           _editorState.richTextLoadFailed = false;
         });
         logDebug('超大富文本内容分段加载完成');

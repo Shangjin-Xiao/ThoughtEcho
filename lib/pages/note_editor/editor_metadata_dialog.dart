@@ -447,6 +447,7 @@ extension _NoteEditorMetadataDialog on _NoteFullEditorPageState {
       _updateState(() {
         // 强制刷新所有状态
       });
+      _onDraftChanged();
     }
   }
 }

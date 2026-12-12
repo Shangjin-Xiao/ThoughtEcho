@@ -31,9 +31,11 @@ class NoteEditorState extends ChangeNotifier {
     required this.initialDeltaContent,
     required String draftStorageKey,
     required bool restoredFromDraft,
+    bool? hasPersistedDraft,
   })  : _initialPlainText = initialPlainText,
         _draftStorageKey = draftStorageKey,
         _restoredFromDraft = restoredFromDraft,
+        _hasPersistedDraft = hasPersistedDraft ?? restoredFromDraft,
         _controller = quill.QuillController.basic() {
     _savedDocumentDelta = _controller.document.toDelta();
     _savedDocumentLength = _getDeltaCharacterLength(_savedDocumentDelta!);
@@ -48,6 +50,8 @@ class NoteEditorState extends ChangeNotifier {
   final String? initialDeltaContent;
   String _draftStorageKey;
   bool _restoredFromDraft;
+  bool _hasPersistedDraft;
+  _DraftRevisionFingerprint? _lastPersistedDraftFingerprint;
   bool _draftLoaded = false;
   bool _isLoadingFullQuote = false;
   bool _richTextLoadFailed = false;
@@ -85,6 +89,8 @@ class NoteEditorState extends ChangeNotifier {
   String get initialPlainText => _initialPlainText;
   String get draftStorageKey => _draftStorageKey;
   bool get restoredFromDraft => _restoredFromDraft;
+  bool get hasPersistedDraft => _hasPersistedDraft;
+  bool get hasPendingDraftSave => _draftSaveTimer?.isActive ?? false;
   bool get draftLoaded => _draftLoaded;
   set draftLoaded(bool value) => setDraftLoaded(value);
   bool get isLoadingFullQuote => _isLoadingFullQuote;
@@ -141,12 +147,54 @@ class NoteEditorState extends ChangeNotifier {
   /// Only clears `isDirty` if the editor document still matches [snapshot]; if
   /// the user continued typing while persistence was in flight, advances the
   /// saved baseline to [snapshot] while keeping `isDirty` true.
+  bool matchesPersistedDraftFingerprint({
+    required Object metadataSnapshot,
+    int? documentVersion,
+    String? draftStorageKey,
+  }) {
+    final persisted = _lastPersistedDraftFingerprint;
+    if (!_hasPersistedDraft || persisted == null) return false;
+    return persisted.draftStorageKey == (draftStorageKey ?? _draftStorageKey) &&
+        persisted.documentVersion == (documentVersion ?? _documentVersion) &&
+        persisted.metadataSnapshot == metadataSnapshot;
+  }
+
+  void markDraftPersisted({
+    required Object metadataSnapshot,
+    required int documentVersion,
+    String? draftStorageKey,
+    int? expectedSessionGeneration,
+  }) {
+    if (_disposed) return;
+    final key = draftStorageKey ?? _draftStorageKey;
+    if (key != _draftStorageKey) return;
+    _hasPersistedDraft = true;
+    if (expectedSessionGeneration == null ||
+        expectedSessionGeneration == _sessionGeneration) {
+      _lastPersistedDraftFingerprint = _DraftRevisionFingerprint(
+        draftStorageKey: key,
+        documentVersion: documentVersion,
+        metadataSnapshot: metadataSnapshot,
+      );
+    } else {
+      _lastPersistedDraftFingerprint = null;
+    }
+  }
+
+  void markDraftCleared() {
+    if (_disposed) return;
+    _hasPersistedDraft = false;
+    _lastPersistedDraftFingerprint = null;
+  }
+
   void markNotePersisted(
     NoteEditorDocumentSnapshot snapshot, {
     String? savedNoteId,
   }) {
     if (_disposed) return;
     _restoredFromDraft = false;
+    _hasPersistedDraft = false;
+    _lastPersistedDraftFingerprint = null;
     _initialPlainText = snapshot.plainText;
     if (savedNoteId != null && savedNoteId.isNotEmpty) {
       _draftStorageKey = savedNoteId;
@@ -196,6 +244,7 @@ class NoteEditorState extends ChangeNotifier {
         _isDirty = true;
         notifyListeners();
       }
+      _draftChangeListener?.call();
       return;
     }
 
@@ -207,6 +256,7 @@ class NoteEditorState extends ChangeNotifier {
         _isDirty = false;
         notifyListeners();
       }
+      _draftChangeListener?.call();
       return;
     }
 
@@ -214,6 +264,7 @@ class NoteEditorState extends ChangeNotifier {
       _isDirty = true;
       notifyListeners();
     }
+    _draftChangeListener?.call();
   }
 
   void incrementSessionGeneration() {
@@ -247,16 +298,9 @@ class NoteEditorState extends ChangeNotifier {
     }
     if (identical(_controller, controller)) return;
     final wasDirty = isDirty;
-    final draftChangeListener = _draftChangeListener;
-    if (draftChangeListener != null) {
-      _controller.removeListener(draftChangeListener);
-    }
     _unsubscribeFromDocChanges();
     _controller.dispose();
     _controller = controller;
-    if (draftChangeListener != null) {
-      _controller.addListener(draftChangeListener);
-    }
     _subscribeToDocChanges();
 
     if (savedDocumentDelta != null) {
@@ -287,11 +331,9 @@ class NoteEditorState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setDraftChangeListener(VoidCallback listener) {
-    final previous = _draftChangeListener;
-    if (previous != null) _controller.removeListener(previous);
+  void setDraftChangeListener(VoidCallback? listener) {
+    if (_disposed) return;
     _draftChangeListener = listener;
-    _controller.addListener(listener);
   }
 
   void setDraftLoaded(bool value) {
@@ -303,6 +345,12 @@ class NoteEditorState extends ChangeNotifier {
     _draftSaveTimer?.cancel();
     if (!_draftLoaded || _disposed) return;
     _draftSaveTimer = Timer(delay, save);
+  }
+
+  void cancelPendingDraftTimer() {
+    if (_disposed) return;
+    _draftSaveTimer?.cancel();
+    _draftSaveTimer = null;
   }
 
   void cancelDraftSave() {
@@ -333,12 +381,10 @@ class NoteEditorState extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _draftSaveTimer?.cancel();
+    _draftSaveTimer = null;
+    _draftChangeListener = null;
     _sessionGeneration++;
     _unsubscribeFromDocChanges();
-    final draftChangeListener = _draftChangeListener;
-    if (draftChangeListener != null) {
-      _controller.removeListener(draftChangeListener);
-    }
     _controller.dispose();
     scrollController.dispose();
     focusNode.dispose();
@@ -381,7 +427,7 @@ class NoteEditorMetadataState extends ChangeNotifier {
         _showLocation = initialQuote?.location != null ||
             (initialQuote?.latitude != null && initialQuote?.longitude != null),
         _showWeather = initialQuote?.weather != null,
-        _initialSnapshot = _MetadataSnapshot.fromQuote(
+        _initialSnapshot = NoteEditorMetadataSnapshot.fromQuote(
           initialQuote,
           author: initialQuote?.sourceAuthor ?? initialAuthor ?? '',
           work: initialQuote?.sourceWork ?? initialWork ?? '',
@@ -395,7 +441,7 @@ class NoteEditorMetadataState extends ChangeNotifier {
   final TextEditingController authorController;
   final TextEditingController workController;
   final TextEditingController tagSearchController = TextEditingController();
-  _MetadataSnapshot _initialSnapshot;
+  NoteEditorMetadataSnapshot _initialSnapshot;
 
   List<String> _selectedTagIds;
   String? _selectedColorHex;
@@ -621,26 +667,30 @@ class NoteEditorMetadataState extends ChangeNotifier {
     notifyListeners();
   }
 
-  _MetadataSnapshot _buildCurrentSnapshot() {
-    return _MetadataSnapshot(
+  NoteEditorMetadataSnapshot _buildCurrentSnapshot() {
+    return NoteEditorMetadataSnapshot.fromValues(
       author: author,
       work: work,
-      tagIds: Set<String>.from(_selectedTagIds),
+      tagIds: _selectedTagIds,
       colorHex: _selectedColorHex,
-      location: _showLocation ? _location : null,
-      latitude: _showLocation ? _latitude : null,
-      longitude: _showLocation ? _longitude : null,
-      poiName: _showLocation ? _poiName : null,
-      weather: _showWeather ? _weather : null,
-      temperature: _showWeather ? _temperature : null,
+      location: _location,
+      latitude: _latitude,
+      longitude: _longitude,
+      poiName: _poiName,
+      weather: _weather,
+      temperature: _temperature,
       aiAnalysis: _currentAiAnalysis,
+      showLocation: _showLocation,
+      showWeather: _showWeather,
     );
   }
 
-  Object captureSnapshotToken() => _buildCurrentSnapshot();
+  NoteEditorMetadataSnapshot captureSnapshot() => _buildCurrentSnapshot();
+
+  Object captureSnapshotToken() => captureSnapshot();
 
   void commitSnapshotToken(Object token) {
-    if (token is _MetadataSnapshot) {
+    if (token is NoteEditorMetadataSnapshot) {
       _initialSnapshot = token;
     }
   }
@@ -650,11 +700,20 @@ class NoteEditorMetadataState extends ChangeNotifier {
     _initialSnapshot = _buildCurrentSnapshot();
   }
 
-  bool hasChanges({required bool isExistingNote}) {
-    final current = _buildCurrentSnapshot();
-    return current.differsFrom(
+  bool hasChangesForSnapshot(
+    NoteEditorMetadataSnapshot snapshot, {
+    required bool isExistingNote,
+  }) {
+    return snapshot.differsFrom(
       _initialSnapshot,
       compareLocationAndWeather: isExistingNote,
+    );
+  }
+
+  bool hasChanges({required bool isExistingNote}) {
+    return hasChangesForSnapshot(
+      _buildCurrentSnapshot(),
+      isExistingNote: isExistingNote,
     );
   }
 
@@ -752,22 +811,61 @@ class NoteEditorMediaState extends ChangeNotifier {
   }
 }
 
-class _MetadataSnapshot {
-  const _MetadataSnapshot({
+/// Immutable snapshot of editor metadata used for dirty checks, draft
+/// fingerprints, and draft payload serialization.
+class NoteEditorMetadataSnapshot {
+  const NoteEditorMetadataSnapshot({
     required this.author,
     required this.work,
     required this.tagIds,
+    required Set<String> tagIdSet,
     required this.colorHex,
     required this.location,
     required this.latitude,
     required this.longitude,
+    required this.draftLatitude,
+    required this.draftLongitude,
     required this.poiName,
     required this.weather,
     required this.temperature,
     required this.aiAnalysis,
-  });
+  }) : _tagIdSet = tagIdSet;
 
-  factory _MetadataSnapshot.fromQuote(
+  factory NoteEditorMetadataSnapshot.fromValues({
+    required String author,
+    required String work,
+    required Iterable<String> tagIds,
+    required String? colorHex,
+    required String? location,
+    required double? latitude,
+    required double? longitude,
+    required String? poiName,
+    required String? weather,
+    required String? temperature,
+    required String? aiAnalysis,
+    required bool showLocation,
+    required bool showWeather,
+  }) {
+    final frozenTagIds = List<String>.unmodifiable(tagIds);
+    return NoteEditorMetadataSnapshot(
+      author: author,
+      work: work,
+      tagIds: frozenTagIds,
+      tagIdSet: Set<String>.unmodifiable(frozenTagIds),
+      colorHex: colorHex,
+      location: showLocation ? location : null,
+      latitude: showLocation ? latitude : null,
+      longitude: showLocation ? longitude : null,
+      draftLatitude: (showLocation || showWeather) ? latitude : null,
+      draftLongitude: (showLocation || showWeather) ? longitude : null,
+      poiName: showLocation ? poiName : null,
+      weather: showWeather ? weather : null,
+      temperature: showWeather ? temperature : null,
+      aiAnalysis: aiAnalysis,
+    );
+  }
+
+  factory NoteEditorMetadataSnapshot.fromQuote(
     Quote? quote, {
     required String author,
     required String work,
@@ -775,42 +873,50 @@ class _MetadataSnapshot {
     required bool showLocation,
     required bool showWeather,
   }) {
-    return _MetadataSnapshot(
+    return NoteEditorMetadataSnapshot.fromValues(
       author: author,
       work: work,
-      tagIds: Set<String>.from(tagIds),
+      tagIds: tagIds,
       colorHex: quote?.colorHex,
-      location: showLocation ? quote?.location : null,
-      latitude: showLocation ? quote?.latitude : null,
-      longitude: showLocation ? quote?.longitude : null,
-      poiName: showLocation ? quote?.poiName : null,
-      weather: showWeather ? quote?.weather : null,
-      temperature: showWeather ? quote?.temperature : null,
+      location: quote?.location,
+      latitude: quote?.latitude,
+      longitude: quote?.longitude,
+      poiName: quote?.poiName,
+      weather: quote?.weather,
+      temperature: quote?.temperature,
       aiAnalysis: quote?.aiAnalysis,
+      showLocation: showLocation,
+      showWeather: showWeather,
     );
   }
 
   final String author;
   final String work;
-  final Set<String> tagIds;
+  final List<String> tagIds;
+  final Set<String> _tagIdSet;
   final String? colorHex;
   final String? location;
   final double? latitude;
   final double? longitude;
+  final double? draftLatitude;
+  final double? draftLongitude;
   final String? poiName;
   final String? weather;
   final String? temperature;
   final String? aiAnalysis;
 
-  _MetadataSnapshot copyWith({String? aiAnalysis}) {
-    return _MetadataSnapshot(
+  NoteEditorMetadataSnapshot copyWith({String? aiAnalysis}) {
+    return NoteEditorMetadataSnapshot(
       author: author,
       work: work,
       tagIds: tagIds,
+      tagIdSet: _tagIdSet,
       colorHex: colorHex,
       location: location,
       latitude: latitude,
       longitude: longitude,
+      draftLatitude: draftLatitude,
+      draftLongitude: draftLongitude,
       poiName: poiName,
       weather: weather,
       temperature: temperature,
@@ -818,13 +924,29 @@ class _MetadataSnapshot {
     );
   }
 
+  Map<String, dynamic> toDraftMetadataFields() {
+    return {
+      'author': author,
+      'work': work,
+      'tagIds': tagIds,
+      'colorHex': colorHex,
+      'location': location,
+      'poiName': poiName,
+      'latitude': draftLatitude,
+      'longitude': draftLongitude,
+      'weather': weather,
+      'temperature': temperature,
+      'aiAnalysis': aiAnalysis,
+    };
+  }
+
   bool differsFrom(
-    _MetadataSnapshot other, {
+    NoteEditorMetadataSnapshot other, {
     required bool compareLocationAndWeather,
   }) {
     if (author != other.author ||
         work != other.work ||
-        !setEquals(tagIds, other.tagIds) ||
+        !setEquals(_tagIdSet, other._tagIdSet) ||
         colorHex != other.colorHex ||
         aiAnalysis != other.aiAnalysis) {
       return true;
@@ -837,6 +959,60 @@ class _MetadataSnapshot {
         weather != other.weather ||
         temperature != other.temperature;
   }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is NoteEditorMetadataSnapshot &&
+        !differsFrom(other, compareLocationAndWeather: true) &&
+        draftLatitude == other.draftLatitude &&
+        draftLongitude == other.draftLongitude;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        author,
+        work,
+        Object.hashAllUnordered(_tagIdSet),
+        colorHex,
+        location,
+        latitude,
+        longitude,
+        draftLatitude,
+        draftLongitude,
+        poiName,
+        weather,
+        temperature,
+        aiAnalysis,
+      );
+}
+
+class _DraftRevisionFingerprint {
+  const _DraftRevisionFingerprint({
+    required this.draftStorageKey,
+    required this.documentVersion,
+    required this.metadataSnapshot,
+  });
+
+  final String draftStorageKey;
+  final int documentVersion;
+  final Object metadataSnapshot;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is _DraftRevisionFingerprint &&
+        other.draftStorageKey == draftStorageKey &&
+        other.documentVersion == documentVersion &&
+        other.metadataSnapshot == metadataSnapshot;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        draftStorageKey,
+        documentVersion,
+        metadataSnapshot,
+      );
 }
 
 /// Appends window input typed by the user during asynchronous document loading

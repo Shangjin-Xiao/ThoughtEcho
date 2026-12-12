@@ -655,4 +655,646 @@ void main() {
     );
     expect(draft, isNull);
   });
+
+  testWidgets(
+      'reading and moving selection on an existing non-empty note triggers zero draft writes or deletes',
+      (tester) async {
+    final existingQuote = Quote(
+      id: 'quote-1',
+      content: 'Existing rich note paragraph for reading and copying.',
+      date: '2026-03-29T00:00:00.000Z',
+      editSource: 'fullscreen',
+    );
+    final db = _TestDatabaseService(fullQuote: existingQuote);
+
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<DatabaseService>.value(value: db),
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _TestSettingsService(),
+        ),
+        ChangeNotifierProvider<FeatureGuideService>(
+          create: (_) => _TestFeatureGuideService(),
+        ),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: const [
+          ...AppLocalizations.localizationsDelegates,
+          FlutterQuillLocalizations.delegate,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: NoteFullEditorPage(
+          initialContent: existingQuote.content,
+          initialQuote: existingQuote,
+          skipDefaultMetadataAutofill: true,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    draftService.resetDebugCountersForTesting();
+    final controller =
+        tester.widget<QuillEditor>(find.byType(QuillEditor)).controller;
+
+    // Repeated cursor placements and range selections without modifying content
+    controller.updateSelection(
+      const TextSelection.collapsed(offset: 5),
+      ChangeSource.local,
+    );
+    controller.updateSelection(
+      const TextSelection(baseOffset: 0, extentOffset: 15),
+      ChangeSource.local,
+    );
+    controller.updateSelection(
+      const TextSelection.collapsed(offset: 25),
+      ChangeSource.local,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    await _flushDraftIo(tester);
+
+    expect(draftService.debugSaveDraftCallCount, 0);
+    expect(draftService.debugDeleteDraftCallCount, 0);
+    final draft = await _runDbAfterFlush(
+      tester,
+      () => draftService.getLatestDraft(),
+    );
+    expect(draft, isNull);
+  });
+
+  testWidgets(
+      'focusing and exiting a new blank note without edits triggers zero draft writes or deletes',
+      (tester) async {
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _TestSettingsService(),
+        ),
+        ChangeNotifierProvider<FeatureGuideService>(
+          create: (_) => _TestFeatureGuideService(),
+        ),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: const [
+          ...AppLocalizations.localizationsDelegates,
+          FlutterQuillLocalizations.delegate,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: ElevatedButton(
+                onPressed: () {
+                  Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => const NoteFullEditorPage(
+                      initialContent: '',
+                      skipDefaultMetadataAutofill: true,
+                    ),
+                  ));
+                },
+                child: const Text('Open editor'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ));
+
+    await tester.tap(find.text('Open editor'));
+    await tester.pumpAndSettle();
+
+    draftService.resetDebugCountersForTesting();
+    final editorWidget = tester.widget<QuillEditor>(find.byType(QuillEditor));
+    editorWidget.focusNode.requestFocus();
+    editorWidget.controller.updateSelection(
+      const TextSelection.collapsed(offset: 0),
+      ChangeSource.local,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+
+    await tester.binding.handlePopRoute();
+    await _flushDraftIo(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(NoteFullEditorPage), findsNothing);
+    expect(draftService.debugSaveDraftCallCount, 0);
+    expect(draftService.debugDeleteDraftCallCount, 0);
+  });
+
+  testWidgets(
+      'moving selection after draft flush does not rewrite draft, while subsequent text or bold edit updates it',
+      (tester) async {
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _TestSettingsService(),
+        ),
+        ChangeNotifierProvider<FeatureGuideService>(
+          create: (_) => _TestFeatureGuideService(),
+        ),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: const [
+          ...AppLocalizations.localizationsDelegates,
+          FlutterQuillLocalizations.delegate,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: const NoteFullEditorPage(
+          initialContent: '',
+          skipDefaultMetadataAutofill: true,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    draftService.resetDebugCountersForTesting();
+    final controller =
+        tester.widget<QuillEditor>(find.byType(QuillEditor)).controller;
+
+    // Initial edit -> 1 draft save after 2s debounce
+    controller.replaceText(
+      0,
+      0,
+      'Initial paragraph',
+      const TextSelection.collapsed(offset: 17),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    await _flushDraftIo(tester);
+    expect(draftService.debugSaveDraftCallCount, 1);
+
+    // Repeated cursor and selection movements + multiple >2s waits -> no duplicate writes
+    for (final sel in const [
+      TextSelection.collapsed(offset: 3),
+      TextSelection(baseOffset: 0, extentOffset: 7),
+      TextSelection.collapsed(offset: 12),
+    ]) {
+      controller.updateSelection(sel, ChangeSource.local);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await _flushDraftIo(tester);
+    }
+    expect(draftService.debugSaveDraftCallCount, 1);
+
+    // Formatting change (bold) -> triggers a new draft revision write
+    controller.formatText(0, 7, Attribute.bold);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    await _flushDraftIo(tester);
+    expect(draftService.debugSaveDraftCallCount, 2);
+
+    final updatedDraft = await _runDbAfterFlush(
+      tester,
+      () => draftService.getLatestDraft(),
+    );
+    expect(updatedDraft, isNotNull);
+    expect(updatedDraft!['deltaContent'], contains('"bold":true'));
+  });
+
+  testWidgets(
+      'undoing edits back to original baseline on an existing note deletes the persisted draft',
+      (tester) async {
+    final existingQuote = Quote(
+      id: 'quote-undo-1',
+      content: 'Original baseline',
+      date: '2026-03-29T00:00:00.000Z',
+      editSource: 'fullscreen',
+    );
+    final db = _TestDatabaseService(fullQuote: existingQuote);
+
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<DatabaseService>.value(value: db),
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _TestSettingsService(),
+        ),
+        ChangeNotifierProvider<FeatureGuideService>(
+          create: (_) => _TestFeatureGuideService(),
+        ),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: const [
+          ...AppLocalizations.localizationsDelegates,
+          FlutterQuillLocalizations.delegate,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: NoteFullEditorPage(
+          initialContent: existingQuote.content,
+          initialQuote: existingQuote,
+          skipDefaultMetadataAutofill: true,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    final controller =
+        tester.widget<QuillEditor>(find.byType(QuillEditor)).controller;
+
+    // Edit and wait for draft persistence
+    controller.replaceText(
+      existingQuote.content.length,
+      0,
+      ' edited',
+      TextSelection.collapsed(offset: existingQuote.content.length + 7),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+
+    final savedDraft = await _runDbAfterFlush(
+      tester,
+      () => draftService.getLatestDraft(),
+    );
+    expect(savedDraft, isNotNull);
+    expect(savedDraft!['plainText'], 'Original baseline edited');
+
+    // Revert back to original baseline
+    controller.replaceText(
+      existingQuote.content.length,
+      7,
+      '',
+      TextSelection.collapsed(offset: existingQuote.content.length),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+
+    final clearedDraft = await _runDbAfterFlush(
+      tester,
+      () => draftService.getLatestDraft(),
+    );
+    expect(clearedDraft, isNull);
+  });
+
+  testWidgets(
+      'editing metadata on a non-empty note persists recoverable draft without rebuilding page while dialog is open',
+      (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final existingQuote = Quote(
+      id: 'quote-meta-1',
+      content: 'Note body for metadata draft sync',
+      date: '2026-03-29T00:00:00.000Z',
+      editSource: 'fullscreen',
+    );
+    final db = _TestDatabaseService(fullQuote: existingQuote);
+    NoteFullEditorPage.debugBuildCount = 0;
+
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<DatabaseService>.value(value: db),
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _TestSettingsService(),
+        ),
+        ChangeNotifierProvider<FeatureGuideService>(
+          create: (_) => _TestFeatureGuideService(),
+        ),
+      ],
+      child: MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: const [
+          ...AppLocalizations.localizationsDelegates,
+          FlutterQuillLocalizations.delegate,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: NoteFullEditorPage(
+          initialContent: existingQuote.content,
+          initialQuote: existingQuote,
+          allTags: [
+            NoteTag(id: 'tag-1', name: 'Mood', iconName: 'label'),
+          ],
+          skipDefaultMetadataAutofill: true,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    draftService.resetDebugCountersForTesting();
+    await tester.tap(find.byTooltip('Edit Metadata'));
+    await tester.pumpAndSettle();
+    final buildCountWhenOpen = NoteFullEditorPage.debugBuildCount;
+
+    final selectTagsTile = find.text('Select Tags', skipOffstage: false);
+    await tester.ensureVisible(selectTagsTile);
+    await tester.tap(selectTagsTile);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(FilterChip, 'Mood'));
+    await tester.pumpAndSettle();
+    expect(NoteFullEditorPage.debugBuildCount, buildCountWhenOpen);
+
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+
+    await tester.pump(const Duration(seconds: 3));
+    final savedDraft = await _runDbAfterFlush(
+      tester,
+      () => draftService.getLatestDraft(),
+    );
+    expect(savedDraft, isNotNull);
+    expect(savedDraft!['plainText'], existingQuote.content);
+    expect(savedDraft['tagIds'], ['tag-1']);
+    expect(savedDraft['hasUserContent'], isTrue);
+    expect(draftService.debugSaveDraftCallCount, 1);
+
+    // Re-opening and closing metadata dialog without changes must not rewrite draft
+    await tester.tap(find.byTooltip('Edit Metadata'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 3));
+    await _flushDraftIo(tester);
+    expect(draftService.debugSaveDraftCallCount, 1);
+  });
+
+  testWidgets(
+      'undoing back to blank baseline while first draft save is in flight does not resurrect draft',
+      (tester) async {
+    final saveStarted = Completer<void>();
+    final releaseSave = Completer<void>();
+    draftService.debugBeforeSaveDraftHook = () async {
+      draftService.debugBeforeSaveDraftHook = null;
+      if (!saveStarted.isCompleted) {
+        saveStarted.complete();
+      }
+      await releaseSave.future;
+    };
+    addTearDown(() {
+      draftService.debugBeforeSaveDraftHook = null;
+      if (!releaseSave.isCompleted) {
+        releaseSave.complete();
+      }
+    });
+
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _TestSettingsService(),
+        ),
+        ChangeNotifierProvider<FeatureGuideService>(
+          create: (_) => _TestFeatureGuideService(),
+        ),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: const [
+          ...AppLocalizations.localizationsDelegates,
+          FlutterQuillLocalizations.delegate,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: const NoteFullEditorPage(
+          initialContent: '',
+          skipDefaultMetadataAutofill: true,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    draftService.resetDebugCountersForTesting();
+    final controller =
+        tester.widget<QuillEditor>(find.byType(QuillEditor)).controller;
+
+    // Type initial content and trigger the first draft save
+    controller.replaceText(
+      0,
+      0,
+      'Temporary draft text',
+      const TextSelection.collapsed(offset: 20),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+
+    expect(saveStarted.isCompleted, isTrue);
+
+    // Undo back to blank baseline while the first save is still in flight
+    controller.replaceText(
+      0,
+      20,
+      '',
+      const TextSelection.collapsed(offset: 0),
+    );
+    await tester.pump();
+
+    // Let the in-flight save complete; post-save cleanup must delete it immediately
+    releaseSave.complete();
+    await _flushDraftIo(tester);
+
+    final draftRightAfter = await _runDbAfterFlush(
+      tester,
+      () => draftService.getLatestDraft(),
+    );
+    expect(draftRightAfter, isNull);
+
+    // Waiting past another debounce window must keep storage clean
+    await tester.pump(const Duration(seconds: 3));
+    final draftLater = await _runDbAfterFlush(
+      tester,
+      () => draftService.getLatestDraft(),
+    );
+    expect(draftLater, isNull);
+  });
+
+  testWidgets(
+      'undoing back to blank baseline during async serialization aborts draft write without leaving stale draft',
+      (tester) async {
+    final serializeStarted = Completer<void>();
+    final releaseSerialize = Completer<void>();
+    NoteFullEditorPage.debugOnDraftSerializeHook = () async {
+      NoteFullEditorPage.debugOnDraftSerializeHook = null;
+      if (!serializeStarted.isCompleted) {
+        serializeStarted.complete();
+      }
+      await releaseSerialize.future;
+    };
+    addTearDown(() {
+      NoteFullEditorPage.debugOnDraftSerializeHook = null;
+      if (!releaseSerialize.isCompleted) {
+        releaseSerialize.complete();
+      }
+    });
+
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _TestSettingsService(),
+        ),
+        ChangeNotifierProvider<FeatureGuideService>(
+          create: (_) => _TestFeatureGuideService(),
+        ),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: const [
+          ...AppLocalizations.localizationsDelegates,
+          FlutterQuillLocalizations.delegate,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: const NoteFullEditorPage(
+          initialContent: '',
+          skipDefaultMetadataAutofill: true,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    draftService.resetDebugCountersForTesting();
+    final controller =
+        tester.widget<QuillEditor>(find.byType(QuillEditor)).controller;
+
+    controller.replaceText(
+      0,
+      0,
+      'Cancel during serialize',
+      const TextSelection.collapsed(offset: 23),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+
+    expect(serializeStarted.isCompleted, isTrue);
+
+    // Undo back to blank baseline before serialization completes
+    controller.replaceText(
+      0,
+      23,
+      '',
+      const TextSelection.collapsed(offset: 0),
+    );
+    await tester.pump();
+
+    releaseSerialize.complete();
+    await _flushDraftIo(tester);
+
+    expect(draftService.debugSaveDraftCallCount, 0);
+    final draft = await _runDbAfterFlush(
+      tester,
+      () => draftService.getLatestDraft(),
+    );
+    expect(draft, isNull);
+  });
+
+  testWidgets(
+      'mutating metadata during async draft serialization keeps persisted payload consistent with recorded fingerprint',
+      (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final serializeStarted = Completer<void>();
+    final releaseSerialize = Completer<void>();
+    NoteFullEditorPage.debugOnDraftSerializeHook = () async {
+      NoteFullEditorPage.debugOnDraftSerializeHook = null;
+      if (!serializeStarted.isCompleted) {
+        serializeStarted.complete();
+      }
+      await releaseSerialize.future;
+    };
+    addTearDown(() {
+      NoteFullEditorPage.debugOnDraftSerializeHook = null;
+      if (!releaseSerialize.isCompleted) {
+        releaseSerialize.complete();
+      }
+    });
+
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _TestSettingsService(),
+        ),
+        ChangeNotifierProvider<FeatureGuideService>(
+          create: (_) => _TestFeatureGuideService(),
+        ),
+      ],
+      child: MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: const [
+          ...AppLocalizations.localizationsDelegates,
+          FlutterQuillLocalizations.delegate,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: NoteFullEditorPage(
+          initialContent: '',
+          allTags: [
+            NoteTag(id: 'tag-1', name: 'Mood', iconName: 'label'),
+          ],
+          skipDefaultMetadataAutofill: true,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    draftService.resetDebugCountersForTesting();
+    final controller =
+        tester.widget<QuillEditor>(find.byType(QuillEditor)).controller;
+
+    // Edit body with initial metadata A (no tags) and pause inside serialization
+    controller.replaceText(
+      0,
+      0,
+      'Body during metadata race',
+      const TextSelection.collapsed(offset: 25),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+
+    expect(serializeStarted.isCompleted, isTrue);
+
+    // While serialization is paused, mutate live metadata to B (select tag-1)
+    await tester.tap(find.byTooltip('Edit Metadata'));
+    await tester.pumpAndSettle();
+    final selectTagsTile = find.text('Select Tags', skipOffstage: false);
+    await tester.ensureVisible(selectTagsTile);
+    await tester.tap(selectTagsTile);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilterChip, 'Mood'));
+    await tester.pumpAndSettle();
+
+    // Release in-flight serialization: payload must persist snapshot A ([]),
+    // matching the recorded fingerprint A rather than live metadata B.
+    releaseSerialize.complete();
+    await _flushDraftIo(tester);
+
+    final firstDraft = await _runDbAfterFlush(
+      tester,
+      () => draftService.getLatestDraft(),
+    );
+    expect(firstDraft, isNotNull);
+    expect(firstDraft!['tagIds'], isEmpty);
+
+    // Close dialog with metadata B -> schedules and persists B (['tag-1'])
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 3));
+
+    final secondDraft = await _runDbAfterFlush(
+      tester,
+      () => draftService.getLatestDraft(),
+    );
+    expect(secondDraft, isNotNull);
+    expect(secondDraft!['tagIds'], ['tag-1']);
+
+    // Revert metadata back to A and close dialog -> persists A ([]), not stuck on B
+    await tester.tap(find.byTooltip('Edit Metadata'));
+    await tester.pumpAndSettle();
+    final selectTagsTileAgain = find.text('Select Tags', skipOffstage: false);
+    await tester.ensureVisible(selectTagsTileAgain);
+    await tester.tap(selectTagsTileAgain);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilterChip, 'Mood'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 3));
+
+    final revertedDraft = await _runDbAfterFlush(
+      tester,
+      () => draftService.getLatestDraft(),
+    );
+    expect(revertedDraft, isNotNull);
+    expect(revertedDraft!['tagIds'], isEmpty);
+  });
 }

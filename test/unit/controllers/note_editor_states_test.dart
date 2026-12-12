@@ -64,7 +64,7 @@ void main() {
     });
 
     test('replaceController handles identical, migration, and listener cleanup',
-        () {
+        () async {
       final state = NoteEditorState(
         initialPlainText: 'hello',
         initialDeltaContent: null,
@@ -96,6 +96,7 @@ void main() {
       );
 
       newController.replaceText(0, 0, 'a', null);
+      await Future<void>.delayed(Duration.zero);
       expect(draftChangeCount, greaterThan(0));
 
       expect(state.restoredFromDraft, isTrue);
@@ -1325,6 +1326,244 @@ void main() {
       // Re-enabling cached weather marks metadata dirty again
       metadata.showWeather = true;
       expect(metadata.hasChanges(isExistingNote: true), isTrue);
+
+      metadata.dispose();
+    });
+
+    test(
+        'draftChangeListener ignores pure selection updates and reacts to content, format, embed, and undo changes',
+        () async {
+      final doc = quill.Document()..insert(0, 'Hello world\n');
+      final state = NoteEditorState(
+        initialPlainText: 'Hello world',
+        initialDeltaContent: null,
+        draftStorageKey: 'note-1',
+        restoredFromDraft: false,
+      );
+      state.replaceController(
+        quill.QuillController(
+          document: doc,
+          selection: const TextSelection.collapsed(offset: 0),
+        ),
+        markCleanIfUnchanged: true,
+      );
+
+      var draftCallbacks = 0;
+      state.setDraftChangeListener(() {
+        draftCallbacks++;
+      });
+
+      // Pure selection updates while clean must never fire draftChangeListener
+      for (var offset = 0; offset <= 10; offset += 2) {
+        state.controller.updateSelection(
+          TextSelection.collapsed(offset: offset),
+          quill.ChangeSource.local,
+        );
+      }
+      state.controller.updateSelection(
+        const TextSelection(baseOffset: 0, extentOffset: 5),
+        quill.ChangeSource.local,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(draftCallbacks, 0);
+
+      // Text edit triggers draftChangeListener
+      state.controller.replaceText(0, 0, 'Hi ', null);
+      await Future<void>.delayed(Duration.zero);
+      expect(draftCallbacks, 1);
+
+      // Pure selection updates while dirty must still never fire draftChangeListener
+      state.controller.updateSelection(
+        const TextSelection.collapsed(offset: 4),
+        quill.ChangeSource.local,
+      );
+      state.controller.updateSelection(
+        const TextSelection(baseOffset: 1, extentOffset: 6),
+        quill.ChangeSource.local,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(draftCallbacks, 1);
+
+      // Formatting change triggers draftChangeListener
+      state.controller.formatText(0, 2, quill.Attribute.bold);
+      await Future<void>.delayed(Duration.zero);
+      expect(draftCallbacks, 2);
+
+      // Embed insertion triggers draftChangeListener
+      state.controller.replaceText(
+        state.controller.document.length - 1,
+        0,
+        quill.BlockEmbed.image('test_image.png'),
+        null,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(draftCallbacks, 3);
+
+      state.dispose();
+    });
+
+    test(
+        'persisted draft fingerprint tracks key, documentVersion, and substantive metadata while ignoring tagSearchQuery',
+        () async {
+      final state = NoteEditorState(
+        initialPlainText: '',
+        initialDeltaContent: null,
+        draftStorageKey: 'new_note_fp',
+        restoredFromDraft: false,
+      );
+      final metadata = NoteEditorMetadataState();
+
+      expect(state.hasPersistedDraft, isFalse);
+      final initialMeta = metadata.captureSnapshotToken();
+      expect(
+        state.matchesPersistedDraftFingerprint(metadataSnapshot: initialMeta),
+        isFalse,
+      );
+
+      // Edit text and mark draft persisted
+      state.controller.replaceText(0, 0, 'Draft text', null);
+      await Future<void>.delayed(Duration.zero);
+      final version1 = state.documentVersion;
+      state.markDraftPersisted(
+        metadataSnapshot: initialMeta,
+        documentVersion: version1,
+      );
+
+      expect(state.hasPersistedDraft, isTrue);
+      expect(
+        state.matchesPersistedDraftFingerprint(
+          metadataSnapshot: metadata.captureSnapshotToken(),
+        ),
+        isTrue,
+      );
+
+      // Transient tagSearchQuery must not invalidate the fingerprint
+      metadata.setTagSearchQuery('filter-only');
+      expect(
+        state.matchesPersistedDraftFingerprint(
+          metadataSnapshot: metadata.captureSnapshotToken(),
+        ),
+        isTrue,
+      );
+
+      // Substantive metadata change invalidates the fingerprint
+      metadata.toggleTag('tag-1', selected: true);
+      expect(
+        state.matchesPersistedDraftFingerprint(
+          metadataSnapshot: metadata.captureSnapshotToken(),
+        ),
+        isFalse,
+      );
+
+      // Reverting substantive metadata restores fingerprint match
+      metadata.toggleTag('tag-1', selected: false);
+      expect(
+        state.matchesPersistedDraftFingerprint(
+          metadataSnapshot: metadata.captureSnapshotToken(),
+        ),
+        isTrue,
+      );
+
+      // New document revision invalidates fingerprint
+      state.controller.replaceText(10, 0, ' more', null);
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        state.matchesPersistedDraftFingerprint(
+          metadataSnapshot: metadata.captureSnapshotToken(),
+        ),
+        isFalse,
+      );
+
+      // markNotePersisted switches key and resets persisted draft state & fingerprint
+      final snap = state.captureDocumentSnapshot();
+      state.markNotePersisted(snap, savedNoteId: 'saved-quote-1');
+      expect(state.draftStorageKey, 'saved-quote-1');
+      expect(state.hasPersistedDraft, isFalse);
+      expect(
+        state.matchesPersistedDraftFingerprint(
+          metadataSnapshot: metadata.captureSnapshotToken(),
+        ),
+        isFalse,
+      );
+
+      // markDraftCleared resets persisted draft state & fingerprint
+      state.markDraftPersisted(
+        metadataSnapshot: metadata.captureSnapshotToken(),
+        documentVersion: state.documentVersion,
+      );
+      expect(state.hasPersistedDraft, isTrue);
+      state.markDraftCleared();
+      expect(state.hasPersistedDraft, isFalse);
+
+      state.dispose();
+      metadata.dispose();
+    });
+
+    test(
+        'NoteEditorMetadataSnapshot freezes draft payload fields independently of subsequent live edits',
+        () {
+      final metadata = NoteEditorMetadataState(
+        initialAuthor: 'Author A',
+        initialWork: 'Work A',
+        initialTagIds: const ['tag-a'],
+      );
+      metadata.updateLocation(
+        location: 'City A',
+        latitude: 31.2,
+        longitude: 121.5,
+        poiName: 'Park A',
+        show: false,
+      );
+      metadata.updateWeather(
+        weather: 'sunny',
+        temperature: '22°C',
+        show: true,
+      );
+      metadata.captureInitialSnapshot();
+
+      final snapshotA = metadata.captureSnapshot();
+      expect(
+        metadata.hasChangesForSnapshot(snapshotA, isExistingNote: true),
+        isFalse,
+      );
+
+      // Mutate live metadata after capturing snapshotA
+      metadata.setAuthor('Author B');
+      metadata.setWork('Work B');
+      metadata.toggleTag('tag-b', selected: true);
+      metadata.setSelectedColorHex('#FF0000');
+      metadata.updateWeather(
+        weather: 'rainy',
+        temperature: '15°C',
+        show: true,
+      );
+
+      final fieldsA = snapshotA.toDraftMetadataFields();
+      expect(fieldsA['author'], 'Author A');
+      expect(fieldsA['work'], 'Work A');
+      expect(fieldsA['tagIds'], ['tag-a']);
+      expect(() => (fieldsA['tagIds'] as List<String>).add('x'),
+          throwsUnsupportedError);
+      expect(fieldsA['colorHex'], isNull);
+      // showLocation is false, showWeather is true -> location hidden, coords kept for weather
+      expect(fieldsA['location'], isNull);
+      expect(fieldsA['poiName'], isNull);
+      expect(fieldsA['latitude'], 31.2);
+      expect(fieldsA['longitude'], 121.5);
+      expect(fieldsA['weather'], 'sunny');
+      expect(fieldsA['temperature'], '22°C');
+
+      // Snapshot A remains distinct from live snapshot B
+      final snapshotB = metadata.captureSnapshot();
+      expect(snapshotA == snapshotB, isFalse);
+      expect(
+        metadata.hasChangesForSnapshot(snapshotA, isExistingNote: true),
+        isFalse,
+      );
+      expect(
+        metadata.hasChangesForSnapshot(snapshotB, isExistingNote: true),
+        isTrue,
+      );
 
       metadata.dispose();
     });
