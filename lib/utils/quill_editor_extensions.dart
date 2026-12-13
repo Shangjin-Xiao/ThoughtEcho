@@ -7,6 +7,7 @@ import 'package:flutter_quill_extensions/flutter_quill_extensions.dart';
 import '../gen_l10n/app_localizations.dart';
 import '../theme/theme_style.dart';
 import '../utils/app_logger.dart';
+import '../utils/delta_media_extractor.dart';
 import '../utils/optimized_image_loader.dart';
 import '../widgets/media_player_widget.dart';
 import '../widgets/motion_photo_preview_page.dart';
@@ -90,9 +91,7 @@ class QuillEditorExtensions {
     if (optimizedImages) {
       builders.removeWhere((builder) => builder.key == 'image');
       builders.add(
-        _OptimizedImageEmbedBuilder(
-          enableEditorMenu: enableEditorMenu,
-        ),
+        _OptimizedImageEmbedBuilder(enableEditorMenu: enableEditorMenu),
       );
     }
 
@@ -250,10 +249,59 @@ class _CustomAudioEmbedBuilder extends quill.EmbedBuilder {
   }
 }
 
+/// 从只读 Quill 文档中按出现顺序提取全部图片地址，并精确定位目标节点的初始索引。
+///
+/// 通过累加 op 字符偏移量匹配 [targetDocumentOffset]，即使同一条笔记插入了两张
+/// 相同 URL 的图片，也能准确落到用户点击的那一张。
+@visibleForTesting
+({List<String> imageUrls, int initialIndex}) resolveQuillGallerySelection(
+  quill.Document document, {
+  required String fallbackSource,
+  int? targetDocumentOffset,
+}) {
+  final images = <String>[];
+  int? matchedByOffset;
+  int offset = 0;
+
+  for (final op in document.toDelta().toList()) {
+    final ref = readDeltaMediaEmbed(op.data);
+    if (ref != null && ref.kind == DeltaMediaKind.image) {
+      final source = ref.source;
+      if (source != null && source.isNotEmpty) {
+        if (targetDocumentOffset != null && offset == targetDocumentOffset) {
+          matchedByOffset = images.length;
+        }
+        images.add(source);
+      }
+    }
+    offset += op.length ?? 1;
+  }
+
+  if (images.isEmpty) {
+    return (
+      imageUrls:
+          fallbackSource.isEmpty ? const <String>[] : <String>[fallbackSource],
+      initialIndex: 0,
+    );
+  }
+
+  if (matchedByOffset != null) {
+    return (imageUrls: images, initialIndex: matchedByOffset);
+  }
+
+  final fallbackIndex = images.indexOf(fallbackSource);
+  if (fallbackIndex >= 0) {
+    return (imageUrls: images, initialIndex: fallbackIndex);
+  }
+
+  return (
+    imageUrls: fallbackSource.isEmpty ? images : <String>[fallbackSource],
+    initialIndex: 0,
+  );
+}
+
 class _OptimizedImageEmbedBuilder extends quill.EmbedBuilder {
-  _OptimizedImageEmbedBuilder({
-    this.enableEditorMenu,
-  });
+  _OptimizedImageEmbedBuilder({this.enableEditorMenu});
 
   /// 是否启用编辑器交互操作菜单（调整大小、复制、删除、保存等）。
   ///
@@ -321,13 +369,21 @@ class _OptimizedImageEmbedBuilder extends quill.EmbedBuilder {
       styleAttributes[quill.Attribute.height.key]?.value,
     );
 
+    final controller = embedContext.controller;
+    final node = embedContext.node;
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8.0),
       child: _LazyQuillImage(
         source: source,
         specifiedWidth: specifiedWidth,
         specifiedHeight: specifiedHeight,
-        uniqueId: embedContext.node.hashCode,
+        uniqueId: node.hashCode,
+        galleryResolver: () => resolveQuillGallerySelection(
+          controller.document,
+          fallbackSource: source,
+          targetDocumentOffset: node.documentOffset,
+        ),
       ),
     );
   }
@@ -366,12 +422,15 @@ class _LazyQuillImage extends StatefulWidget {
     required this.uniqueId,
     this.specifiedWidth,
     this.specifiedHeight,
+    this.galleryResolver,
   });
 
   final String source;
   final int uniqueId;
   final double? specifiedWidth;
   final double? specifiedHeight;
+  final ({List<String> imageUrls, int initialIndex}) Function()?
+      galleryResolver;
 
   @override
   State<_LazyQuillImage> createState() => _LazyQuillImageState();
@@ -653,9 +712,20 @@ class _LazyQuillImageState extends State<_LazyQuillImage>
       return;
     }
 
+    final selection = widget.galleryResolver?.call();
+    final imageUrls = selection != null && selection.imageUrls.isNotEmpty
+        ? selection.imageUrls
+        : <String>[widget.source];
+    final initialIndex = selection != null && selection.imageUrls.isNotEmpty
+        ? selection.initialIndex
+        : 0;
+
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => MotionPhotoPreviewPage(imageUrl: widget.source),
+        builder: (_) => MotionPhotoPreviewPage(
+          imageUrls: imageUrls,
+          initialIndex: initialIndex,
+        ),
       ),
     );
   }
@@ -667,8 +737,9 @@ class _LazyQuillImageState extends State<_LazyQuillImage>
       constraints: const BoxConstraints(minHeight: 80),
       decoration: BoxDecoration(
         color: theme.colorScheme.surfaceContainerHigh.withValues(alpha: 0.3),
-        borderRadius:
-            BorderRadius.circular(AppShapeTokens.of(context).cardRadius),
+        borderRadius: BorderRadius.circular(
+          AppShapeTokens.of(context).cardRadius,
+        ),
       ),
       alignment: Alignment.center,
       child: Icon(

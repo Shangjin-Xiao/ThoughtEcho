@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
+
 import '../models/app_settings.dart';
 import '../models/quote_model.dart';
 import '../theme/theme_style.dart';
@@ -12,7 +13,9 @@ import '../utils/app_scroll_behavior.dart';
 import '../utils/delta_media_extractor.dart';
 import '../utils/delta_rich_text_parser.dart';
 import '../utils/quill_editor_extensions.dart';
+
 import 'package:provider/provider.dart';
+
 import '../services/settings_service.dart';
 import 'motion_photo_preview_page.dart';
 import 'note_list/collapsed_media_banner.dart';
@@ -764,9 +767,7 @@ class QuoteContent extends StatelessWidget {
     return normalizedOps;
   }
 
-  static void _ensureDocumentOpsEndWithNewline(
-    List<Map<String, dynamic>> ops,
-  ) {
+  static void _ensureDocumentOpsEndWithNewline(List<Map<String, dynamic>> ops) {
     if (ops.isEmpty) {
       ops.add({'insert': '\n'});
       return;
@@ -901,8 +902,9 @@ class QuoteContent extends StatelessWidget {
         // 解出两张尺寸不同的图，谁也命不中谁。
         thumbnailSize = CollapsedMediaThumbnail.soloMediaSize;
       } else {
-        final double fitted =
-            CollapsedMediaThumbnail.sizeForContentHeight(plan.height);
+        final double fitted = CollapsedMediaThumbnail.sizeForContentHeight(
+          plan.height,
+        );
         if (fitted != thumbnailSize) {
           final double fittedTextWidth =
               maxWidth - CollapsedMediaThumbnail.reservedWidth(size: fitted);
@@ -1040,10 +1042,7 @@ class QuoteContent extends StatelessWidget {
       // 文本**。旧实现在 `_documentFromDelta` 里也有这条兜底；直接画空的话，
       // 卡片正文整个消失，而且因为量出来是 0 高，连双击展开都进不去——用户会
       // 以为笔记内容丢了。
-      return _buildPlainTextContent(
-        context,
-        needsExpansion: needsExpansion,
-      );
+      return _buildPlainTextContent(context, needsExpansion: needsExpansion);
     }
 
     final media = layout.media;
@@ -1227,21 +1226,31 @@ class QuoteContent extends StatelessWidget {
   static FontWeight collapsedBoldWeight(BuildContext context) =>
       QuillThemeTypography.boldWeight(context);
 
-  /// 点击折叠卡片上的媒体：打开首图的大图预览。
+  /// 点击折叠卡片上的媒体：打开同条笔记多图预览并定位到首图。
   ///
-  /// 和「双击卡片展开」是两件事，不冲突：展开看的是完整正文，预览看的是这一张图。
+  /// 和「双击卡片展开」是两件事，不冲突：展开看的是完整正文，预览看的是笔记里的图片。
   /// 没有图片（只有音视频）时不做任何事——那两类的播放入口在展开态里。
   void _openMediaPreview(BuildContext context, DeltaMediaSummary media) {
     _openMediaSource(context, media.firstImageSource);
   }
 
-  /// 打开某一张图的大图预览。inline 版式点的是正文里那一张，所以按 source 走，
-  /// 不走「首图」。
+  /// 打开大图预览，支持左右滑动切换同条笔记中的全部图片。
+  ///
+  /// inline 版式点的是正文里具体那一张，按 [source] 定位初始页；
+  /// Banner / 缩略图点的是首图，自然落到第 0 张。
   void _openMediaSource(BuildContext context, String? source) {
     if (source == null || source.isEmpty) return;
+    final allImages = extractDeltaImageSources(quote.deltaContent);
+    final matchedIndex = allImages.indexOf(source);
+    final galleryImages = matchedIndex >= 0 ? allImages : <String>[source];
+    final initialIndex = matchedIndex >= 0 ? matchedIndex : 0;
+
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => MotionPhotoPreviewPage(imageUrl: source),
+        builder: (_) => MotionPhotoPreviewPage(
+          imageUrls: galleryImages,
+          initialIndex: initialIndex,
+        ),
       ),
     );
   }
@@ -1276,8 +1285,10 @@ class QuoteContent extends StatelessWidget {
     // 衬线风格把正文放大到 17（ThemeStyleForm.readingFontScale）之后就露馅了——
     // 同一个列表里富文本笔记比纯文本笔记小一号，纸张横线也只跟纯文本对齐。
     // 纠正规则和全屏编辑器共用一处，见 QuillThemeTypography。
-    final paragraphStyle =
-        QuillThemeTypography.paragraphStyle(context, base: style);
+    final paragraphStyle = QuillThemeTypography.paragraphStyle(
+      context,
+      base: style,
+    );
 
     Widget richTextEditor = ScrollConfiguration(
       behavior: const EditorScrollBehavior(),
@@ -1353,10 +1364,7 @@ class _CollapsedContentWrapper extends StatelessWidget {
     // 物化的那一刻卡片就会跳——高度该取多少由 [QuoteContent.collapsedBoxHeightFor]
     // 按版式算好后传进来。
     return ClipRect(
-      child: SizedBox(
-        height: maxHeight,
-        child: child,
-      ),
+      child: SizedBox(height: maxHeight, child: child),
     );
   }
 }
@@ -1633,9 +1641,8 @@ class _PlainTextLayoutExpansionCacheKey {
 }
 
 class _PlainTextLayoutExpansionCacheEntry {
-  _PlainTextLayoutExpansionCacheEntry({
-    required this.exceedsCollapsedHeight,
-  }) : lastAccess = DateTime.now();
+  _PlainTextLayoutExpansionCacheEntry({required this.exceedsCollapsedHeight})
+      : lastAccess = DateTime.now();
 
   final bool exceedsCollapsedHeight;
   DateTime lastAccess;

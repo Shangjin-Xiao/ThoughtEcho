@@ -199,6 +199,36 @@ DeltaMediaSummary parseDeltaMedia(String? deltaContent) {
   );
 }
 
+/// 按文档出现顺序提取 delta 中全部有效图片的 source 列表。
+///
+/// 供大图预览左右滑动切图按需调用，不写入 [DeltaMediaCache]，
+/// 避免把含内联 `data:` base64 的完整列表长期钉在堆上。
+List<String> extractDeltaImageSources(String? deltaContent) {
+  if (deltaContent == null || deltaContent.isEmpty) {
+    return const <String>[];
+  }
+  final ops = _decodeOps(deltaContent);
+  if (ops == null || ops.isEmpty) {
+    return const <String>[];
+  }
+  return extractDeltaImageSourcesFromOps(ops);
+}
+
+/// 从已解码的 delta ops 列表按出现顺序提取全部有效图片的 source。
+List<String> extractDeltaImageSourcesFromOps(Iterable<Object?> ops) {
+  final sources = <String>[];
+  for (final op in ops) {
+    if (op is! Map) continue;
+    final ref = readDeltaMediaEmbed(op['insert']);
+    if (ref == null || ref.kind != DeltaMediaKind.image) continue;
+    final source = ref.source;
+    if (source != null && source.isNotEmpty) {
+      sources.add(source);
+    }
+  }
+  return sources;
+}
+
 List<Object?>? _decodeOps(String deltaContent) {
   try {
     final decoded = jsonDecode(deltaContent);
