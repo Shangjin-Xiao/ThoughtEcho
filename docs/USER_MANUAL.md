@@ -853,11 +853,11 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
   - **清理缓存**：清除临时文件、天气与图片缓存，不会删除任何笔记数据。
   - **清理未关联媒体文件**：扫描并移除未被任何笔记引用的孤立图片、视频与音频文件。
   - **数据库维护优化**：对本地 SQLite 数据库执行整理与索引重建（`VACUUM`、`ANALYZE`、`REINDEX`），提升检索与加载速度，并在完成后展示耗时与释放空间。
-- **桌面端数据目录与无损迁移（Windows）**：
+- **桌面端数据目录与无损复制迁移（Windows）**：
   - 桌面端底部卡片展示当前数据目录路径（默认为文档目录下的 `ThoughtEcho` 文件夹，自定义路径会标注「自定义」标签）。
-  - 在 Windows 端点击「更改数据目录」，选择新的目标文件夹（例如 D 盘）即可将数据库与媒体文件整体无损迁移，释放系统盘空间。
-  - **安全校验与回滚保护**：迁移前自动拦截与当前目录相同、祖先目录或嵌套子目录的非法路径并校验写入权限；迁移开始前先安全关闭并冲刷所有数据库连接以防数据损坏；过程中实时展示进度并支持随时取消——若中途取消或遇到异常，系统会自动清理目标目录残留文件，确保原目录数据完好无损。
-  - **重启生效**：迁移完成后按提示重启心迹即可切换至新数据目录运行。
+  - **选择空目标文件夹**：在 Windows 端先新建一个**空文件夹**（例如 `D:\ThoughtEcho`），再点击「更改数据目录」并选择该空文件夹。目标文件夹必须为空目录（不可直接选择已有内容的盘根目录或非空文件夹），否则系统会拒绝迁移以防覆盖或回滚时误伤既有文件。
+  - **安全校验与回滚保护**：迁移前自动拦截非空目录以及与当前目录相同、祖先目录或嵌套子目录的非法路径并校验写入权限；迁移开始前先安全关闭并冲刷所有数据库连接以防数据损坏；过程中实时展示进度并支持随时取消——若中途取消或遇到异常，系统会自动清理目标目录中本次迁移产生的文件，确保原目录数据完好无损。
+  - **复制迁移、重启生效与旧目录清理**：该操作为**复制迁移**，仅将数据库与媒体文件完整复制至新目录并切换路径配置，**不会自动删除原目录**，因此重启后系统盘占用不会自动减少。迁移完成后请先按提示重启心迹，确认新目录中的笔记、图片及音视频等数据均正常加载且「存储管理」已显示新路径后，再自行手动备份或安全删除旧数据目录以释放系统盘空间。
 
 ### 诊断日志与排查
 
@@ -1824,11 +1824,11 @@ Use Storage Management to inspect local disk usage, run routine maintenance, and
   - **Clear Cache**: Removes temporary files and image/weather caches without touching your notes.
   - **Clean Orphan Media**: Scans and deletes image, video, and audio files not referenced by any note.
   - **Database Maintenance**: Optimizes local SQLite storage (`VACUUM`, `ANALYZE`, `REINDEX`) to reclaim space and improve search and loading speed, displaying duration and space saved upon completion.
-- **Desktop Data Directory & Lossless Migration (Windows)**:
+- **Desktop Data Directory & Lossless Copy Migration (Windows)**:
   - Displays the current data directory path (defaults to `ThoughtEcho` inside your Documents folder; custom paths display a "Custom" badge).
-  - On Windows, click **Change Data Directory** and pick a target folder (e.g., on your D: drive) to move databases and media files losslessly and free up system disk space.
-  - **Safety Validation & Rollback**: Automatically rejects invalid targets (same, ancestor, or nested directories) and verifies write permissions; flushes and closes all databases before copying to prevent corruption; shows real-time progress with a **Cancel** option (cancelling or failing cleans up the target folder while keeping original data intact).
-  - **Restart Required**: Restart ThoughtEcho after migration completes for the new data directory to take effect.
+  - **Select an Empty Target Folder**: On Windows, first create a new **empty folder** (for example, `D:\ThoughtEcho`), then click **Change Data Directory** and choose that empty folder. The target folder must be empty (do not select a drive root or a folder with existing files), otherwise migration is rejected to prevent overwriting or accidentally affecting existing files during rollback.
+  - **Safety Validation & Rollback**: Automatically rejects non-empty folders and invalid targets (same, ancestor, or nested directories) and verifies write permissions; flushes and closes all databases before copying to prevent corruption; shows real-time progress with a **Cancel** option (cancelling or failing automatically cleans up files created in the target folder while keeping the original directory intact).
+  - **Copy Migration, Restart & Cleaning Up the Old Directory**: Migration is a **copy migration**—it copies all databases and media files to the new folder and switches the configured path, **without automatically deleting the old directory**, so system disk usage will not decrease automatically after restarting. After migration finishes, restart ThoughtEcho, verify that your notes and media load properly from the new directory (and confirm the new path is shown in **Storage Management**), and then manually back up or safely delete the old directory to reclaim system disk space.
 
 ### Diagnostic Logs & Troubleshooting
 
