@@ -224,15 +224,17 @@ void main() {
       );
     });
 
-    testWidgets('_CustomVideoEmbedBuilder 构建的组件外层包含 RepaintBoundary 进行重绘隔离',
-        (tester) async {
+    testWidgets('_CustomVideoEmbedBuilder 构建的组件外层包含 RepaintBoundary 进行重绘隔离', (
+      tester,
+    ) async {
       final builders = QuillEditorExtensions.getEmbedBuilders();
       final videoBuilder = builders.firstWhere((b) => b.key == 'video');
 
       final controller = quill.QuillController.basic();
       addTearDown(controller.dispose);
-      final embedNode =
-          quill.Embed(quill.BlockEmbed.video('https://example.com/test.mp4'));
+      final embedNode = quill.Embed(
+        quill.BlockEmbed.video('https://example.com/test.mp4'),
+      );
       // ignore: invalid_use_of_internal_member
       final embedContext = quill.EmbedContext(
         controller: controller,
@@ -276,8 +278,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
     });
 
-    testWidgets('_CustomAudioEmbedBuilder 构建的组件外层包含 RepaintBoundary 进行重绘隔离',
-        (tester) async {
+    testWidgets('_CustomAudioEmbedBuilder 构建的组件外层包含 RepaintBoundary 进行重绘隔离', (
+      tester,
+    ) async {
       final originalOnError = FlutterError.onError;
       FlutterError.onError = (details) {
         if (details.exceptionAsString().contains('A RenderFlex overflowed')) {
@@ -340,8 +343,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
     });
 
-    testWidgets('QuillEditor 中嵌入音视频媒体卡片均具有 RepaintBoundary 绘制边界',
-        (tester) async {
+    testWidgets('QuillEditor 中嵌入音视频媒体卡片均具有 RepaintBoundary 绘制边界', (
+      tester,
+    ) async {
       final originalOnError = FlutterError.onError;
       FlutterError.onError = (details) {
         if (details.exceptionAsString().contains('A RenderFlex overflowed')) {
@@ -393,10 +397,7 @@ void main() {
       );
       expect(videoFinder, findsOneWidget);
       expect(
-        find.ancestor(
-          of: videoFinder,
-          matching: find.byType(RepaintBoundary),
-        ),
+        find.ancestor(of: videoFinder, matching: find.byType(RepaintBoundary)),
         findsWidgets,
       );
 
@@ -406,10 +407,7 @@ void main() {
       );
       expect(audioFinder, findsOneWidget);
       expect(
-        find.ancestor(
-          of: audioFinder,
-          matching: find.byType(RepaintBoundary),
-        ),
+        find.ancestor(of: audioFinder, matching: find.byType(RepaintBoundary)),
         findsWidgets,
       );
 

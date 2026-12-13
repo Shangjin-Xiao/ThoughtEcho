@@ -47,7 +47,7 @@ class CollapsedRichText extends StatelessWidget {
   /// [CollapsedRichTextMetrics.plan] 的值一致，否则量出来的宽度和画出来的不一样。
   final FontWeight boldWeight;
 
-  final ValueChanged<DeltaMediaRef>? onMediaTap;
+  final void Function(DeltaMediaRef media, int imageIndex)? onMediaTap;
 
   /// 块与块之间的垂直间距。
   ///
@@ -86,10 +86,19 @@ class CollapsedRichText extends StatelessWidget {
     }
     final palette = CollapsedRichTextPalette.of(context);
 
+    var imageIndex = 0;
     final children = <Widget>[
       for (final entry in plan.entries)
         if (entry.block.isMedia)
-          _buildMedia(context, entry.block, entry.mediaHeight)
+          _buildMedia(
+            context,
+            entry.block,
+            entry.mediaHeight,
+            imageIndex: entry.block.media?.kind == DeltaMediaKind.image &&
+                    (entry.block.media?.source?.isNotEmpty ?? false)
+                ? imageIndex++
+                : -1,
+          )
         else
           _CollapsedRichTextBlock(
             block: entry.block,
@@ -118,7 +127,11 @@ class CollapsedRichText extends StatelessWidget {
   }
 
   Widget _buildMedia(
-      BuildContext context, RichTextBlock block, double? height) {
+    BuildContext context,
+    RichTextBlock block,
+    double? height, {
+    required int imageIndex,
+  }) {
     final media = block.media!;
     final source = media.source;
 
@@ -151,10 +164,13 @@ class CollapsedRichText extends StatelessWidget {
 
     Widget box = SizedBox(height: height ?? inlineMediaHeight, child: child);
     final onTap = onMediaTap;
-    if (onTap != null && media.kind == DeltaMediaKind.image && source != null) {
+    if (onTap != null &&
+        media.kind == DeltaMediaKind.image &&
+        source != null &&
+        imageIndex >= 0) {
       box = GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => onTap(media),
+        onTap: () => onTap(media, imageIndex),
         child: box,
       );
     }
@@ -576,11 +592,13 @@ class CollapsedRichTextMetrics {
             available < CollapsedRichText.inlineMediaHeight
                 ? available
                 : CollapsedRichText.inlineMediaHeight;
-        entries.add(CollapsedPlannedBlock(
-          block: block,
-          maxLines: 1,
-          mediaHeight: mediaHeight,
-        ));
+        entries.add(
+          CollapsedPlannedBlock(
+            block: block,
+            maxLines: 1,
+            mediaHeight: mediaHeight,
+          ),
+        );
         height += gap + mediaHeight;
         if (mediaHeight < CollapsedRichText.inlineMediaHeight) {
           truncated = true;
@@ -634,9 +652,7 @@ class CollapsedRichTextMetrics {
       // 所以补一行、并按同一个高度记账，测量和渲染才不会漂开。
       final lines = painter.computeLineMetrics();
       final lineHeights = lines.isEmpty
-          ? <double>[
-              painter.height > 0 ? painter.height : layout.minLineHeight,
-            ]
+          ? <double>[painter.height > 0 ? painter.height : layout.minLineHeight]
           : <double>[for (final line in lines) line.height];
       var fittedLines = 0;
       var fittedHeight = 0.0;
@@ -659,11 +675,13 @@ class CollapsedRichTextMetrics {
         break;
       }
 
-      entries.add(CollapsedPlannedBlock(
-        block: block,
-        maxLines: fittedLines,
-        ellipsis: blockTruncated,
-      ));
+      entries.add(
+        CollapsedPlannedBlock(
+          block: block,
+          maxLines: fittedLines,
+          ellipsis: blockTruncated,
+        ),
+      );
       height += gap + fittedHeight;
 
       if (blockTruncated) {
@@ -904,10 +922,7 @@ class _CollapsedRichTextBlock extends StatelessWidget {
         );
 
       case RichTextBlockKind.codeBlock:
-        return ColoredBox(
-          color: palette.codeBackground,
-          child: text,
-        );
+        return ColoredBox(color: palette.codeBackground, child: text);
 
       case RichTextBlockKind.bullet:
       case RichTextBlockKind.ordered:

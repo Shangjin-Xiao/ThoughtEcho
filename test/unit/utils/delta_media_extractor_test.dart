@@ -226,12 +226,14 @@ void main() {
     test('超出上限后按最久未使用淘汰，缓存不会无界增长', () {
       final maxSize = DeltaMediaCache.stats['maxSize'] as int;
       for (var i = 0; i < maxSize + 60; i++) {
-        DeltaMediaCache.of(jsonEncode([
-          {
-            'insert': {'image': 'img_$i.png'},
-          },
-          {'insert': '\n'},
-        ]));
+        DeltaMediaCache.of(
+          jsonEncode([
+            {
+              'insert': {'image': 'img_$i.png'},
+            },
+            {'insert': '\n'},
+          ]),
+        );
       }
       expect(DeltaMediaCache.stats['cacheSize'], lessThanOrEqualTo(maxSize));
       // 下界断言：只有上界的话，"of() 因回归完全不写缓存"（cacheSize 恒为 0）
@@ -338,13 +340,17 @@ void main() {
       expect(delta.contains('"image"'), isTrue);
       expect(DeltaMediaCache.hasMediaOf(delta), isFalse);
       expect(
-          DeltaMediaCache.hasMediaOf(delta), parseDeltaMedia(delta).hasMedia);
+        DeltaMediaCache.hasMediaOf(delta),
+        parseDeltaMedia(delta).hasMedia,
+      );
     });
 
     test('答案与 parseDeltaMedia 一致', () {
       final delta = wrap({'image': 'a.png'});
       expect(
-          DeltaMediaCache.hasMediaOf(delta), parseDeltaMedia(delta).hasMedia);
+        DeltaMediaCache.hasMediaOf(delta),
+        parseDeltaMedia(delta).hasMedia,
+      );
     });
 
     test('第二次走缓存，不再解析', () {
@@ -390,6 +396,62 @@ void main() {
       final missesAfterFirst = DeltaMediaCache.stats['missCount'];
       expect(DeltaMediaCache.hasMediaOf(delta), isTrue);
       expect(DeltaMediaCache.stats['missCount'], missesAfterFirst);
+    });
+  });
+
+  group('extractDeltaImageSources', () {
+    test('空输入或畸形 delta 返回空列表', () {
+      expect(extractDeltaImageSources(null), isEmpty);
+      expect(extractDeltaImageSources(''), isEmpty);
+      expect(extractDeltaImageSources('not-json'), isEmpty);
+      expect(extractDeltaImageSources('[]'), isEmpty);
+    });
+
+    test('按文档顺序提取全部有效图片并跳过视频音频与空来源', () {
+      final delta = jsonEncode([
+        {'insert': '第一段\n'},
+        {
+          'insert': {'image': 'img1.jpg'},
+        },
+        {
+          'insert': {'video': 'v.mp4'},
+        },
+        {
+          'insert': {'image': ''},
+        },
+        {
+          'insert': {
+            'custom': {'audio': 'a.m4a'},
+          },
+        },
+        {
+          'insert': {'image': 'img2.jpg'},
+        },
+        {
+          'insert': {'image': 'img1.jpg'},
+        },
+        {'insert': '\n'},
+      ]);
+      expect(extractDeltaImageSources(delta), [
+        'img1.jpg',
+        'img2.jpg',
+        'img1.jpg',
+      ]);
+    });
+
+    test('兼容带 ops 包装对象的 delta 格式', () {
+      final delta = jsonEncode({
+        'ops': [
+          {
+            'insert': {'image': 'a.png'},
+          },
+          {
+            'insert': {'image': 'b.png'},
+          },
+          {'insert': '\n'},
+        ],
+      });
+      expect(extractDeltaImageSources(delta), ['a.png', 'b.png']);
     });
   });
 }
