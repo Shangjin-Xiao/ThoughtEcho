@@ -13,6 +13,7 @@ import 'package:thoughtecho/models/ai_task.dart';
 import 'package:thoughtecho/models/multi_ai_settings.dart';
 import 'package:thoughtecho/pages/ai_service_config_page.dart';
 import 'package:thoughtecho/pages/ai_settings_page.dart';
+import 'package:thoughtecho/widgets/ai/experimental_badge.dart';
 import 'package:thoughtecho/pages/user_guide_page.dart';
 import 'package:thoughtecho/services/agent_memory_service.dart';
 import 'package:thoughtecho/services/api_key_manager.dart';
@@ -2137,5 +2138,30 @@ void main() {
         isEmpty,
       );
     });
+
+    testWidgets(
+      'Thoughter 联网访问开关默认开启、可持久化切换，且 Dreaming 保留实验标签',
+      (tester) async {
+        expect(settingsService.agentWebAccessEnabled, isTrue);
+
+        await tester.pumpWidget(_wrap(settingsService, memoryService));
+        await tester.pumpAndSettle();
+        final l10n = _l10n(tester);
+
+        final webSwitchTitle = find.text(l10n.agentWebAccessEnableTitle);
+        await _scrollTo(tester, webSwitchTitle);
+        expect(webSwitchTitle, findsOneWidget);
+        expect(find.text(l10n.agentWebAccessEnableDesc), findsOneWidget);
+
+        await tester.tap(webSwitchTitle);
+        await tester.pumpAndSettle();
+        expect(settingsService.agentWebAccessEnabled, isFalse);
+
+        final dreamingTitle = find.text(l10n.dreamingEnableTitle);
+        await _scrollTo(tester, dreamingTitle);
+        expect(dreamingTitle, findsOneWidget);
+        expect(find.byType(ExperimentalBadge), findsOneWidget);
+      },
+    );
   });
 }

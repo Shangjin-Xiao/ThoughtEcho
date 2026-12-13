@@ -68,6 +68,9 @@ class _TestSettingsService extends ChangeNotifier implements SettingsService {
   final String? localeCode;
 
   @override
+  bool get agentWebAccessEnabled => true;
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 

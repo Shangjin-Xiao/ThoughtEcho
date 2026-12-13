@@ -120,6 +120,14 @@ class SettingsService extends ChangeNotifier {
   /// 「Thoughter 会记住你的偏好」这条一次性说明是否显示过。
   static const String _agentMemoryNoticeShownKey = 'agent_memory_notice_shown';
 
+  /// Thoughter 联网访问（web_search / web_fetch）独立总开关。默认开启。
+  static const String _agentWebAccessEnabledKey = 'agent_web_access_enabled';
+
+  /// Thoughter 正式版引导当前版本号；小于此版本时展示新/旧用户分流引导。
+  static const int currentThoughterOnboardingVersion = 1;
+  static const String _thoughterOnboardingVersionKey =
+      'thoughter_onboarding_version';
+
   /// 用户希望 Thoughter 称呼自己的名字。用户在设置里显式填写，
   /// 作为画像块里的 identity 行注入；只存本机，不进备份与同步。
   static const String _userNicknameKey = 'user_nickname';
@@ -172,6 +180,47 @@ class SettingsService extends ChangeNotifier {
       'setting': 'agent_memory',
       'enabled': value,
     });
+    notifyListeners();
+  }
+
+  /// Thoughter 联网访问总开关。默认开启。
+  bool get agentWebAccessEnabled =>
+      _mmkv.getBool(_agentWebAccessEnabledKey) ?? true;
+
+  /// 写入失败时抛出：联网访问属于隐私开关，不能静默吞掉失败。
+  Future<void> setAgentWebAccessEnabled(bool value) async {
+    final success = await _mmkv.setBool(_agentWebAccessEnabledKey, value);
+    if (!success) {
+      AppLogger.e(
+        'Thoughter 联网访问开关保存失败：MMKV setBool 返回 false（value=$value）',
+        source: 'SettingsService',
+      );
+      throw StateError('保存 Thoughter 联网访问开关失败');
+    }
+    AptabaseHelper.trackEvent('feature_used', {
+      'action': 'toggle_setting',
+      'setting': 'agent_web_access',
+      'enabled': value,
+    });
+    notifyListeners();
+  }
+
+  /// 用户已完成的 Thoughter 引导版本号（0 表示尚未完成正式版引导）。
+  int get thoughterOnboardingVersion =>
+      _mmkv.getInt(_thoughterOnboardingVersionKey) ?? 0;
+
+  bool get hasCompletedThoughterOnboarding =>
+      thoughterOnboardingVersion >= currentThoughterOnboardingVersion;
+
+  Future<void> setThoughterOnboardingVersion(int version) async {
+    final success = await _mmkv.setInt(_thoughterOnboardingVersionKey, version);
+    if (!success) {
+      AppLogger.e(
+        'Thoughter 引导版本保存失败：MMKV setInt 返回 false（version=$version）',
+        source: 'SettingsService',
+      );
+      throw StateError('保存 Thoughter 引导版本失败');
+    }
     notifyListeners();
   }
 

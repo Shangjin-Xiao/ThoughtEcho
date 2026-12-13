@@ -126,14 +126,27 @@ extension _ThoughterSession on _ThoughterPageState {
     }
   }
 
-  /// 进入 Thoughter 时的一次性提示，按顺序弹完为止。
+  /// 进入 Thoughter 时的一次性正式版分流引导（新用户 4 页 / 旧用户 3 页）。
   Future<void> _showEntryNotices() async {
-    if (!_settingsService.dontShowAgentExperimentalNotice && mounted) {
-      await showExperimentalNoticeDialog(context);
+    if (_settingsService.hasCompletedThoughterOnboarding || !mounted) {
+      return;
     }
-    if (!_settingsService.agentMemoryNoticeShown && mounted) {
-      await showAgentMemoryNoticeDialog(context);
+    AgentMemoryService? memoryService;
+    try {
+      memoryService = context.read<AgentMemoryService>();
+    } catch (_) {
+      memoryService = null;
     }
+    final audience = await resolveThoughterOnboardingAudience(
+      settingsService: _settingsService,
+      chatSessionService: _chatSessionService,
+      agentMemoryService: memoryService,
+    );
+    if (!mounted) return;
+    await showThoughterOnboardingDialog(
+      context,
+      audience: audience,
+    );
   }
 
   /// 自动发起首轮请求前先等一次性提示关掉。

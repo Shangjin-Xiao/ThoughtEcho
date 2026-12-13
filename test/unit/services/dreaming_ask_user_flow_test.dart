@@ -30,6 +30,9 @@ class _FlowTestSettingsService extends ChangeNotifier
   DateTime? _lastDreamingAt;
 
   @override
+  bool get agentWebAccessEnabled => true;
+
+  @override
   bool get agentMemoryEnabled => _agentMemoryEnabled;
 
   @override

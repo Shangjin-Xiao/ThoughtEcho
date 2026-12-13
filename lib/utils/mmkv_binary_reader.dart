@@ -129,6 +129,7 @@ class MmkvKeySchema {
     'periodic_insights_sqlite_migrated_v1',
     'ai_auto_enable_pending_v1',
     'agent_memory_enabled',
+    'agent_web_access_enabled',
     'agent_memory_notice_shown',
     'dreaming_enabled',
     'dreaming_on_idle_enabled',
@@ -189,6 +190,7 @@ class MmkvKeySchema {
 
   static const Set<String> intKeys = {
     'agent_memory_last_dreaming_at',
+    'thoughter_onboarding_version',
     'custom_color',
     'log_level',
     'sort_order',

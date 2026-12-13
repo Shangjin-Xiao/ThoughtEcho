@@ -36,6 +36,7 @@ import '../services/agent_service.dart'
 import '../services/agent_tool.dart'
     show AgentFailureType, AgentRequestException, AgentResponse;
 import '../models/note_proposal_artifact.dart';
+import '../services/agent_memory_service.dart';
 import '../services/ai_service.dart';
 import '../services/agent_tools/ask_user_tool.dart';
 import '../services/agent_tools/propose_note_edit_tool.dart';
@@ -57,10 +58,9 @@ import '../utils/report_period_labels.dart';
 import '../utils/report_period_utils.dart';
 import '../utils/string_utils.dart';
 import '../utils/time_utils.dart';
-import '../widgets/ai/agent_memory_notice.dart';
+import '../widgets/ai/thoughter_onboarding_dialog.dart';
 import '../widgets/ai/ai_workflow_cards.dart';
 import '../widgets/ai/ask_user_card.dart';
-import '../widgets/ai/experimental_badge.dart';
 import '../widgets/ai/note_proposal_card.dart';
 import '../widgets/ai/thinking_widget.dart';
 import '../widgets/ai/tool_progress_panel.dart';
