@@ -9,10 +9,21 @@ import 'package:thoughtecho/services/settings_service.dart';
 import '../../test_harness.dart';
 
 class _RecordingTool extends AgentTool {
-  _RecordingTool(this.name, {this.resultContent = 'ok'});
+  _RecordingTool(
+    this.name, {
+    this.resultContent = 'ok',
+    this.isReadOnly = false,
+    this.isConcurrencySafe = false,
+  });
 
   @override
   final String name;
+
+  @override
+  final bool isReadOnly;
+
+  @override
+  final bool isConcurrencySafe;
 
   final String resultContent;
   int executeCount = 0;
@@ -50,6 +61,12 @@ openai.ChatCompletion _toolCallCompletion(
   String callId,
   String toolName,
 ) {
+  return _multiToolCallCompletion([(id: callId, name: toolName)]);
+}
+
+openai.ChatCompletion _multiToolCallCompletion(
+  List<({String id, String name})> calls,
+) {
   return openai.ChatCompletion(
     object: 'chat.completion',
     model: 'test-model',
@@ -58,13 +75,14 @@ openai.ChatCompletion _toolCallCompletion(
         message: openai.AssistantMessage(
           content: null,
           toolCalls: [
-            openai.ToolCall.functionCall(
-              id: callId,
-              call: openai.FunctionCall(
-                name: toolName,
-                arguments: '{}',
+            for (final call in calls)
+              openai.ToolCall.functionCall(
+                id: call.id,
+                call: openai.FunctionCall(
+                  name: call.name,
+                  arguments: '{}',
+                ),
               ),
-            ),
           ],
         ),
         finishReason: openai.FinishReason.toolCalls,
@@ -287,5 +305,69 @@ void main() {
         containsAll(<String>['web_search', 'web_fetch']),
       );
     });
+
+    test(
+      'runAgent() keeps initial OFF webAccessEnabled snapshot even if toggled ON mid-run (sequential & parallel)',
+      () async {
+        await settingsService.setAgentWebAccessEnabled(false);
+
+        final webSearchTool = _RecordingTool(
+          'web_search',
+          isReadOnly: true,
+          isConcurrencySafe: true,
+        );
+        final webFetchTool = _RecordingTool(
+          'web_fetch',
+          isReadOnly: true,
+          isConcurrencySafe: true,
+        );
+
+        final capturedToolFeedback = <String>[];
+        var round = 0;
+        final service = AgentService(
+          settingsService: settingsService,
+          tools: [webSearchTool, webFetchTool],
+          apiKeyResolver: (_) async => 'test-key',
+          completionRequester: ({
+            required provider,
+            required messages,
+            required tools,
+            required temperature,
+            required maxTokens,
+          }) async {
+            round++;
+            for (final msg in messages) {
+              if (msg is openai.ToolMessage) {
+                capturedToolFeedback.add(msg.content);
+              }
+            }
+            if (round == 1) {
+              // Simulate user turning web access ON mid-run before tool execution.
+              await settingsService.setAgentWebAccessEnabled(true);
+              return _toolCallCompletion('call_seq_web', 'web_search');
+            }
+            if (round == 2) {
+              // Also exercise the parallel read-only execution branch.
+              return _multiToolCallCompletion([
+                (id: 'call_par_search', name: 'web_search'),
+                (id: 'call_par_fetch', name: 'web_fetch'),
+              ]);
+            }
+            return _textCompletion('本轮按开始时的关闭联网快照执行。');
+          },
+        );
+
+        final response = await service.runAgent(userMessage: '中途开启联网测试');
+        expect(response.content, contains('关闭联网快照'));
+        expect(webSearchTool.executeCount, 0);
+        expect(webFetchTool.executeCount, 0);
+        expect(
+          capturedToolFeedback
+              .where((text) => text.contains('联网访问当前已关闭'))
+              .length,
+          greaterThanOrEqualTo(3),
+        );
+      },
+    );
   });
 }

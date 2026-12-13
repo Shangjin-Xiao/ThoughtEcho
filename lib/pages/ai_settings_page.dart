@@ -427,7 +427,7 @@ class _AgentMemorySectionState extends State<_AgentMemorySection> {
           SwitchListTile(
             title: Wrap(
               crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 6,
+              spacing: 8,
               runSpacing: 4,
               children: [
                 Text(l10n.dreamingEnableTitle),

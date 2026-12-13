@@ -36,7 +36,10 @@ Future<ThoughterOnboardingAudience> resolveThoughterOnboardingAudience({
 
   if (chatSessionService != null) {
     try {
-      final sessions = await chatSessionService.getAllSessions(limit: 1);
+      final sessions = await ChatSessionService.getRecentAgentSessions(
+        chatSessionService,
+        limit: 1,
+      );
       if (sessions.isNotEmpty) {
         return ThoughterOnboardingAudience.upgradingUser;
       }

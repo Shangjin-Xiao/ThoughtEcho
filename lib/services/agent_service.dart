@@ -712,6 +712,7 @@ class AgentService extends ChangeNotifier {
           final executionResults = await _executePendingToolCalls(
             pendingExecutions,
             runId: runId,
+            webAccessEnabled: webAccessEnabled,
           );
 
           if (!_shouldContinue(runId)) {
@@ -1829,6 +1830,7 @@ class AgentService extends ChangeNotifier {
   Future<List<_ToolExecutionResult>> _executePendingToolCalls(
     List<_PendingToolExecution> pendingExecutions, {
     required int runId,
+    bool? webAccessEnabled,
   }) async {
     if (pendingExecutions.isEmpty) {
       return const <_ToolExecutionResult>[];
@@ -1856,6 +1858,7 @@ class AgentService extends ChangeNotifier {
         final result = await _executeToolSafely(
           pending.parsedToolCall,
           runId: runId,
+          webAccessEnabled: webAccessEnabled,
         );
         return _ToolExecutionResult(pending: pending, result: result);
       }).toList(growable: false);
@@ -1870,6 +1873,7 @@ class AgentService extends ChangeNotifier {
       final result = await _executeToolSafely(
         pending.parsedToolCall,
         runId: runId,
+        webAccessEnabled: webAccessEnabled,
       );
       results.add(_ToolExecutionResult(pending: pending, result: result));
       if (!_shouldContinue(runId)) {

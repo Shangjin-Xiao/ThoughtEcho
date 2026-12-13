@@ -5001,7 +5001,7 @@
   "thoughterOnboardingUpgradeBody": "Thoughter quitte la phase expérimentale sans étiquette Bêta, avec une expérience plus fluide et fiable.",
   "thoughterOnboardingUpgradeSyncNote": "Vos conversations et (si activée) votre mémoire à long terme sont désormais sauvegardées et synchronisées avec vos notes.",
   "thoughterOnboardingWebTitle": "Contrôle de l'accès au web",
-  "thoughterOnboardingWebBody": "Activé, Thoughter utilise le web pour vérifier une information incertaine ou lire un lien fourni. Désactivé, il s'appuie uniquement sur vos notes locales.",
+  "thoughterOnboardingWebBody": "Activé, Thoughter utilise le web pour vérifier une information incertaine ou lire un lien fourni. Désactivé, il répond uniquement à partir de vos notes locales et de ses connaissances existantes.",
   "thoughterOnboardingWebPrivacyNote": "Confidentialité : lorsque cette option est activée, les requêtes ou URL sont envoyées à des services web externes. Activée par défaut, désactivable dès maintenant.",
   "thoughterOnboardingMemoryTitle": "Mémoire à long terme",
   "thoughterOnboardingMemoryBody": "Activée, Thoughter retient votre nom préféré, vos préférences de style et vos contextes importants pour mieux vous répondre.",

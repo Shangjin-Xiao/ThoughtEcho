@@ -24,6 +24,13 @@ class _StubChatSessionService extends ChatSessionService {
   }) async {
     return _sessions.take(limit).toList(growable: false);
   }
+
+  @override
+  Future<List<ChatSession>> getAgentSessions() async {
+    return _sessions
+        .where((session) => session.sessionType == 'agent')
+        .toList(growable: false);
+  }
 }
 
 Widget _buildOnboardingHost({
@@ -103,6 +110,25 @@ void main() {
         agentMemoryService: memoryService,
       );
       expect(audience, ThoughterOnboardingAudience.upgradingUser);
+    });
+
+    test('returns newUser when only note-bound AI sessions exist', () async {
+      final now = DateTime.now();
+      final audience = await resolveThoughterOnboardingAudience(
+        settingsService: settingsService,
+        chatSessionService: _StubChatSessionService([
+          ChatSession(
+            id: 'note-session-1',
+            sessionType: 'note',
+            noteId: 'quote-1',
+            title: '笔记内 AI 对话',
+            createdAt: now,
+            lastActiveAt: now,
+          ),
+        ]),
+        agentMemoryService: memoryService,
+      );
+      expect(audience, ThoughterOnboardingAudience.newUser);
     });
 
     test('returns upgradingUser via DB fallback when historical sessions exist',

@@ -305,6 +305,15 @@ class _InMemoryChatSessionService extends ChatSessionService {
   }
 
   @override
+  Future<List<ChatSession>> getAgentSessions() async {
+    final agentSessions = _sessions.values
+        .where((session) => session.sessionType == 'agent')
+        .toList()
+      ..sort((a, b) => b.lastActiveAt.compareTo(a.lastActiveAt));
+    return agentSessions;
+  }
+
+  @override
   Future<Map<String, ChatSessionOverview>> getSessionOverviews(
     List<String> sessionIds,
   ) async {
