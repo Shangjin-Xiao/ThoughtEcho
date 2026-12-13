@@ -3307,7 +3307,7 @@
   "localAiFeaturesDesc": "온디바이스 AI로 메모 작성 경험을 향상하세요",
   "enableLocalAi": "로컬 AI 활성화",
   "enableLocalAiDesc": "온디바이스 AI 기능을 활성화하려면 켜세요.",
-  "localAiPreviewNote": "온디바이스 AI 기능은 노트를 업로드하지 않고 기기에서 직접 실행되며, 음성 텍스트 변환, OCR 및 스마트 정리 기능을 필요에 따라 언제든 켜거나 끌 수 있습니다.",
+  "localAiPreviewNote": "로컬 AI는 노트를 업로드하지 않고 기기에서 오프라인으로 실행되도록 설계되었습니다. 관련 기능은 아직 개발 중이며, 이 화면에서는 스위치 사전 설정만 가능합니다. 음성 텍스트 변환 및 OCR 등의 기능은 아직 제공되지 않습니다.",
   "inputEnhancement": "입력 향상",
   "searchAndDiscovery": "검색 및 발견",
   "contentAnalysis": "콘텐츠 분석",

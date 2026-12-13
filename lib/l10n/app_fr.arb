@@ -3293,7 +3293,7 @@
   "localAiFeaturesDesc": "Améliorez votre expérience de prise de notes avec l'IA sur l'appareil",
   "enableLocalAi": "Activer l'IA locale",
   "enableLocalAiDesc": "Activez pour activer les fonctionnalités d'IA sur l'appareil",
-  "localAiPreviewNote": "Les fonctionnalités d'IA sur l'appareil fonctionnent localement sans envoyer vos notes, offrant la dictée vocale, l'OCR et l'organisation intelligente activables à tout moment.",
+  "localAiPreviewNote": "L'IA locale est conçue pour fonctionner sur l'appareil sans envoyer vos notes. Les fonctionnalités associées sont encore en développement : cette page permet uniquement de préconfigurer les options, et des fonctions comme la dictée vocale ou l'OCR ne sont pas encore disponibles.",
   "inputEnhancement": "Amélioration de l'entrée",
   "searchAndDiscovery": "Recherche et découverte",
   "contentAnalysis": "Analyse de contenu",

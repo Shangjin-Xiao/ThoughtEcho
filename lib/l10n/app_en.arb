@@ -3594,7 +3594,7 @@
   "localAiFeaturesDesc": "Enhance your note-taking experience with on-device AI",
   "enableLocalAi": "Enable Local AI",
   "enableLocalAiDesc": "Turn on to enable on-device AI features",
-  "localAiPreviewNote": "On-device AI features run locally without uploading your notes, providing speech-to-text, OCR, and smart organization that you can toggle anytime.",
+  "localAiPreviewNote": "Local AI is designed to run on-device without uploading your notes. Related capabilities are still under development; this page only lets you pre-configure toggles, and features such as speech-to-text and OCR are not yet available.",
   "inputEnhancement": "Input Enhancement",
   "searchAndDiscovery": "Search & Discovery",
   "contentAnalysis": "Content Analysis",

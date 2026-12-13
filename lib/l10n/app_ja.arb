@@ -3307,7 +3307,7 @@
   "localAiFeaturesDesc": "オンデバイスAIでノート体験を向上",
   "enableLocalAi": "有効化",
   "enableLocalAiDesc": "オンデバイスAI機能を有効にする",
-  "localAiPreviewNote": "オンデバイスAI機能は端末上で動作し、ノートをアップロードせずに音声文字起こしやOCR、スマート整理を利用できます。必要に応じていつでも切り替えられます。",
+  "localAiPreviewNote": "ローカルAIはノートをアップロードせず端末上で動作するよう設計されています。関連機能は現在開発中であり、この画面ではスイッチの事前設定のみ可能です。音声文字起こしやOCRなどの機能はまだ利用できません。",
   "inputEnhancement": "入力拡張",
   "searchAndDiscovery": "検索と発見",
   "contentAnalysis": "コンテンツ分析",

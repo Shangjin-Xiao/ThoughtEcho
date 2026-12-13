@@ -3585,7 +3585,7 @@
   "localAiFeaturesDesc": "使用裝置端 AI 能力增強筆記體驗",
   "enableLocalAi": "啟用本地 AI",
   "enableLocalAiDesc": "開啟後將啟用裝置端 AI 功能",
-  "localAiPreviewNote": "本地 AI 功能在裝置端運行，無需上傳筆記內容即可使用語音轉寫、OCR 識別與智慧整理等能力，可按需自由開啟或關閉。",
+  "localAiPreviewNote": "本地 AI 旨在裝置端離線運行，無需上傳筆記內容。相關能力仍在持續開發中，目前頁面僅用於提前配置開關，語音轉寫、OCR 等功能暫未正式開放。",
   "inputEnhancement": "輸入增強",
   "searchAndDiscovery": "搜尋與發現",
   "contentAnalysis": "內容分析",
