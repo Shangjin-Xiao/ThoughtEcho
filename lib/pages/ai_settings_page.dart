@@ -9,6 +9,7 @@ import '../services/agent_memory_service.dart';
 import '../services/settings_service.dart';
 import '../utils/app_logger.dart';
 import '../utils/aptabase_helper.dart';
+import '../widgets/ai/experimental_badge.dart';
 import '../widgets/app_snackbar.dart';
 import 'agent_memory/agent_memory_page.dart';
 import 'ai_provider_edit_page.dart';
@@ -366,6 +367,14 @@ class _AgentMemorySectionState extends State<_AgentMemorySection> {
       child: Column(
         children: [
           SwitchListTile(
+            title: Text(l10n.agentWebAccessEnableTitle),
+            subtitle: Text(l10n.agentWebAccessEnableDesc),
+            value: settingsService.agentWebAccessEnabled,
+            onChanged: _setWebAccessEnabled,
+            secondary: const Icon(Icons.public_outlined),
+          ),
+          const Divider(height: 1),
+          SwitchListTile(
             title: Text(l10n.agentMemoryEnableTitle),
             subtitle: Text(l10n.agentMemoryEnableDesc),
             value: settingsService.agentMemoryEnabled,
@@ -416,7 +425,15 @@ class _AgentMemorySectionState extends State<_AgentMemorySection> {
           ),
           const Divider(height: 1),
           SwitchListTile(
-            title: Text(l10n.dreamingEnableTitle),
+            title: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                Text(l10n.dreamingEnableTitle),
+                const ExperimentalBadge(compact: true),
+              ],
+            ),
             subtitle: Text(l10n.dreamingEnableDesc),
             value: settingsService.dreamingEnabled,
             onChanged:
@@ -472,6 +489,22 @@ class _AgentMemorySectionState extends State<_AgentMemorySection> {
         ],
       ),
     );
+  }
+
+  Future<void> _setWebAccessEnabled(bool value) async {
+    final l10n = AppLocalizations.of(context);
+    try {
+      await context.read<SettingsService>().setAgentWebAccessEnabled(value);
+    } catch (e, stack) {
+      logError(
+        'Thoughter 联网访问开关保存失败（value=$value）',
+        error: e,
+        stackTrace: stack,
+        source: 'AISettingsPage',
+      );
+      if (!mounted) return;
+      AppSnackBar.error(context, l10n.agentWebAccessSwitchFailed);
+    }
   }
 
   Future<void> _setMemoryEnabled(bool value) async {

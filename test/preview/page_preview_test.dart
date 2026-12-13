@@ -199,6 +199,13 @@ class PreviewSettingsService extends MockSettingsService {
   @override
   bool get agentMemoryNoticeShown => true;
   @override
+  bool get agentWebAccessEnabled => true;
+  @override
+  int get thoughterOnboardingVersion =>
+      SettingsService.currentThoughterOnboardingVersion;
+  @override
+  bool get hasCompletedThoughterOnboarding => true;
+  @override
   String get userNickname => '';
 }
 

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import '../gen_l10n/app_localizations.dart';
 import '../utils/aptabase_helper.dart';
 import '../utils/color_utils.dart'; // applyOpacity 扩展方法
-import 'ai/experimental_badge.dart';
 import '../theme/theme_style.dart';
 
 /// AI 功能选项的数据模型
@@ -165,7 +164,6 @@ class AiOptionsMenu extends StatelessWidget {
           subtitle: l10n.askNoteDesc,
           onTap: onAskNote!,
           iconColor: theme.colorScheme.primary,
-          isExperimental: true,
         ),
     ];
 
@@ -202,8 +200,6 @@ class AiOptionsMenu extends StatelessWidget {
                           .titleLarge
                           ?.copyWith(color: theme.colorScheme.onSurface),
                     ),
-                    const SizedBox(width: 8),
-                    const ExperimentalBadge(compact: true),
                   ],
                 ),
               ),
@@ -270,13 +266,6 @@ class AiOptionsMenu extends StatelessWidget {
                                 .titleMedium
                                 ?.copyWith(color: theme.colorScheme.onSurface),
                           ),
-                          if (option.isExperimental) ...[
-                            const SizedBox(width: 6),
-                            const ExperimentalBadge(
-                              compact: true,
-                              enableTapNotice: false,
-                            ),
-                          ],
                         ],
                       ),
                       if (option.subtitle.isNotEmpty) ...[

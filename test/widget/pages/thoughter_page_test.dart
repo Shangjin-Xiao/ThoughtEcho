@@ -884,6 +884,9 @@ void main() {
       // 记忆提示同理：这些用例测的是会话行为，不是首次进入的引导。留着它会挡住
       // 自动发起的首轮请求（那一轮刻意要等提示关掉）。
       await settingsService.setAgentMemoryNoticeShown(true);
+      await settingsService.setThoughterOnboardingVersion(
+        SettingsService.currentThoughterOnboardingVersion,
+      );
       chatSessionService = _InMemoryChatSessionService();
       // 等待 AI 响应时列表末尾有一枚一直闪的光标，pumpAndSettle 永远等不到
       // 静止。打开"减弱动态效果"把它定住——真机上这项设置本来也该定住它。
@@ -1104,9 +1107,11 @@ void main() {
     // 首次进入时的一次性提示会告知「Thoughter 会记住你」，并给一个当场关掉的
     // 出口。自动发起的首轮请求必须等它——那一轮没人按发送键，抢在提示前跑的话，
     // 用户点「先不要记」时记忆已经读写完了。
-    testWidgets('initialQuestion waits for the entry notice before running',
+    testWidgets('initialQuestion waits for the entry onboarding before running',
         (tester) async {
+      await settingsService.setDontShowAgentExperimentalNotice(false);
       await settingsService.setAgentMemoryNoticeShown(false);
+      await settingsService.setThoughterOnboardingVersion(0);
       final agentService = _FakeAgentService(settingsService: settingsService);
 
       await tester.pumpWidget(
@@ -1124,15 +1129,17 @@ void main() {
       await tester.pumpAndSettle();
 
       final l10n = _l10n(tester);
-      // 提示还开着：一轮都不许跑
-      expect(find.text(l10n.agentMemoryNoticeTitle), findsOneWidget);
+      // 引导还开着：一轮都不许跑
+      expect(find.text(l10n.thoughterOnboardingWelcomeTitle), findsOneWidget);
       expect(agentService.runCount, 0);
 
-      await tester.tap(find.text(l10n.agentMemoryNoticeGotIt));
+      await tester
+          .tap(find.byKey(const ValueKey('thoughter_onboarding.skip_button')));
       await tester.pumpAndSettle();
       await _settleAgentTurn(tester);
 
-      expect(find.text(l10n.agentMemoryNoticeTitle), findsNothing);
+      expect(find.text(l10n.thoughterOnboardingWelcomeTitle), findsNothing);
+      expect(settingsService.hasCompletedThoughterOnboarding, isTrue);
       expect(agentService.runCount, 1);
     });
 
@@ -2768,9 +2775,11 @@ void main() {
     });
 
     testWidgets(
-        'auto shows experimental notice dialog when enabled and allows closing with dontShowAgain',
+        'auto shows 4-page onboarding for new user and persists completion',
         (WidgetTester tester) async {
       await settingsService.setDontShowAgentExperimentalNotice(false);
+      await settingsService.setAgentMemoryNoticeShown(false);
+      await settingsService.setThoughterOnboardingVersion(0);
       final agentService = _FakeAgentService(settingsService: settingsService);
 
       final harness = await _buildHarness(
@@ -2785,53 +2794,47 @@ void main() {
       await tester.pumpWidget(harness);
       await tester.pumpAndSettle();
 
-      // Dialog is auto-shown
-      expect(find.byType(Dialog), findsOneWidget);
-      expect(find.text('Thoughter 实验性功能说明'), findsOneWidget);
-
       final l10n = _l10n(tester);
-      final checkboxSemanticsFinder = find.byWidgetPredicate(
-        (widget) =>
-            widget is Semantics &&
-            widget.properties.label == l10n.dontShowAgain,
-      );
-      expect(checkboxSemanticsFinder, findsOneWidget);
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(find.text('1 / 4'), findsOneWidget);
+      expect(find.text(l10n.thoughterOnboardingWelcomeTitle), findsOneWidget);
 
-      final initialSemanticsWidget =
-          tester.widget<Semantics>(checkboxSemanticsFinder);
-      expect(initialSemanticsWidget.properties.label, l10n.dontShowAgain);
-      expect(initialSemanticsWidget.properties.checked, isFalse);
-      expect(initialSemanticsWidget.properties.button, isNot(isTrue));
-
-      // Check "不再自动提示"
-      final checkbox = find.byType(Checkbox);
-      expect(checkbox, findsOneWidget);
-      await tester.tap(checkbox);
+      final nextBtn =
+          find.byKey(const ValueKey('thoughter_onboarding.primary_button'));
+      await tester.tap(nextBtn);
       await tester.pumpAndSettle();
+      expect(find.text('2 / 4'), findsOneWidget);
+      expect(find.text(l10n.thoughterOnboardingWebTitle), findsOneWidget);
 
-      final toggledSemanticsWidget =
-          tester.widget<Semantics>(checkboxSemanticsFinder);
-      expect(toggledSemanticsWidget.properties.label, l10n.dontShowAgain);
-      expect(toggledSemanticsWidget.properties.checked, isTrue);
-      expect(toggledSemanticsWidget.properties.button, isNot(isTrue));
+      await tester.tap(nextBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('3 / 4'), findsOneWidget);
+      expect(find.text(l10n.thoughterOnboardingMemoryTitle), findsWidgets);
 
-      // Tap close button (Icons.close inside Dialog header)
-      final closeButton = find.descendant(
-        of: find.byType(Dialog),
-        matching: find.byIcon(Icons.close),
+      await tester.tap(nextBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('4 / 4'), findsOneWidget);
+      expect(find.text(l10n.thoughterOnboardingDreamingTitle), findsWidgets);
+      expect(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byType(ExperimentalBadge),
+        ),
+        findsWidgets,
       );
-      expect(closeButton, findsOneWidget);
-      await tester.tap(closeButton);
+
+      await tester.tap(nextBtn);
       await tester.pumpAndSettle();
 
       expect(find.byType(Dialog), findsNothing);
-      expect(settingsService.dontShowAgentExperimentalNotice, isTrue);
+      expect(settingsService.hasCompletedThoughterOnboarding, isTrue);
     });
 
     testWidgets(
-        'shows notice dialog when tapping ExperimentalBadge tag in app bar',
+        'auto shows 3-page upgrade onboarding for legacy user and hides ExperimentalBadge in AppBar',
         (WidgetTester tester) async {
       await settingsService.setDontShowAgentExperimentalNotice(true);
+      await settingsService.setThoughterOnboardingVersion(0);
       final agentService = _FakeAgentService(settingsService: settingsService);
 
       final harness = await _buildHarness(
@@ -2846,18 +2849,35 @@ void main() {
       await tester.pumpWidget(harness);
       await tester.pumpAndSettle();
 
-      // Initially no dialog because dontShow is true
-      expect(find.byType(Dialog), findsNothing);
+      final l10n = _l10n(tester);
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(find.text('1 / 3'), findsOneWidget);
+      expect(find.text(l10n.thoughterOnboardingUpgradeTitle), findsOneWidget);
 
-      // Tap on ExperimentalBadge tag in AppBar
-      final badgeFinder = find.byType(ExperimentalBadge);
-      expect(badgeFinder, findsOneWidget);
-      await tester.tap(badgeFinder);
+      final nextBtn =
+          find.byKey(const ValueKey('thoughter_onboarding.primary_button'));
+      await tester.tap(nextBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('2 / 3'), findsOneWidget);
+      expect(find.text(l10n.thoughterOnboardingWebTitle), findsOneWidget);
+
+      await tester.tap(nextBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('3 / 3'), findsOneWidget);
+      expect(find.text(l10n.thoughterOnboardingDreamingTitle), findsWidgets);
+
+      await tester.tap(nextBtn);
       await tester.pumpAndSettle();
 
-      // Dialog pops up
-      expect(find.byType(Dialog), findsOneWidget);
-      expect(find.text('Thoughter 实验性功能说明'), findsOneWidget);
+      expect(find.byType(Dialog), findsNothing);
+      expect(settingsService.hasCompletedThoughterOnboarding, isTrue);
+      expect(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byType(ExperimentalBadge),
+        ),
+        findsNothing,
+      );
     });
 
     // 「新建对话」以前直接调 _createNewSession，于是按钮本身就往 chat_sessions
@@ -4780,7 +4800,7 @@ void main() {
           of: find.byType(AppBar),
           matching: find.byType(ExperimentalBadge),
         ),
-        findsOneWidget,
+        findsNothing,
       );
       expect(
         find.byKey(const ValueKey('thoughter_model_switcher')),

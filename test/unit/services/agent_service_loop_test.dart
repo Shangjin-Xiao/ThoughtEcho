@@ -36,6 +36,9 @@ class _FakeSettingsService extends ChangeNotifier implements SettingsService {
       );
 
   @override
+  bool get agentWebAccessEnabled => true;
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
@@ -334,8 +337,9 @@ void main() {
         expect(systemPrompt, contains('编辑器的 AI 菜单'));
         expect(systemPrompt, contains('距上次已过 7 天'));
         expect(systemPrompt, contains('近 60 天笔记够 10 条'));
-        expect(systemPrompt, contains('不进备份、不同步'));
-        expect(systemPrompt, contains('没有单条管理列表'));
+        expect(systemPrompt, contains('随笔记备份与同步'));
+        expect(systemPrompt, contains('记忆列表'));
+        expect(systemPrompt, contains('联网访问开关'));
       },
     );
 

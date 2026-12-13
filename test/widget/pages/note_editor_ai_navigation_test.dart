@@ -101,6 +101,16 @@ class _MockSettingsService extends ChangeNotifier implements SettingsService {
   bool get agentMemoryEnabled => false;
 
   @override
+  bool get agentWebAccessEnabled => true;
+
+  @override
+  int get thoughterOnboardingVersion =>
+      SettingsService.currentThoughterOnboardingVersion;
+
+  @override
+  bool get hasCompletedThoughterOnboarding => true;
+
+  @override
   noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
