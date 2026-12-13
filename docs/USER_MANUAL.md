@@ -143,8 +143,8 @@ Ollama 官方提供了云端接口服务，支持直接调用多种主流开源�
 - **AI 功能开关**：按需独立开启或关闭「今日思考使用 AI」、「周期报告洞察使用 AI」与「AI 卡片生成」。
 - **长期记忆**：开启后允许 Thoughter 跨对话记住您的表达习惯与偏好；关闭后立即停用记忆读取与记录。
 - **称呼**：设置您希望 Thoughter 对您的称呼，留空则不特别称呼。
-- **查看与管理记忆**：随时查看、编辑或删除已记住的画像条目；带有「由笔记提炼」标识的条目可点击展开查看来源笔记。
-- **自动整理记忆**：控制后台自动梳理近期笔记偏好的总开关，支持分别设置「应用闲置时整理」与「生成洞察后整理」。若在整理过程中关闭长期记忆或自动整理开关，后台整理会立即停止并丢弃未完成结果，不会写入任何新内容。
+- **查看与管理记忆**：进入可视化记忆管理面板，按分类筛选、搜索、编辑或单条遗忘已记住的画像、近期状态与记忆细节，并查看每条记忆的来源标识与关联笔记数量。
+- **自动整理记忆（实验性）**：控制后台自动梳理近期笔记偏好的总开关，支持分别设置「应用闲置时整理」与「生成洞察后整理」。若在整理过程中关闭长期记忆或自动整理开关，后台整理会立即停止并丢弃未完成结果，不会写入任何新内容。
 - **清空记忆**：一键清空本机保存的所有 Thoughter 记忆条目，不会影响您的笔记内容。
 
 ---
@@ -170,9 +170,9 @@ Ollama 官方提供了云端接口服务，支持直接调用多种主流开源�
 - **清除格式** - 移除所有格式
 - **搜索** - 在文档中搜索内容
 
-### Thoughter 辅助功能（✨ 按钮，实验性 / Beta）
+### Thoughter 辅助功能（✨ 按钮）
 
-> ⚠️ **实验性功能说明**：Thoughter 属于实验性 AI 智能助手。AI 回答可能包含错误或不准确内容，请客观核查；AI 不会直接改写您的笔记，所有的创建与修改建议均必须由您点击保存/应用后才会生效。
+> 💡 **使用提示**：AI 回答可能包含错误或不准确内容，请客观核查；Thoughter 不会直接改写您的笔记，所有的创建与修改建议均必须由您点击「保存」/「应用」后才会生效。
 
 点击编辑器顶部的 ✨ 按钮，可使用以下 AI 功能：
 
@@ -354,7 +354,7 @@ Ollama 官方提供了云端接口服务，支持直接调用多种主流开源�
 
 ### Thoughter AI 对话助手
 
-> ⚠️ **实验性功能**：Thoughter 目前为实验性 AI 智能助手，AI 回答可能包含错误，请自行核查；Thoughter 不会直接改写您的笔记，所有创建和修改建议须由您点击「保存」/「应用」后才会生效。
+> 💡 **使用提示**：AI 回答可能包含错误或不准确内容，请自行核查；Thoughter 不会直接改写您的笔记，所有创建和修改建议须由您点击「保存」/「应用」后才会生效。
 
 Thoughter 是心迹内置的 AI 对话助手，支持自然语言对话、笔记联动分析与智能体自动化工作流，帮助您整理思路、挖掘洞察并快速创作。
 
@@ -400,7 +400,7 @@ Thoughter 是心迹内置的 AI 对话助手，支持自然语言对话、笔记
 - **长期记忆**：Thoughter 支持跨会话记住您的写作偏好、表达习惯与个人背景，并在对话中自动保持一致。
 - **本地独立存储与同步控制**：长期记忆保存在本地独立数据库（`agent_memory.db`）中。**开启长期记忆开关时**，它会随手动备份/恢复、LocalSend 局域网同步与 WebDAV 同步按规则安全合并；**关闭长期记忆开关时**，备份导出与多端同步均会跳过记忆数据（WebDAV 同步时也会保留云端已有记忆不被抹除），保障您的自主控制权。
 - **用户称呼**：支持在 Thoughter 中设置自定义昵称，让 AI 按照您喜欢的方式称呼您。
-- **记忆管理**：可在「设置」→「AI 设置」→「查看与管理记忆」中随时查看当前已记录的画像条目，或通过「清空记忆」一键重置。
+- **记忆管理**：可在「设置」→「AI 设置」→「查看与管理记忆」中进入长期记忆可视化面板，按分类筛选、搜索、修改或遗忘条目，执行整理压缩，或一键清空全部记忆。
 
 **思考过程与快捷操作**：
 
@@ -414,16 +414,37 @@ Thoughter 是心迹内置的 AI 对话助手，支持自然语言对话、笔记
 
 ---
 
+### 长期记忆可视化管理面板
+
+**访问路径**：设置 → AI 设置 → 查看与管理记忆（需先开启「长期记忆」）
+
+心迹为 Thoughter 的长期记忆提供了完整的可视化管理面板，让您对 AI 记住的每一条信息保持清晰可见与完全掌控：
+
+- **概览统计卡片**：顶部直观展示当前设置的称呼，以及活跃的「画像特质」、「近期状态」与「记忆细节」数量概览，下拉即可刷新最新数据。
+- **分类标签筛选（5 个视图）**：
+  - **全部**：汇总展示当前全部活跃的画像特质、近期状态与记忆细节。
+  - **画像特质**：展示长期生效的个人画像（涵盖身份、偏好、风格、反馈、品味、文风等维度）。
+  - **近期状态**：展示由近期笔记提炼的阶段性近况切片，卡片顶部标注剩余有效天数，到期后自动失效清理。
+  - **记忆细节**：展示在对话或笔记中记录的具体事实细节及分类标签。
+  - **历史更迭**：当某项画像特质被更新替代时自动出现，用于查看已被取代的历史版本。
+- **关键词实时搜索**：点击右上角搜索图标，可按关键词实时筛选画像指令、近期状态与记忆细节。
+- **精细修正与单条遗忘**：活跃的画像特质支持直接点击编辑图标修改措辞（手动编辑后的画像不会被后台自动整理覆盖）；任意画像、近期状态或记忆细节均支持单条点击删除并确认遗忘。
+- **来源标识与笔记依据**：每条卡片底部均标注观察日期、来源渠道（如「由笔记提炼」、「Thoughter 对话」或「手动编辑」），并在由笔记归纳的条目上显示关联的来源笔记数量，方便核查记忆依据。
+- **整理记忆与容量控制**：点击右上角「⋮」菜单中的「整理记忆」，可手动执行压缩裁剪，自动清理已过期的近期状态、过时的历史画像与低权重细节，保持记忆库精简高效；菜单中亦提供「清空记忆」用于一键清除本机全部记忆（不影响笔记数据）。
+
+---
+
 ### Thoughter 梦境整理 (Dreaming) 与长期记忆提炼
 
-Thoughter 梦境整理是心迹 v4.1.0 推出的后台长期记忆提炼机制。它能在不打扰您记录的前提下，利用应用空闲时段或在成功生成新的 AI 周期洞察后，轻柔梳理近期的笔记积累，提炼出反映您文风偏好与生活关注的长期记忆画像，让 AI 在后续对话伴写中更加懂您。
+Thoughter 梦境整理（目前标注为实验性功能）是后台长期记忆提炼机制。它能在不打扰您记录的前提下，利用应用空闲时段或在成功生成新的 AI 周期洞察后，轻柔梳理近期的笔记积累，提炼出反映您文风偏好与生活关注的长期记忆画像，让 AI 在后续对话伴写中更加懂您。
 
-#### 1. 触发条件与采样规则
+#### 1. 触发条件、空闲调度与采样规则
 
-- **触发门槛**：两次整理之间至少间隔 **7 天**，且在过去 **60 天**的采样窗口内需积累至少 **10 条**有效笔记。若不满足门槛条件，整理任务会自动跳过。
-- **触发时机**：
-  - **空闲时整理**：应用启动 5 秒后，若处于空闲状态且满足门槛，会自动启动后台整理。
-  - **周期洞察后整理**：当您成功生成并保存新的 AI 周期洞察（如周报、月报）后，系统会在后台异步轻量触发整理，不会同步阻塞界面渲染或洞察分析流程。
+- **触发门槛**：两次有效整理之间至少间隔 **7 天**，且在过去 **60 天**的采样窗口内需积累至少 **10 条**有效笔记（摘录与原创两组各最多采样 **40 条**）。若不满足门槛条件或尚未配置可用 AI 服务商/密钥，任务会自动跳过且**不消耗 7 天间隔冷却**。
+- **触发时机与空闲调度**：
+  - **应用闲置时整理**：应用启动 **5 秒**后，若处于空闲状态且满足门槛，会在后台异步启动整理，绝不抢占首屏冷启动资源；内置单飞防重入保护，避免并发覆盖。
+  - **生成洞察后整理**：当您成功生成并保存新的 AI 周期洞察（如周报、月报）后，系统会在后台异步轻量触发整理，不会阻塞界面渲染或洞察分析流程。
+- **前置自动压缩**：每轮提炼开始前，系统会自动对记忆库执行一次压缩裁剪，清理过期近况切片与衰减细节，控制记忆库体积与信噪比。
 - **正文截短与保护**：为降低模型 Token 消耗并最大程度保护您的私密长文，单条笔记送入模型归纳时会自动执行 **160 字截短保护**，仅提取语言结构与表达特征，绝不上传或完整复述您的私密细节。
 
 #### 2. 摘录与原创分离归纳逻辑
@@ -434,11 +455,14 @@ Thoughter 梦境整理是心迹 v4.1.0 推出的后台长期记忆提炼机制�
 - **原创笔记 (`original`)**：归纳您真实的写作篇幅、句式节奏、人称与结尾习惯，提炼为**「文风」 (Voice)** 画像（如“习惯使用第一人称生活短句，句式轻快平实”）。
 - **近况关注 (`recent`)**：客观梳理您近期反复提到的主题、去过的地点或在做的事（如“近期关注个人笔记工具整理与习惯养成”），只陈述客观事实，**绝不做任何主观情绪评价**。
 - **笔名与署名推断**：从原创笔记中自动推断并提炼您的固定笔名或署名，帮助 AI 在提议卡片中精准称呼。
+- **人工优先不覆盖**：后台提炼的品味与文风采用同类型原位更新；若您已手动编辑或在对话中显式设定过对应画像，后台整理会**严格保留您的设定**，绝不覆盖。
 
-#### 3. 本地隐私控制与静默失败机制
+#### 3. 开关控制、隐私隔离与静默失败机制
 
+- **独立开关控制**：前往「设置」→「AI 设置」，在开启「长期记忆」后，可按需控制「自动整理记忆」总开关，以及「应用闲置时整理」和「生成洞察后整理」两个独立子开关。
+- **中途关闭即时中止**：若在后台整理网络请求进行期间您关闭了「长期记忆」或「自动整理记忆」开关，系统会在写入前二次校验并立即丢弃本轮结果，绝不写入任何新内容。
 - **本地独立存储与开关隔离**：归纳出的长期记忆条目保存在设备本地独立数据库中，仅在开启长期记忆开关时参与手动备份、局域网同步与 WebDAV 同步；关闭开关后立即停用读取、记录、导出与合并。
-- **静默失败无打扰**：若在整理过程中遇到网络波动、模型返回格式解析失败或数据库异常，梦境整理会**无声静默终止**并保留原有记忆，不弹出任何报错提示或 Toast 弹窗，绝不抢占前台冷启动资源或打扰您的当前记录。
+- **静默失败无打扰**：若在整理过程中遇到网络波动、模型返回格式解析失败或数据库异常，梦境整理会**无声静默终止**并保留原有记忆，不弹出任何报错提示或 Toast 弹窗，绝不打扰您的当前记录。
 
 ---
 
@@ -476,9 +500,10 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
 
 **访问路径**：探索 → 地图回忆
 
-- **足迹聚合浏览**：基于 OpenStreetMap 瓦片将带有地理位置信息的笔记以标记聚合方式呈现在交互地图上。
+- **足迹聚合浏览**：基于 OpenStreetMap 瓦片将带有地理位置信息的笔记以标记聚合方式呈现在交互地图上，顶部卡片实时显示当前视野内的足迹数量；进入页面时自动取景至全部足迹范围。
+- **一键总览视图**：拖动或缩放地图后，点击右下角复位按钮即可一键回到「总览全部足迹」的视野。
 - **深色模式适配**：自动适配深色主题底图与平滑瓦片过渡。
-- **按地点回顾**：点击地图上的足迹标记即可展开在该地点记录的笔记，重温当时的心境。
+- **按地点回顾与快捷操作**：点击地图上的足迹标记即可从底部滑出完整展开的笔记卡片，支持在面板中直接进行「编辑」、「问 AI（Thoughter）」或「删除至回收站」。
 
 ### AI 洞察分析
 
@@ -758,7 +783,11 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
 - API Ninjas 支持分类搜索、多选和清空
 - 未支持分类的服务商会显示「该服务商不支持分类筛选」
 
-### 智能推送设置 (Beta)
+### 智能推送设置
+
+**访问路径**：设置 → 智能推送
+
+智能推送可根据您的日常作息、位置或天气定时推送每日一言与历史笔记回忆，助您在恰当的时刻重温灵感。
 
 #### 推送模式
 
@@ -809,6 +838,42 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
 - 现有分类列表显示
 - 分类管理（创建、查看、修改与删除）
 
+### 存储管理与数据目录迁移
+
+**访问路径**：设置 → 存储管理
+
+存储管理页面用于查看本机空间占用明细、执行日常维护清理，以及在 Windows 桌面端无损迁移应用数据目录：
+
+- **存储占用总览与明细**：
+  - 顶部总占用卡片以彩色分段进度条展示各类数据占比。
+  - **数据库占用**：分别统计「笔记数据库」、「AI 数据库」与「日志数据库」体积；当回收站仍有已删除笔记时，会展示回收站占用提示并支持一键跳转清理。
+  - **媒体文件占用**：分类统计图片、视频、音频的文件数量与占用空间。
+  - **缓存占用（移动端）**：在 Android 与 iOS 端展示临时文件与图片缓存大小（Windows 平台因系统临时目录共享，隐藏缓存统计与清理项）。
+- **日常清理与数据库维护（Android / iOS）**：
+  - **清理缓存**：清除临时文件、天气与图片缓存，不会删除任何笔记数据。
+  - **清理未关联媒体文件**：扫描并移除未被任何笔记引用的孤立图片、视频与音频文件。
+  - **数据库维护优化**：对本地 SQLite 数据库执行整理与索引重建（`VACUUM`、`ANALYZE`、`REINDEX`），提升检索与加载速度，并在完成后展示耗时与释放空间。
+- **桌面端数据目录与无损复制迁移（Windows）**：
+  - 桌面端底部卡片展示当前数据目录路径（默认为文档目录下的 `ThoughtEcho` 文件夹，自定义路径会标注「自定义」标签）。
+  - **选择空目标文件夹**：在 Windows 端先新建一个**空文件夹**（例如 `D:\ThoughtEcho`），再点击「更改数据目录」并选择该空文件夹。目标文件夹必须为空目录（不可直接选择已有内容的盘根目录或非空文件夹），否则系统会拒绝迁移以防覆盖或回滚时误伤既有文件。
+  - **安全校验与回滚保护**：迁移前自动拦截非空目录以及与当前目录相同、祖先目录或嵌套子目录的非法路径并校验写入权限；迁移开始前先安全关闭并冲刷所有数据库连接以防数据损坏；过程中实时展示进度并支持随时取消——若中途取消或遇到异常，系统会自动清理目标目录中本次迁移产生的文件，确保原目录数据完好无损。
+  - **复制迁移、重启生效与旧目录清理**：该操作为**复制迁移**，仅将数据库与媒体文件完整复制至新目录并切换路径配置，**不会自动删除原目录**，因此重启后系统盘占用不会自动减少。迁移完成后请先按提示重启心迹，确认新目录中的笔记、图片及音视频等数据均正常加载且「存储管理」已显示新路径后，再自行手动备份或安全删除旧数据目录以释放系统盘空间。
+
+### 诊断日志与排查
+
+**访问路径**：设置 → 关于心迹（连续点击 Logo 3 次开启「开发者模式」）→ 返回设置页进入「实验室」→「日志设置」
+
+当遇到同步异常、AI 连接失败或界面异常时，可借助本地诊断日志进行排查与问题上报：
+
+- **开启开发者模式与持久化日志**：在「关于心迹」弹窗中 2 秒内连续点击应用 Logo 3 次即可开关开发者模式；开启后设置页会显示「实验室」卡片，同时自动启用本地日志持久化记录。
+- **日志级别配置**：在「日志设置」页可按需选择记录级别（`Verbose`、`Debug`、`Info`、`Warning`、`Error`、`None`），排查具体问题时可临时调高至 `Debug` 或 `Verbose`。
+- **查看、搜索与筛选日志**：点击「日志设置」右上角的「查看日志」进入日志查看器：
+  - 支持在顶部搜索框按关键词检索日志消息与错误内容。
+  - 点击右上角筛选图标，可按日志级别与来源模块名称组合过滤，并支持一键清除所有过滤条件。
+  - 支持下拉刷新与滚动到底部分页加载历史日志。
+- **详情复制与排查导出**：点击任意日志条目可展开底部详情面板，查看完整时间戳、级别、来源模块、正文消息、错误详情与堆栈跟踪；点击面板右上角「复制」图标可一键复制完整格式化日志到剪贴板，便于附在 GitHub Issue 或反馈邮件中协助定位问题。
+- **清理日志**：点击日志查看器右上角清理图标，可选择「仅清除内存日志」或「清除全部日志」（同时清空本地持久化日志库）。
+
 ### 隐私与遥测设置
 
 **访问路径**：设置 → 反馈与联系
@@ -825,11 +890,18 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
 
 ### 关于与反馈
 
-在设置页面的“反馈与联系”中，您可以：
+**访问路径**：设置 → 反馈与联系
 
-- **反馈建议**：支持直接在应用内发送反馈，也可跳转到 GitHub 社区进行讨论。
-- **联系开发者**：通过电子邮件直接联系开发者。
-- **数据收集与隐私控制**：集中管理“诊断数据（Sentry）”与“匿名统计（Aptabase）”遥测选项，并可随时查验脱敏源码（详见「隐私与遥测设置」）。
+在「反馈与联系」页面中，心迹提供了多种问题上报与工单追溯渠道：
+
+- **应用内反馈（发送意见与反馈）**：
+  - 需先在页面底部的「数据收集与隐私」卡片中开启「诊断数据（Sentry）」开关（隐私默认关闭，按需开启）。
+  - 开启后点击顶部「发送意见与反馈」进入反馈表单，填写「反馈内容」（必填）及可选的称呼与联系邮箱即可直接提交，系统会自动关联诊断上下文以便开发者跟进排查。
+- **GitHub 工单与社区追溯**：
+  - **提交问题（GitHub Issues）**：遇到 Bug 或功能建议时，推荐通过 GitHub Issue 提交工单以便公开追踪处理进度；若需附带排查信息，可先在「日志查看器」中复制相关日志详情并粘贴至工单。
+  - **社区讨论与开源仓库**：支持直达 GitHub Discussions 参与交流，或访问开源项目主页了解版本进展。
+- **联系开发者**：支持通过电子邮件直接联系开发者。
+- **数据收集与隐私控制**：页面底部集中管理「诊断数据（Sentry）」与「匿名统计（Aptabase）」遥测选项，并可随时查验脱敏源码（详见「隐私与遥测设置」）。
 
 ---
 
@@ -1048,8 +1120,8 @@ On the main "Settings" → "AI Settings" page, you can manage feature switches a
 - **AI Features**: Independently toggle "Use AI for Today's Thoughts", "Use AI for Report Insights", and "AI Card Generation".
 - **Long-Term Memory**: Master switch allowing Thoughter to remember your phrasing preferences and writing habits across conversations. Turning it off immediately stops memory reading and recording.
 - **Nickname**: Set how you would like Thoughter to address you, or leave blank.
-- **View & Manage Memory**: Inspect, edit, or remove stored traits at any time. Items labeled "Synthesized from Notes" can be expanded to trace their source notes.
-- **Organize Memory Automatically**: Controls background organization of recent note preferences, with separate switches for "Organize when app is idle" and "Organize after insights". Turning off Long-Term Memory or automatic organization while a run is in progress stops the background run immediately without saving new entries.
+- **View & Manage Memory**: Open the visual memory management panel to filter by category, search, edit, or forget individual traits, recent states, and key facts, and inspect provenance labels and linked note counts.
+- **Organize Memory Automatically (Experimental)**: Controls background organization of recent note preferences, with separate switches for "Organize when app is idle" and "Organize after insights". Turning off Long-Term Memory or automatic organization while a run is in progress stops the background run immediately without saving new entries.
 - **Clear Memory**: Permanently clears all locally stored Thoughter memory entries on your device without affecting your notes.
 
 ---
@@ -1075,9 +1147,9 @@ The editor provides rich text formatting tools:
 - **Clear Formatting** - Remove all formatting
 - **Search** - Search within document
 
-### Thoughter Features (✨ Button, Experimental / Beta)
+### Thoughter Features (✨ Button)
 
-> ⚠️ **Experimental Feature Notice**: Thoughter is an experimental AI assistant. AI responses may contain errors or inaccuracies and should be verified critically. AI cannot directly edit your notes; all note creations and modification proposals will take effect only after you click Save/Apply.
+> 💡 **Usage Tip**: AI responses may contain errors or inaccuracies and should be verified critically. Thoughter cannot directly edit your notes; all note creation and modification proposals take effect only after you click Save/Apply.
 
 Click the ✨ button at the top of the editor for:
 
@@ -1257,7 +1329,7 @@ Clicking "Generate Card" creates SVG format cards based on note content.
 
 ### Thoughter AI Assistant
 
-> ⚠️ **Experimental Feature**: Thoughter is currently an experimental AI assistant. AI responses may contain errors and should be verified. Thoughter cannot directly modify your notes — all create and edit proposals take effect only after you click Save/Apply.
+> 💡 **Usage Tip**: AI responses may contain errors or inaccuracies and should be verified. Thoughter cannot directly modify your notes — all create and edit proposals take effect only after you click Save/Apply.
 
 Thoughter is ThoughtEcho's built-in AI conversation assistant. It supports natural language dialogue, note-linked analysis, and AI agent workflows to help you organize ideas, uncover insights, and create content quickly.
 
@@ -1303,7 +1375,7 @@ When Thoughter proposes creating or editing a note, it displays the result as a 
 - **Long-Term Memory**: Thoughter remembers your writing style, preferences, and personal background across sessions, keeping its tone and assistance consistent over time.
 - **Local Storage & Sync Control**: Long-term memory is stored locally in a dedicated database (`agent_memory.db`). **When Long-Term Memory is enabled**, it participates in manual backup/restore, LocalSend LAN sync, and WebDAV cloud sync with deterministic merging; **when disabled**, memory data is neither exported nor merged (and WebDAV sync preserves existing remote memory untouched).
 - **Custom Nickname**: Set your preferred name or nickname in Thoughter settings for a more natural conversation experience.
-- **Memory Management**: View currently stored profile facts or clear memory with one tap under "Settings" → "AI Settings" → "View & Manage Memory".
+- **Memory Management**: Open "Settings" → "AI Settings" → "View & Manage Memory" to access the visual memory panel for tab filtering, search, inline editing, single-item forgetting, compacting, or clearing all memory.
 
 **Deep Thinking & Action Bar**:
 
@@ -1317,16 +1389,37 @@ When Thoughter proposes creating or editing a note, it displays the result as a 
 
 ---
 
+### Long-Term Memory Management Panel
+
+**Access Path**: Settings → AI Settings → View & Manage Memory (requires "Long-Term Memory" enabled)
+
+ThoughtEcho provides a visual management panel so every piece of Thoughter's long-term memory stays transparent and under your control:
+
+- **Overview Summary Card**: Displays your configured nickname (if set) along with live counts of active profile traits, recent state slices, and key facts. Pull down to refresh at any time.
+- **Category Filter Tabs (5 Views)**:
+  - **All**: Displays all active profile traits, recent states, and key facts together.
+  - **Traits**: Long-term profile directives across identity, preference, style, feedback, taste, and voice dimensions.
+  - **Recent State**: Time-bounded recent slices distilled from recent notes, showing remaining days until automatic expiration.
+  - **Key Facts**: Specific remembered facts and details with optional category labels.
+  - **History**: Appears automatically when older profile directives have been superseded by newer updates, letting you review past iterations.
+- **Real-Time Keyword Search**: Tap the top-right search icon to filter across profile directives, recent states, and key facts.
+- **Inline Editing & Single-Item Forgetting**: Active profile traits can be edited inline (manually edited traits are protected from being overwritten by background distillation); any trait, recent state, or key fact can also be forgotten individually with confirmation.
+- **Provenance & Linked Notes**: Each card displays its observation date, origin (e.g., distilled from notes, Thoughter chat, or user edit), and the count of linked source notes for synthesized entries.
+- **Tidy Up Memory (Compact) & Clear All**: Open the top-right "⋮" menu and select **Tidy Up Memory** to prune expired recent states, outdated profile history, and low-priority facts, keeping memory compact and high-signal; or choose **Clear Memory** to wipe all local memory entries without affecting your notes.
+
+---
+
 ### Thoughter Dreaming & Long-Term Memory Distillation
 
-Thoughter Dreaming is an offline background distillation mechanism introduced in ThoughtEcho v4.1.0. It gently analyzes your recent notes when the application is idle or after a new AI periodic report is generated and saved, distilling long-term writing traits, reading preferences, and recent topics into a local memory profile. This enables Thoughter to better adapt to your voice during chats and assistance.
+Thoughter Dreaming (currently marked as an experimental feature) is an offline background distillation mechanism. It gently analyzes your recent notes when the application is idle or after a new AI periodic report is generated and saved, distilling long-term writing traits, reading preferences, and recent topics into a local memory profile. This enables Thoughter to better adapt to your voice during chats and assistance.
 
-#### 1. Trigger Conditions & Sampling Thresholds
+#### 1. Trigger Conditions, Idle Scheduling & Sampling Thresholds
 
-- **Activation Thresholds**: Requires a minimum interval of **7 days** between distillation runs and at least **10 valid notes** created within the past **60-day** sampling window. Distillation automatically skips if thresholds are not met.
-- **Trigger Times**:
-  - **Idle Reflection**: Runs automatically 5 seconds after startup when the device is idle and gate conditions pass.
-  - **Post-Insight Distillation**: Triggers asynchronously in the background after a new AI periodic report (e.g. weekly or monthly insight) is generated and saved. It runs as a lightweight background task and will never block UI rendering or report analysis.
+- **Activation Thresholds**: Requires a minimum interval of **7 days** between valid distillation runs and at least **10 valid notes** created within the past **60-day** sampling window (up to **40 notes** sampled per group for excerpts and originals). If thresholds are not met or no AI provider/API key is configured, the run is skipped silently **without consuming the 7-day cooldown**.
+- **Trigger Times & Idle Scheduling**:
+  - **Organize When App Is Idle**: Schedules automatically **5 seconds** after startup when idle and gate conditions pass, ensuring zero competition with cold-start rendering. A single-flight lock prevents concurrent runs from overwriting each other.
+  - **Organize After Insights**: Triggers asynchronously in the background after a new AI periodic report (e.g., weekly or monthly insight) is generated and saved, never blocking UI rendering or report analysis.
+- **Pre-Distillation Compaction**: Before sampling, Dreaming automatically runs memory compaction to clean up expired recent slices and decayed facts, keeping the memory store lean and high-signal.
 - **Content Truncation Protection**: To optimize AI token usage and safeguard personal privacy, each sampled note is truncated to a maximum of **160 characters**. Only sentence structures and stylistic features are extracted, ensuring full private texts are never transmitted or reproduced.
 
 #### 2. Excerpt vs. Original Separation Logic
@@ -1337,11 +1430,14 @@ Dreaming strictly separates your clipped quotes from your original personal note
 - **Original Notes (`original`)**: Analyzes your self-written text to extract length habits, sentence structures, perspective, and tone into a **"Voice"** profile fact (e.g., "Uses first-person short sentences with a conversational tone").
 - **Recent Focus (`recent`)**: Summarizes recurring topics, places visited, or recent activities into a **"Recent"** slice (e.g., "Focusing on personal note organization and daily habit tracking"). Stated purely factually **without any subjective emotional judgment**.
 - **Signature & Alias Inference**: Automatically identifies recurring author signatures from original notes to personalize AI address titles.
+- **User Edits Take Precedence**: Background taste/voice updates supersede previous automated entries in place, and **never overwrite** active profile traits that you manually edited or explicitly set in conversation.
 
-#### 3. Local Privacy Controls & Silent Failure Mechanism
+#### 3. Switch Controls, Privacy Isolation & Silent Failure Mechanism
 
+- **Granular Controls**: Go to "Settings" → "AI Settings". With "Long-Term Memory" enabled, you can toggle the master "Organize Memory Automatically" switch as well as independent sub-switches for "Organize when app is idle" and "Organize after insights".
+- **Mid-Run Cancellation Guard**: If you disable "Long-Term Memory" or "Organize Memory Automatically" while a background request is in flight, Dreaming re-checks the switches before writing and immediately discards the pending result.
 - **Dedicated Local Storage & Opt-in Sync**: Distilled memory profiles are stored in an isolated local database on your device. They participate in manual backups, LAN sync, and WebDAV sync only while Long-Term Memory is enabled; turning the switch off immediately stops reading, recording, exporting, and merging.
-- **Silent Failure Protection**: If network interruptions, model parsing errors, or database exceptions occur during distillation, Dreaming **silently aborts** and preserves existing memories. It produces no error dialogs or toast notifications, ensuring zero disruption to cold startup or active note-taking.
+- **Silent Failure Protection**: If network interruptions, model parsing errors, or database exceptions occur during distillation, Dreaming **silently aborts** and preserves existing memories. It produces no error dialogs or toast notifications, ensuring zero disruption to active note-taking.
 
 ---
 
@@ -1379,9 +1475,10 @@ AI generates personalized writing prompts based on time, weather, and location.
 
 **Access Path**: Explore → Map Memories
 
-- **Interactive Footprint Map**: Displays notes with location metadata on an OpenStreetMap map with marker clustering.
+- **Interactive Footprint Map**: Displays notes with location metadata on an OpenStreetMap map with marker clustering and a top summary card showing the count of footprint notes in view. Automatically fits the camera to all footprints on entry.
+- **One-Tap Reset View**: After panning or zooming, tap the bottom-right reset-view button to zoom back out and see all footprints at once.
 - **Dark Mode Adaptation**: Automatically switches to dark map tiles with smooth tile fade-in transitions.
-- **Location Recall**: Tap any marker or cluster to browse past notes written at that location.
+- **Location Recall & Quick Actions**: Tap any marker to open a draggable bottom sheet with the expanded note card, where you can directly **Edit**, **Ask AI (Thoughter)**, or **Delete** the note to the Recycle Bin.
 
 ### AI Insight Analysis
 
@@ -1657,7 +1754,11 @@ For full details on AI service setup, model assignment, feature switches, and Th
 - API Ninjas supports category search, multi-select, and clear all
 - Unsupported providers show a "category filtering not supported" hint
 
-### Smart Push Settings (Beta)
+### Smart Push Settings
+
+**Access Path**: Settings → Smart Push
+
+Smart Push delivers scheduled daily quotes and past note memories tailored to your routine, location, or weather so inspiration finds you at the right moment.
 
 #### Push Modes
 
@@ -1708,6 +1809,42 @@ For full details on AI service setup, model assignment, feature switches, and Th
 - List display of existing categories
 - Category management (create, view, edit, and delete)
 
+### Storage Management & Data Directory Migration
+
+**Access Path**: Settings → Storage Management
+
+Use Storage Management to inspect local disk usage, run routine maintenance, and losslessly migrate your app data directory on Windows desktop:
+
+- **Storage Usage Breakdown**:
+  - Top summary card shows total storage usage with a color-coded segmented bar.
+  - **Database Usage**: Separately lists Notes Database, AI Database, and Log Database sizes. When deleted notes remain in the Recycle Bin, a hint card provides a quick jump to empty or manage them.
+  - **Media Files Usage**: Displays file counts and sizes for images, videos, and audio attachments.
+  - **Cache Usage (Mobile)**: Displays temporary files and cache size on Android and iOS (hidden on Windows where the system temp folder is shared).
+- **Maintenance Actions (Android / iOS)**:
+  - **Clear Cache**: Removes temporary files and image/weather caches without touching your notes.
+  - **Clean Orphan Media**: Scans and deletes image, video, and audio files not referenced by any note.
+  - **Database Maintenance**: Optimizes local SQLite storage (`VACUUM`, `ANALYZE`, `REINDEX`) to reclaim space and improve search and loading speed, displaying duration and space saved upon completion.
+- **Desktop Data Directory & Lossless Copy Migration (Windows)**:
+  - Displays the current data directory path (defaults to `ThoughtEcho` inside your Documents folder; custom paths display a "Custom" badge).
+  - **Select an Empty Target Folder**: On Windows, first create a new **empty folder** (for example, `D:\ThoughtEcho`), then click **Change Data Directory** and choose that empty folder. The target folder must be empty (do not select a drive root or a folder with existing files), otherwise migration is rejected to prevent overwriting or accidentally affecting existing files during rollback.
+  - **Safety Validation & Rollback**: Automatically rejects non-empty folders and invalid targets (same, ancestor, or nested directories) and verifies write permissions; flushes and closes all databases before copying to prevent corruption; shows real-time progress with a **Cancel** option (cancelling or failing automatically cleans up files created in the target folder while keeping the original directory intact).
+  - **Copy Migration, Restart & Cleaning Up the Old Directory**: Migration is a **copy migration**—it copies all databases and media files to the new folder and switches the configured path, **without automatically deleting the old directory**, so system disk usage will not decrease automatically after restarting. After migration finishes, restart ThoughtEcho, verify that your notes and media load properly from the new directory (and confirm the new path is shown in **Storage Management**), and then manually back up or safely delete the old directory to reclaim system disk space.
+
+### Diagnostic Logs & Troubleshooting
+
+**Access Path**: Settings → About ThoughtEcho (tap the app Logo 3 times to enable Developer Mode) → Lab → Log Settings
+
+When diagnosing sync issues, AI connection failures, or unexpected behavior, you can inspect and copy local diagnostic logs:
+
+- **Enabling Developer Mode & Log Persistence**: In the About dialog, tap the app Logo 3 times within 2 seconds to toggle Developer Mode. When enabled, the **Lab** card appears in Settings and local log persistence is turned on automatically.
+- **Log Level Settings**: Open **Log Settings** to choose the recording verbosity (`Verbose`, `Debug`, `Info`, `Warning`, `Error`, or `None`). Temporarily switching to `Debug` or `Verbose` helps capture detailed traces when reproducing an issue.
+- **Viewing, Searching & Filtering Logs**: Tap **View Logs** in the top-right corner of Log Settings to open the Log Viewer:
+  - Search log messages and error details by keyword from the top search bar.
+  - Tap the filter icon to filter by log level and source module name, with active filter chips and one-tap reset.
+  - Supports pull-to-refresh and scrolling to the bottom to paginate older persisted logs.
+- **Inspecting & Copying Logs for Bug Reports**: Tap any log entry to open its detail sheet showing the full timestamp, level, source, message, error, and stack trace. Tap the top-right **Copy** icon to copy the complete formatted log entry to your clipboard for troubleshooting or attaching to a GitHub Issue.
+- **Clearing Logs**: Tap the clear icon in the Log Viewer to either **Clear Memory Logs** or **Clear All Logs** (including persisted database logs).
+
 ### Privacy & Telemetry Settings
 
 **Access Path**: Settings → Feedback & Contact
@@ -1724,9 +1861,16 @@ At the bottom of the "Feedback & Contact" page, ThoughtEcho provides a unified "
 
 ### About & Feedback
 
-In the "Feedback & Contact" section within Settings, you can:
+**Access Path**: Settings → Feedback & Contact
 
-- **Feedback**: Supports sending feedback directly in-app, or navigating to GitHub for community discussions.
+ThoughtEcho offers multiple channels for reporting issues, sharing suggestions, and tracking tickets:
+
+- **In-App Feedback (Send Feedback & Suggestions)**:
+  - Requires enabling the "Diagnostic Data (Sentry)" toggle in the "Data Collection & Privacy" card at the bottom of the page first (opt-in by default).
+  - Once enabled, tap "Send Feedback & Suggestions" to open the feedback form, enter your message (required) along with optional name and email, and submit directly with diagnostic context attached for developer follow-up.
+- **GitHub Issue Tracking & Community**:
+  - **Report Issues (GitHub Issues)**: Recommended for bug reports and feature requests with public ticket tracking. For troubleshooting, you can copy relevant entries from the Log Viewer and attach them to your issue.
+  - **Discussions & Repository**: Direct links to GitHub Discussions and the open-source repository.
 - **Contact Developer**: Reach out to the developer directly via email.
 - **Data Collection & Privacy Controls**: Centralized controls for "Diagnostic Data (Sentry)" and "Anonymous Statistics (Aptabase)" telemetry toggles and source disclosure (see "Privacy & Telemetry Settings" for details).
 
