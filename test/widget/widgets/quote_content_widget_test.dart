@@ -149,10 +149,7 @@ void main() {
     final collapsedWrapper = find.byKey(QuoteContent.collapsedWrapperKey);
     expect(collapsedWrapper, findsOneWidget);
     expect(
-      find.descendant(
-        of: collapsedWrapper,
-        matching: find.byType(OverflowBox),
-      ),
+      find.descendant(of: collapsedWrapper, matching: find.byType(OverflowBox)),
       findsNothing,
     );
   });
@@ -168,9 +165,7 @@ void main() {
   testWidgets('外层布局测量可覆盖静态折叠判定', (tester) async {
     final quote = createPlainQuote('简短内容');
 
-    await tester.pumpWidget(
-      buildTestApp(quote, needsExpansionOverride: true),
-    );
+    await tester.pumpWidget(buildTestApp(quote, needsExpansionOverride: true));
 
     expect(find.byKey(QuoteContent.collapsedWrapperKey), findsOneWidget);
   });
@@ -224,10 +219,7 @@ void main() {
     );
     expect(richText.showMedia, isTrue);
     // 媒体块按原位留在块序列里，正文因此是「文字段, 媒体, 文字段…」的交错。
-    expect(
-      richText.blocks.any((block) => block.isMedia),
-      isTrue,
-    );
+    expect(richText.blocks.any((block) => block.isMedia), isTrue);
   });
 
   testWidgets('banner 版式把媒体画在卡片顶部且正文不含媒体', (tester) async {
@@ -467,8 +459,9 @@ void main() {
     });
   });
 
-  testWidgets('collapsedTextTruncatedForLayout 对纯文本走的是折叠判定同一个口径',
-      (tester) async {
+  testWidgets('collapsedTextTruncatedForLayout 对纯文本走的是折叠判定同一个口径', (
+    tester,
+  ) async {
     // 带媒体的富文本分支已经在 quote_item_widget_test.dart 里按渲染结果测过；
     // 这里单独钉纯文本分支（含 delta 解不出来的兜底）——它内部直接复用
     // exceedsCollapsedHeightForLayout，两者必须给出一致的答案。
@@ -547,11 +540,7 @@ void main() {
     final quote = createDeltaQuoteWithImage();
 
     await tester.pumpWidget(
-      buildTestApp(
-        quote,
-        needsExpansionOverride: true,
-        contentWidth: 320,
-      ),
+      buildTestApp(quote, needsExpansionOverride: true, contentWidth: 320),
     );
     await tester.pump();
 
@@ -560,6 +549,49 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.byType(MotionPhotoPreviewPage), findsOneWidget);
+  });
+
+  testWidgets('折叠态 inline 模式点击重复图片的第二张时定位到对应页而非首张', (tester) async {
+    final quote = Quote(
+      id: 'rich_dup_images',
+      content: '重复图片',
+      date: '2025-01-01T00:00:00.000Z',
+      editSource: 'fullscreen',
+      deltaContent: jsonEncode([
+        {
+          'insert': {'image': 'https://example.com/dup.png'},
+        },
+        {'insert': '\n'},
+        {
+          'insert': {'image': 'https://example.com/dup.png'},
+        },
+        {'insert': '\n'},
+        {
+          'insert': {'image': 'https://example.com/third.png'},
+        },
+        {'insert': '\n'},
+      ]),
+    );
+
+    await tester.pumpWidget(
+      buildTestApp(
+        quote,
+        needsExpansionOverride: true,
+        contentWidth: 320,
+        mediaStyle: NoteCardMediaStyle.inline,
+      ),
+    );
+    await tester.pump();
+
+    final images = find.byType(CollapsedMediaImage);
+    expect(images, findsNWidgets(2));
+
+    await tester.tap(images.at(1));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(MotionPhotoPreviewPage), findsOneWidget);
+    expect(find.text('2 / 3'), findsOneWidget);
   });
 
   testWidgets('只有音视频时不安装点击手势，避免空操作吞掉卡片交互', (tester) async {
@@ -581,11 +613,7 @@ void main() {
     );
 
     await tester.pumpWidget(
-      buildTestApp(
-        quote,
-        needsExpansionOverride: true,
-        contentWidth: 320,
-      ),
+      buildTestApp(quote, needsExpansionOverride: true, contentWidth: 320),
     );
     await tester.pump();
 
@@ -601,11 +629,7 @@ void main() {
     final quote = createDeltaQuoteWithImage();
 
     await tester.pumpWidget(
-      buildTestApp(
-        quote,
-        needsExpansionOverride: true,
-        contentWidth: 320,
-      ),
+      buildTestApp(quote, needsExpansionOverride: true, contentWidth: 320),
     );
     await tester.pump();
 
@@ -643,11 +667,7 @@ void main() {
     final quote = createDeltaQuoteWithImage();
 
     await tester.pumpWidget(
-      buildTestApp(
-        quote,
-        needsExpansionOverride: true,
-        contentWidth: 320,
-      ),
+      buildTestApp(quote, needsExpansionOverride: true, contentWidth: 320),
     );
     await tester.pump();
 

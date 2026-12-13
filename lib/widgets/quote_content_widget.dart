@@ -1073,7 +1073,8 @@ class QuoteContent extends StatelessWidget {
             plan: plan,
             baseStyle: baseStyle,
             boldWeight: boldWeight,
-            onMediaTap: (ref) => _openMediaSource(context, ref.source),
+            onMediaTap: (ref, imageIndex) =>
+                _openMediaSource(context, ref.source, imageIndex: imageIndex),
           )
         : const SizedBox.shrink();
 
@@ -1231,19 +1232,28 @@ class QuoteContent extends StatelessWidget {
   /// 和「双击卡片展开」是两件事，不冲突：展开看的是完整正文，预览看的是笔记里的图片。
   /// 没有图片（只有音视频）时不做任何事——那两类的播放入口在展开态里。
   void _openMediaPreview(BuildContext context, DeltaMediaSummary media) {
-    _openMediaSource(context, media.firstImageSource);
+    _openMediaSource(context, media.firstImageSource, imageIndex: 0);
   }
 
   /// 打开大图预览，支持左右滑动切换同条笔记中的全部图片。
   ///
-  /// inline 版式点的是正文里具体那一张，按 [source] 定位初始页；
-  /// Banner / 缩略图点的是首图，自然落到第 0 张。
-  void _openMediaSource(BuildContext context, String? source) {
+  /// inline 版式点的是正文里具体那一张，按 [imageIndex] 精确定位重复图片的
+  /// 初始页；Banner / 缩略图点的是首图，自然落到第 0 张。
+  void _openMediaSource(
+    BuildContext context,
+    String? source, {
+    int? imageIndex,
+  }) {
     if (source == null || source.isEmpty) return;
     final allImages = extractDeltaImageSources(quote.deltaContent);
-    final matchedIndex = allImages.indexOf(source);
-    final galleryImages = matchedIndex >= 0 ? allImages : <String>[source];
-    final initialIndex = matchedIndex >= 0 ? matchedIndex : 0;
+    final resolvedIndex = (imageIndex != null &&
+            imageIndex >= 0 &&
+            imageIndex < allImages.length &&
+            allImages[imageIndex] == source)
+        ? imageIndex
+        : allImages.indexOf(source);
+    final galleryImages = resolvedIndex >= 0 ? allImages : <String>[source];
+    final initialIndex = resolvedIndex >= 0 ? resolvedIndex : 0;
 
     Navigator.of(context).push(
       MaterialPageRoute<void>(
