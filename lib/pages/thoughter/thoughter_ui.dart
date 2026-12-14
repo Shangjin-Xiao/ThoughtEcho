@@ -701,6 +701,8 @@ extension _ThoughterUI on _ThoughterPageState {
               child: MarkdownBody(
                 data: message.content,
                 selectable: true,
+                paddingBuilders: _kThoughterMarkdownPaddingBuilders,
+                syntaxHighlighter: _getCodeBlockHighlighter(theme),
                 styleSheet: _getMarkdownStyleSheet(
                   theme,
                   theme.colorScheme.onSurface,
@@ -823,6 +825,8 @@ extension _ThoughterUI on _ThoughterPageState {
               // 这段时间也没什么可选的：正文还在长，选到的是半截，操作行
               // （复制 / 重试）本来也要等定稿才出现。定稿即恢复可选。
               selectable: !isStreaming,
+              paddingBuilders: _kThoughterMarkdownPaddingBuilders,
+              syntaxHighlighter: _getCodeBlockHighlighter(theme),
               // 性能优化：缓存 MarkdownStyleSheet，避免每帧重建
               styleSheet: _getMarkdownStyleSheet(
                 theme,

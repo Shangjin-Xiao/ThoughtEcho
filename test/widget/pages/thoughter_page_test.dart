@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:thoughtecho/gen_l10n/app_localizations.dart';
@@ -17,6 +18,8 @@ import 'package:thoughtecho/models/note_proposal_artifact.dart';
 import 'package:thoughtecho/models/note_tag.dart';
 import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/pages/thoughter_page.dart';
+import 'package:thoughtecho/theme/app_theme.dart';
+import 'package:thoughtecho/theme/theme_style.dart';
 import 'package:thoughtecho/pages/note_full_editor_page.dart';
 import 'package:thoughtecho/services/agent_tools/propose_note_edit_tool.dart';
 import 'package:thoughtecho/services/agent_service.dart';
@@ -783,6 +786,7 @@ Future<Widget> _buildHarness({
   _FakeAIService? aiService,
   AgentService? agentService,
   DatabaseService? databaseService,
+  ThemeData? theme,
   required Widget child,
 }) async {
   final effectiveAgentService =
@@ -810,7 +814,7 @@ Future<Widget> _buildHarness({
       locale: const Locale('zh'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      theme: ThemeData(splashFactory: InkRipple.splashFactory),
+      theme: theme ?? ThemeData(splashFactory: InkRipple.splashFactory),
       home: child,
     ),
   );
@@ -5173,5 +5177,170 @@ void main() {
         );
       },
     );
+
+    group('Markdown 排版与字重层级', () {
+      List<TextSpan> collectTextSpans(InlineSpan span) {
+        final result = <TextSpan>[];
+        span.visitChildren((child) {
+          if (child is TextSpan) {
+            result.add(child);
+          }
+          return true;
+        });
+        if (span is TextSpan) {
+          result.add(span);
+        }
+        return result;
+      }
+
+      test('纸墨与素笺风格下标题与加粗字重严格高于正文，且字号随正文等比递增', () async {
+        for (final style in const [ThemeStyle.paper, ThemeStyle.plain]) {
+          final appTheme = AppTheme();
+          await appTheme.setThemeStyle(style);
+          for (final theme in [
+            appTheme.createLightThemeData(locale: const Locale('zh')),
+            appTheme.createDarkThemeData(locale: const Locale('zh')),
+          ]) {
+            final sheet = buildThoughterMarkdownStyleSheet(
+              theme,
+              theme.colorScheme.onSurface,
+              platform: TargetPlatform.android,
+            );
+            final bodyWeight = sheet.p!.fontWeight!;
+            final bodySize = sheet.p!.fontSize!;
+
+            expect(bodyWeight, FontWeight.w600);
+            expect(sheet.h1!.fontWeight, FontWeight.w800);
+            expect(sheet.h2!.fontWeight, FontWeight.w800);
+            expect(sheet.h3!.fontWeight, FontWeight.w800);
+            expect(sheet.h4!.fontWeight, FontWeight.w800);
+            expect(sheet.h5!.fontWeight, FontWeight.w800);
+            expect(sheet.h6!.fontWeight, FontWeight.w800);
+            expect(sheet.tableHead!.fontWeight, FontWeight.w800);
+
+            // strong 仅覆盖字重（w900），不携带 fontSize / color，避免在标题或引文内覆写上下文样式。
+            expect(sheet.strong!.fontWeight, FontWeight.w900);
+            expect(sheet.strong!.fontSize, isNull);
+            expect(sheet.strong!.color, isNull);
+
+            // 标题字号按正文（17sp）等比放大，杜绝 h4-h6 与正文倒挂。
+            expect(sheet.h1!.fontSize!, greaterThan(sheet.h2!.fontSize!));
+            expect(sheet.h2!.fontSize!, greaterThan(sheet.h3!.fontSize!));
+            expect(sheet.h3!.fontSize!, greaterThan(sheet.h4!.fontSize!));
+            expect(sheet.h4!.fontSize!, greaterThan(bodySize));
+            expect(sheet.h5!.fontSize!, greaterThanOrEqualTo(bodySize));
+
+            // 标题上边距大于下边距（就近原则），分割线为 1px 细线。
+            expect(sheet.h1Padding!.top, greaterThan(sheet.h1Padding!.bottom));
+            expect(sheet.h2Padding!.top, greaterThan(sheet.h2Padding!.bottom));
+            final hrDecoration =
+                sheet.horizontalRuleDecoration! as BoxDecoration;
+            expect(hrDecoration.border!.top.width, 1.0);
+
+            final codeDecoration = sheet.codeblockDecoration! as BoxDecoration;
+            expect(
+              codeDecoration.borderRadius,
+              BorderRadius.circular(style.form.inputRadius),
+            );
+          }
+        }
+      });
+
+      test('Material 与回退系统衬线语言下保持 +200 标题 / +300 加粗字重差', () async {
+        final appTheme = AppTheme();
+        await appTheme.setThemeStyle(ThemeStyle.material);
+        final rawMaterialTheme =
+            appTheme.createLightThemeData(locale: const Locale('zh'));
+        final materialTheme = ThemeData.localize(
+          rawMaterialTheme,
+          rawMaterialTheme.typography.geometryThemeFor(ScriptCategory.dense),
+        );
+
+        final iosSheet = buildThoughterMarkdownStyleSheet(
+          materialTheme,
+          materialTheme.colorScheme.onSurface,
+          platform: TargetPlatform.iOS,
+        );
+        expect(iosSheet.h2!.fontWeight, FontWeight.w600);
+        expect(iosSheet.strong!.fontWeight, FontWeight.w700);
+
+        final androidSheet = buildThoughterMarkdownStyleSheet(
+          materialTheme,
+          materialTheme.colorScheme.onSurface,
+          platform: TargetPlatform.android,
+        );
+        expect(androidSheet.h2!.fontWeight, FontWeight(550));
+        expect(androidSheet.strong!.fontWeight, FontWeight(650));
+
+        // 日文回退到系统衬线体（bodyWeightFloor 归零），加粗回落到 w700、标题回落到 w600。
+        await appTheme.setThemeStyle(ThemeStyle.paper);
+        final jaTheme =
+            appTheme.createLightThemeData(locale: const Locale('ja'));
+        final jaSheet = buildThoughterMarkdownStyleSheet(
+          jaTheme,
+          jaTheme.colorScheme.onSurface,
+          platform: TargetPlatform.android,
+        );
+        expect(jaSheet.h3!.fontWeight, FontWeight.w600);
+        expect(jaSheet.strong!.fontWeight, FontWeight.w700);
+      });
+
+      testWidgets('纸墨主题下渲染的 AI 回复里标题、行内加粗与引文加粗均正确生效', (tester) async {
+        final appTheme = AppTheme();
+        await appTheme.setThemeStyle(ThemeStyle.paper);
+        final paperTheme =
+            appTheme.createLightThemeData(locale: const Locale('zh'));
+
+        final agentService = _FakeAgentService(
+          settingsService: settingsService,
+          responseContent:
+              '### 2. 加粗文字\n\n支持 **重点加粗** 与 *斜体* 以及 `code_token`。\n\n> 引文里的 **强调词** 应保留引文色。',
+        );
+
+        await tester.pumpWidget(
+          await _buildHarness(
+            settingsService: settingsService,
+            chatSessionService: chatSessionService,
+            agentService: agentService,
+            theme: paperTheme,
+            child: const ThoughterPage(
+              entrySource: ThoughterEntrySource.explore,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await _submitInput(tester, '测试 Markdown 排版');
+        await _settleAgentTurn(tester);
+        await tester.pumpAndSettle();
+
+        final markdownBodies =
+            tester.widgetList<MarkdownBody>(find.byType(MarkdownBody)).toList();
+        expect(markdownBodies, isNotEmpty);
+        final replyBody = markdownBodies.last;
+        expect(replyBody.styleSheet!.p!.fontWeight, FontWeight.w600);
+        expect(replyBody.styleSheet!.h3!.fontWeight, FontWeight.w800);
+        expect(replyBody.styleSheet!.strong!.fontWeight, FontWeight.w900);
+
+        final allSpans = <TextSpan>[];
+        for (final st
+            in tester.widgetList<SelectableText>(find.byType(SelectableText))) {
+          if (st.textSpan != null) {
+            allSpans.addAll(collectTextSpans(st.textSpan!));
+          }
+        }
+        final headingSpan = allSpans.firstWhere((s) => s.text == '2. 加粗文字');
+        final boldSpan = allSpans.firstWhere((s) => s.text == '重点加粗');
+        final quoteBoldSpan = allSpans.firstWhere((s) => s.text == '强调词');
+
+        expect(headingSpan.style?.fontWeight, FontWeight.w800);
+        expect(boldSpan.style?.fontWeight, FontWeight.w900);
+        expect(quoteBoldSpan.style?.fontWeight, FontWeight.w900);
+        expect(
+          quoteBoldSpan.style?.color,
+          paperTheme.colorScheme.onSurfaceVariant,
+        );
+      });
+    });
   });
 }
