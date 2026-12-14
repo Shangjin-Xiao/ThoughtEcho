@@ -52,12 +52,12 @@ jobs:
     
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
         
       - name: 设置 Flutter 环境
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: '3.47.x'
           channel: 'stable'
@@ -198,7 +198,7 @@ jobs:
           cd ../..
           
       - name: 上传未签名的 IPA 文件
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ThoughtEcho-iOS-unsigned-${{ steps.build_ios.outputs.build_number }}
           path: build/ipa/ThoughtEcho-unsigned.ipa
@@ -244,7 +244,7 @@ jobs:
           EOF
           
       - name: 上传构建信息
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: build-info-${{ steps.build_ios.outputs.build_number }}
           path: build/ipa/build-info.txt

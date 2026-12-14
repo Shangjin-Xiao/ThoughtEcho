@@ -48,7 +48,7 @@ jobs:
       notes_file: ${{ steps.v.outputs.notes_file }}
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: 解析版本号
         id: v
@@ -176,12 +176,12 @@ jobs:
       discussions: write
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: 下载全部构建产物
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: artifacts
           # 各平台均以 archive: false 直接上传单个成品文件（含 Windows 便携版 .zip），
