@@ -441,6 +441,38 @@ class ThemeStyleForm {
         compensated: compensated,
       );
 
+  /// 长文 / Markdown 标题（h1–h6）比正文本身重多少档。
+  ///
+  /// M3 下正文为 w400、小节标题常取 SemiBold（w600），差 200 档，
+  /// 既能稳稳锚住章节结构，又把最重的 +300 档（[emphasisWeightDelta]）留给行内加粗。
+  /// 衬线风格正文抬到 w600 后，若标题继续写死 w600，标题和正文会塌成同一字重；
+  /// 按正文相对增量推导（w600 → w800）即可在三套风格下都维持清晰层级。
+  static const int headingWeightDelta = 200;
+
+  /// 长文 / Markdown 标题该用的字重 = [resolvedBodyWeight] + [headingWeightDelta]，
+  /// 封顶 w900。
+  static FontWeight headingWeightFor({
+    required int bodyWeightFloor,
+    required double variableWeightCompensation,
+    required bool compensated,
+  }) =>
+      FontWeight(
+        (resolvedBodyWeight(
+                  bodyWeightFloor: bodyWeightFloor,
+                  variableWeightCompensation: variableWeightCompensation,
+                  compensated: compensated,
+                ).value +
+                headingWeightDelta)
+            .clamp(100, 900),
+      );
+
+  /// 本风格下的长文标题字重，[headingWeightFor] 绑定到自己这组令牌上的包装。
+  FontWeight headingWeight({required bool compensated}) => headingWeightFor(
+        bodyWeightFloor: bodyWeightFloor,
+        variableWeightCompensation: variableWeightCompensation,
+        compensated: compensated,
+      );
+
   /// 判断指定语言环境是否适合使用随包简中衬线体 [bundledSerif]。
   ///
   /// [bundledSerif] 是 GB2312 简体中文字体子集。对于日文（ja）、繁体中文（zh-Hant、
@@ -1099,6 +1131,14 @@ class AppTypographyTokens extends ThemeExtension<AppTypographyTokens> {
   /// （`kIsWeb || !Platform.isAndroid` 时为 false）。
   FontWeight emphasisWeight({required bool compensated}) =>
       ThemeStyleForm.emphasisWeightFor(
+        bodyWeightFloor: bodyWeightFloor,
+        variableWeightCompensation: variableWeightCompensation,
+        compensated: compensated,
+      );
+
+  /// 长文 / Markdown 标题（h1–h6）该用的字重，规则见 [ThemeStyleForm.headingWeight]。
+  FontWeight headingWeight({required bool compensated}) =>
+      ThemeStyleForm.headingWeightFor(
         bodyWeightFloor: bodyWeightFloor,
         variableWeightCompensation: variableWeightCompensation,
         compensated: compensated,

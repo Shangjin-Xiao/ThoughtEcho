@@ -662,6 +662,50 @@ void main() {
       }
     });
 
+    test('长文标题字重比正文重 200 档，稳稳落在正文与行内加粗之间', () {
+      for (final style in ThemeStyle.values) {
+        final form = style.form;
+        final tokens = AppTypographyTokens.fromForm(form);
+        for (final compensated in const [false, true]) {
+          final body = ThemeStyleForm.resolvedBodyWeight(
+            bodyWeightFloor: form.bodyWeightFloor,
+            variableWeightCompensation: form.variableWeightCompensation,
+            compensated: compensated,
+          );
+          final heading = form.headingWeight(compensated: compensated);
+          final strong = form.emphasisWeight(compensated: compensated);
+          expect(
+            heading.value - body.value,
+            ThemeStyleForm.headingWeightDelta,
+            reason: '${style.name} 的标题与正文字重差不是 200 档'
+                '（compensated=$compensated）',
+          );
+          expect(heading.value, greaterThan(body.value));
+          expect(heading.value, lessThan(strong.value));
+          expect(
+            tokens.headingWeight(compensated: compensated),
+            heading,
+          );
+        }
+      }
+      expect(
+        ThemeStyleForm.material.headingWeight(compensated: false),
+        FontWeight.w600,
+      );
+      expect(
+        ThemeStyleForm.material.headingWeight(compensated: true),
+        FontWeight(550),
+      );
+      expect(
+        ThemeStyleForm.paper.headingWeight(compensated: false),
+        FontWeight.w800,
+      );
+      expect(
+        ThemeStyleForm.plain.headingWeight(compensated: true),
+        FontWeight.w800,
+      );
+    });
+
     test('阅读文本放大幅度有上限，不能靠字号硬堆可读性', () {
       // 字号是最好使的一根杠杆，也最容易滥用：正文一旦超过 Material 的 1.15 倍，
       // 列表密度、设置项、卡片折叠阈值全要跟着崩。

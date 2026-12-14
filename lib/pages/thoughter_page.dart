@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -370,7 +371,9 @@ class _ThoughterPageState extends State<ThoughterPage>
 
   // ==================== 性能优化：MarkdownStyleSheet 缓存 ====================
   MarkdownStyleSheet? _cachedMarkdownStyleSheet;
+  SyntaxHighlighter? _cachedCodeBlockHighlighter;
   ThemeData? _cachedMarkdownTheme;
+  Color? _cachedMarkdownTextColor;
   // ==================== 性能优化结束 ====================
 
   ThoughterEntrySource get _entrySource =>
@@ -554,67 +557,31 @@ class _ThoughterPageState extends State<ThoughterPage>
     setState(fn);
   }
 
-  /// 性能优化：缓存 MarkdownStyleSheet，避免每帧重建
+  /// 性能优化：缓存 MarkdownStyleSheet 与代码块高亮器，避免每帧重建
   MarkdownStyleSheet _getMarkdownStyleSheet(
     ThemeData theme,
     Color bubbleTextColor,
   ) {
-    if (_cachedMarkdownStyleSheet != null && _cachedMarkdownTheme == theme) {
+    if (_cachedMarkdownStyleSheet != null &&
+        _cachedMarkdownTheme == theme &&
+        _cachedMarkdownTextColor == bubbleTextColor) {
       return _cachedMarkdownStyleSheet!;
     }
     _cachedMarkdownTheme = theme;
-    // 正文按 bodyLarge 排，长回复才读得下去。标题跟着往上抬一档但收窄跨度：
-    // fromTheme 的 h1/h2 是 headline 系列，配 14 号正文时大得像海报标题，
-    // 而 h3 只有 16，和正文几乎分不开。
-    final body = theme.textTheme.bodyLarge?.copyWith(
-      color: bubbleTextColor,
-      height: 1.65,
+    _cachedMarkdownTextColor = bubbleTextColor;
+    _cachedMarkdownStyleSheet = buildThoughterMarkdownStyleSheet(
+      theme,
+      bubbleTextColor,
     );
-    TextStyle heading(double size) =>
-        (theme.textTheme.titleMedium ?? const TextStyle()).copyWith(
-          color: bubbleTextColor,
-          fontSize: size,
-          fontWeight: FontWeight.w600,
-          height: 1.35,
-        );
-    _cachedMarkdownStyleSheet = MarkdownStyleSheet.fromTheme(theme).copyWith(
-      p: body,
-      h1: heading(22),
-      h2: heading(20),
-      h3: heading(18),
-      h4: heading(17),
-      h5: heading(16),
-      h6: heading(16),
-      blockquote: body?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-      // AI 回过头来引用你写过的句子时，那几行得看得出是引文。默认的引用块
-      // 只是缩进一点、颜色淡一点，混在正文里读起来像作者突然换了个语气；
-      // 左边一条细线把它划出来，和开场白用的是同一个记号。
-      blockquoteDecoration: BoxDecoration(
-        border: Border(
-          left: BorderSide(
-            color: theme.colorScheme.primary.withValues(alpha: 0.45),
-            width: 2,
-          ),
-        ),
-      ),
-      // 竖线宽 2 + 间隔 12，和开场白那条竖线到正文的距离对齐
-      // （见 _buildOpeningMessage：Container(width: 2) + margin right 12）。
-      blockquotePadding: const EdgeInsets.fromLTRB(12, 4, 0, 4),
-      listBullet: body,
-      strong: body?.copyWith(fontWeight: FontWeight.w600),
-      code: theme.textTheme.bodyMedium?.copyWith(
-        color: theme.colorScheme.onSurfaceVariant,
-        fontFamily: 'monospace',
-        backgroundColor: theme.colorScheme.surfaceContainerHighest,
-      ),
-      codeblockDecoration: BoxDecoration(
-        // 回复正文已经直接铺在 surface 上，代码块要用更高一级的容器色
-        // 才分得出层次；surfaceContainerLow 在浅色下几乎和背景同色。
-        color: theme.colorScheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(8),
-      ),
+    _cachedCodeBlockHighlighter = _PlainCodeBlockHighlighter(
+      _buildThoughterCodeBlockTextStyle(theme),
     );
     return _cachedMarkdownStyleSheet!;
+  }
+
+  SyntaxHighlighter _getCodeBlockHighlighter(ThemeData theme) {
+    _getMarkdownStyleSheet(theme, theme.colorScheme.onSurface);
+    return _cachedCodeBlockHighlighter!;
   }
 
   void _cancelPendingAskUser({
@@ -821,4 +788,152 @@ class _ThoughterPageState extends State<ThoughterPage>
       }
     });
   }
+}
+
+const double _kMarkdownBodyLineHeight = 1.65;
+const double _kMarkdownHeadingLineHeight = 1.35;
+const double _kMarkdownCodeBlockLineHeight = 1.5;
+const double _kMarkdownDefaultBodySize = 16.0;
+const double _kMarkdownInlineCodeScale = 0.85;
+
+final Map<String, MarkdownPaddingBuilder> _kThoughterMarkdownPaddingBuilders = {
+  'hr': _MarkdownHrPaddingBuilder(),
+};
+
+/// 给 Markdown 分割线补足上下呼吸感，避免贴紧上一段或下一节标题。
+class _MarkdownHrPaddingBuilder extends MarkdownPaddingBuilder {
+  _MarkdownHrPaddingBuilder();
+
+  @override
+  EdgeInsets getPadding() => const EdgeInsets.symmetric(vertical: 6);
+}
+
+/// 围栏代码块（`<pre><code>`）使用不带行内底色的等宽样式，避免
+/// `MarkdownStyleSheet.code.backgroundColor` 在代码块容器里画出一行行色条。
+class _PlainCodeBlockHighlighter extends SyntaxHighlighter {
+  _PlainCodeBlockHighlighter(this.style);
+
+  final TextStyle? style;
+
+  @override
+  TextSpan format(String source) => TextSpan(text: source, style: style);
+}
+
+TextStyle _buildThoughterCodeBlockTextStyle(ThemeData theme) {
+  final bodySize =
+      theme.textTheme.bodyLarge?.fontSize ?? _kMarkdownDefaultBodySize;
+  return (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+    color: theme.colorScheme.onSurfaceVariant,
+    fontFamily: 'monospace',
+    fontSize: bodySize * _kMarkdownInlineCodeScale,
+    height: _kMarkdownCodeBlockLineHeight,
+  );
+}
+
+/// 构建 Thoughter 对话页的 Markdown 样式表。
+///
+/// 标题与行内加粗字重统一从 [AppTypographyTokens] 相对正文推导
+/// （`headingWeight` = 正文 +200，`emphasisWeight` = 正文 +300），
+/// 避免纸墨 / 素笺等衬线风格把 `bodyLarge` 抬到 `w600` 后，硬编码 `w600`
+/// 导致标题与加粗全部塌陷成与正文同重。
+@visibleForTesting
+MarkdownStyleSheet buildThoughterMarkdownStyleSheet(
+  ThemeData theme,
+  Color bubbleTextColor, {
+  TargetPlatform? platform,
+}) {
+  final typographyTokens = theme.extension<AppTypographyTokens>() ??
+      AppTypographyTokens.fromForm(ThemeStyleForm.material);
+  final shapeTokens = theme.extension<AppShapeTokens>() ??
+      AppShapeTokens.fromForm(ThemeStyleForm.material, theme.brightness);
+  final compensated =
+      (platform ?? defaultTargetPlatform) == TargetPlatform.android;
+  final headingWeight =
+      typographyTokens.headingWeight(compensated: compensated);
+  final emphasisWeight =
+      typographyTokens.emphasisWeight(compensated: compensated);
+
+  // 正文按 bodyLarge 排，长回复才读得下去；字号随风格 readingFontScale 自然缩放。
+  final body = theme.textTheme.bodyLarge?.copyWith(
+    color: bubbleTextColor,
+    height: _kMarkdownBodyLineHeight,
+  );
+  final bodySize = body?.fontSize ?? _kMarkdownDefaultBodySize;
+
+  // 标题按正文等比派生（不写死绝对字号），确保衬线放大到 17sp 后 h4–h6
+  // 也不会出现与正文同大或倒挂；字重从标题令牌抬高两档与正文拉开主次。
+  TextStyle heading(double scale, {Color? color}) =>
+      (theme.textTheme.titleMedium ?? const TextStyle()).copyWith(
+        color: color ?? bubbleTextColor,
+        fontSize: bodySize * scale,
+        fontWeight: headingWeight,
+        height: _kMarkdownHeadingLineHeight,
+      );
+
+  // 行内代码从 bodySmall（无衬线常规字重）派生，避免继承衬线 bodyMedium 的
+  // w500 字重与宽行高，使底色块干净克制且保留原生文本选中/复制能力。
+  final inlineCode = (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+    color: theme.colorScheme.onSurfaceVariant,
+    fontFamily: 'monospace',
+    fontSize: bodySize * _kMarkdownInlineCodeScale,
+    backgroundColor:
+        theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
+  );
+
+  return MarkdownStyleSheet.fromTheme(theme).copyWith(
+    p: body,
+    h1: heading(1.38),
+    h1Padding: const EdgeInsets.only(top: 12, bottom: 2),
+    h2: heading(1.24),
+    h2Padding: const EdgeInsets.only(top: 10, bottom: 2),
+    h3: heading(1.12),
+    h3Padding: const EdgeInsets.only(top: 8),
+    h4: heading(1.06),
+    h4Padding: const EdgeInsets.only(top: 6),
+    h5: heading(1.0),
+    h5Padding: const EdgeInsets.only(top: 6),
+    h6: heading(1.0, color: theme.colorScheme.onSurfaceVariant),
+    h6Padding: const EdgeInsets.only(top: 6),
+    blockSpacing: 10.0,
+    blockquote: body?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+    // AI 回过头来引用你写过的句子时，那几行得看得出是引文。默认的引用块
+    // 只是缩进一点、颜色淡一点，混在正文里读起来像作者突然换了个语气；
+    // 左边一条细线把它划出来，和开场白用的是同一个记号。
+    blockquoteDecoration: BoxDecoration(
+      border: Border(
+        left: BorderSide(
+          color: theme.colorScheme.primary.withValues(alpha: 0.45),
+          width: 2,
+        ),
+      ),
+    ),
+    // 竖线宽 2 + 间隔 12，和开场白那条竖线到正文的距离对齐
+    // （见 _buildOpeningMessage：Container(width: 2) + margin right 12）。
+    blockquotePadding: const EdgeInsets.fromLTRB(12, 4, 0, 4),
+    listBullet: body?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+    listIndent: 20.0,
+    listBulletPadding: const EdgeInsets.only(right: 6),
+    // 仅覆盖 fontWeight，完整继承所在段落 / 标题 / 引文的字号、字体族与前景色。
+    strong: TextStyle(fontWeight: emphasisWeight),
+    tableHead: body?.copyWith(fontWeight: headingWeight),
+    horizontalRuleDecoration: BoxDecoration(
+      border: Border(
+        top: BorderSide(
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+          width: 1.0,
+        ),
+      ),
+    ),
+    code: inlineCode,
+    codeblockPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+    codeblockDecoration: BoxDecoration(
+      // 回复正文已经直接铺在 surface 上，代码块要用更高一级的容器色
+      // 才分得出层次；surfaceContainerLow 在浅色下几乎和背景同色。
+      color: theme.colorScheme.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(shapeTokens.inputRadius),
+      border: Border.all(
+        color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
+      ),
+    ),
+  );
 }
