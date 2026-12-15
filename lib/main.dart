@@ -776,12 +776,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
             source: 'AppLifecycle',
           );
         }
-        logDebug('应用回到前台，触发 WebDAV 后台同步...', source: 'AppLifecycle');
+        logDebug('应用回到前台，触发 WebDAV 后台同步或断点续传...', source: 'AppLifecycle');
         try {
-          final webdav = WebDAVSyncService();
-          if (webdav.enabled && webdav.syncOnOpenOrForeground) {
-            webdav.triggerSync(isBackground: true);
-          }
+          await WebDAVSyncService().onAppResumed();
         } catch (e, stackTrace) {
           AppLogger.e(
             '应用回到前台触发 WebDAV 后台同步失败',

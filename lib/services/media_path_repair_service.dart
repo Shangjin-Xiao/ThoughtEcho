@@ -79,6 +79,78 @@ class MediaPathRepairService {
     }
   }
 
+  /// 仅对指定笔记 ID 子集执行媒体路径重定基与媒体引用事务重建（供 LWW 合并后增量修补使用）。
+  static Future<MediaPathRepairReport> repairQuotesByIds(
+    Iterable<String> quoteIds, {
+    Database? database,
+    String? appPath,
+  }) async {
+    final ids = quoteIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    if (ids.isEmpty) {
+      return const MediaPathRepairReport.skipped();
+    }
+
+    final db = database ?? DatabaseService().database;
+    final basePath =
+        p.normalize(appPath ?? (await getApplicationDocumentsDirectory()).path);
+
+    final stopwatch = Stopwatch()..start();
+    int scanned = 0;
+    int repaired = 0;
+    final errors = <String>[];
+
+    try {
+      const chunkSize = 400;
+      for (var i = 0; i < ids.length; i += chunkSize) {
+        final end = (i + chunkSize < ids.length) ? i + chunkSize : ids.length;
+        final idChunk = ids.sublist(i, end);
+        final placeholders = List.filled(idChunk.length, '?').join(',');
+        final rows = await db.rawQuery(
+          'SELECT id, content, date, delta_content FROM quotes '
+          'WHERE id IN ($placeholders) '
+          "AND delta_content IS NOT NULL AND delta_content LIKE '%media%'",
+          idChunk,
+        );
+        if (rows.isEmpty) continue;
+
+        final pageResult = await _repairQuoteRowsPage(
+          db: db,
+          rows: rows,
+          basePath: basePath,
+          errors: errors,
+        );
+        scanned += pageResult.scanned;
+        repaired += pageResult.repaired;
+      }
+
+      if (repaired > 0) {
+        logInfo(
+          '增量媒体路径修复完成：检查 ${ids.length} 条变更笔记（扫描含媒体 $scanned 条），'
+          '重写 $repaired 条，耗时 ${stopwatch.elapsedMilliseconds}ms',
+          source: 'MediaPathRepairService',
+        );
+      }
+    } catch (e, stack) {
+      errors.add('增量媒体路径修复过程失败: $e');
+      logError(
+        '增量媒体路径修复过程失败',
+        error: e,
+        stackTrace: stack,
+        source: 'MediaPathRepairService',
+      );
+    }
+
+    return MediaPathRepairReport(
+      scanned: scanned,
+      repaired: repaired,
+      errors: errors,
+    );
+  }
+
   /// 扫描全部笔记，把指向其它设备/旧容器的媒体路径重定基到本机文档目录。
   ///
   /// 被改写的笔记会在同一个事务里重建媒体引用，让 WebDAV 的
@@ -100,94 +172,36 @@ class MediaPathRepairService {
     final errors = <String>[];
 
     try {
-      var offset = 0;
+      String? lastId;
       while (true) {
-        // 只取含 media 片段的笔记，避免纯文本笔记参与 JSON 解析。
-        final rows = await db.rawQuery(
-          "SELECT id, content, date, delta_content FROM quotes "
-          "WHERE delta_content IS NOT NULL AND delta_content LIKE '%media%' "
-          "ORDER BY id LIMIT ? OFFSET ?",
-          [_pageSize, offset],
-        );
+        // 只取含 media 片段的笔记，使用 id 游标分页避免 OFFSET 线性扫描。
+        final rows = lastId == null
+            ? await db.rawQuery(
+                'SELECT id, content, date, delta_content FROM quotes '
+                "WHERE delta_content IS NOT NULL AND delta_content LIKE '%media%' "
+                'ORDER BY id ASC LIMIT ?',
+                [_pageSize],
+              )
+            : await db.rawQuery(
+                'SELECT id, content, date, delta_content FROM quotes '
+                'WHERE id > ? '
+                "AND delta_content IS NOT NULL AND delta_content LIKE '%media%' "
+                'ORDER BY id ASC LIMIT ?',
+                [lastId, _pageSize],
+              );
         if (rows.isEmpty) break;
 
-        final updates = <String, String>{};
-        final repairedQuotes = <Quote>[];
-        for (final row in rows) {
-          scanned++;
-          final id = row['id'] as String?;
-          final deltaContent = row['delta_content'] as String?;
-          if (id == null || deltaContent == null || deltaContent.isEmpty) {
-            continue;
-          }
+        final pageResult = await _repairQuoteRowsPage(
+          db: db,
+          rows: rows,
+          basePath: basePath,
+          errors: errors,
+        );
+        scanned += pageResult.scanned;
+        repaired += pageResult.repaired;
 
-          try {
-            final result = MediaPathResolver.rebaseDelta(
-              json.decode(deltaContent),
-              basePath,
-            );
-            if (!result.changed) continue;
-
-            final rebasedDelta = json.encode(result.delta);
-            updates[id] = rebasedDelta;
-            repairedQuotes.add(
-              Quote(
-                id: id,
-                content: (row['content'] as String?) ?? '',
-                date: (row['date'] as String?) ?? '',
-                deltaContent: rebasedDelta,
-              ),
-            );
-          } catch (e) {
-            // 单条笔记解析失败不应中断整体修复，但也绝不静默。
-            errors.add('笔记 $id 媒体路径修复失败: $e');
-            logWarning('笔记 $id 媒体路径修复失败: $e', source: 'MediaPathRepairService');
-          }
-        }
-
-        if (updates.isNotEmpty) {
-          try {
-            await db.transaction((txn) async {
-              final batch = txn.batch();
-              for (final entry in updates.entries) {
-                batch.update(
-                  'quotes',
-                  {'delta_content': entry.value},
-                  where: 'id = ?',
-                  whereArgs: [entry.key],
-                );
-              }
-              await batch.commit(noResult: true);
-
-              // 引用表里存的是旧路径，必须按修复后的 Delta 重建，
-              // 否则 WebDAV 仍会因为引用计数为 0 而跳过附件下载。
-              for (final quote in repairedQuotes) {
-                final rebuilt = await MediaReferenceService
-                    .syncQuoteMediaReferencesWithTransaction(
-                  txn,
-                  quote,
-                  cachedAppPath: basePath,
-                );
-                // 引用重建失败必须让整页回滚：若保留已重定基的 Delta 而只丢掉引用，
-                // 下次重试时 rebaseDelta 会判定"无需改写"，这些引用将永远补不回来，
-                // WebDAV 也就永远不会下载对应附件。
-                if (!rebuilt) {
-                  throw _MediaReferenceRebuildFailure(quote.id ?? '(未知ID)');
-                }
-              }
-            });
-            repaired += updates.length;
-          } on _MediaReferenceRebuildFailure catch (e) {
-            errors.add('笔记 ${e.quoteId} 媒体引用重建失败，本页修复已回滚');
-            logWarning(
-              '笔记 ${e.quoteId} 媒体引用重建失败，本页 ${updates.length} 条修复已回滚，将在下次启动重试',
-              source: 'MediaPathRepairService',
-            );
-          }
-        }
-
-        offset += rows.length;
-        if (rows.length < _pageSize) break;
+        lastId = rows.last['id'] as String?;
+        if (lastId == null || rows.length < _pageSize) break;
       }
 
       if (repaired > 0) {
@@ -218,6 +232,93 @@ class MediaPathRepairService {
       repaired: repaired,
       errors: errors,
     );
+  }
+
+  static Future<({int scanned, int repaired})> _repairQuoteRowsPage({
+    required Database db,
+    required List<Map<String, Object?>> rows,
+    required String basePath,
+    required List<String> errors,
+  }) async {
+    int scanned = 0;
+    int repaired = 0;
+    final updates = <String, String>{};
+    final repairedQuotes = <Quote>[];
+
+    for (final row in rows) {
+      scanned++;
+      final id = row['id'] as String?;
+      final deltaContent = row['delta_content'] as String?;
+      if (id == null || deltaContent == null || deltaContent.isEmpty) {
+        continue;
+      }
+
+      try {
+        final result = MediaPathResolver.rebaseDelta(
+          json.decode(deltaContent),
+          basePath,
+        );
+        if (!result.changed) continue;
+
+        final rebasedDelta = json.encode(result.delta);
+        updates[id] = rebasedDelta;
+        repairedQuotes.add(
+          Quote(
+            id: id,
+            content: (row['content'] as String?) ?? '',
+            date: (row['date'] as String?) ?? '',
+            deltaContent: rebasedDelta,
+          ),
+        );
+      } catch (e) {
+        // 单条笔记解析失败不应中断整体修复，但也绝不静默。
+        errors.add('笔记 $id 媒体路径修复失败: $e');
+        logWarning('笔记 $id 媒体路径修复失败: $e', source: 'MediaPathRepairService');
+      }
+    }
+
+    if (updates.isNotEmpty) {
+      try {
+        await db.transaction((txn) async {
+          final batch = txn.batch();
+          for (final entry in updates.entries) {
+            batch.update(
+              'quotes',
+              {'delta_content': entry.value},
+              where: 'id = ?',
+              whereArgs: [entry.key],
+            );
+          }
+          await batch.commit(noResult: true);
+
+          // 引用表里存的是旧路径，必须按修复后的 Delta 重建，
+          // 否则 WebDAV 仍会因为引用计数为 0 而跳过附件下载。
+          for (final quote in repairedQuotes) {
+            final rebuilt = await MediaReferenceService
+                .syncQuoteMediaReferencesWithTransaction(
+              txn,
+              quote,
+              cachedAppPath: basePath,
+            );
+            // 引用重建失败必须让整页回滚：若保留已重定基的 Delta 而只丢掉引用，
+            // 下次重试时 rebaseDelta 会判定"无需改写"，这些引用将永远补不回来，
+            // WebDAV 也就永远不会下载对应附件。
+            if (!rebuilt) {
+              throw _MediaReferenceRebuildFailure(quote.id ?? '(未知ID)');
+            }
+          }
+        });
+        repaired += updates.length;
+      } on _MediaReferenceRebuildFailure catch (e) {
+        errors.add('笔记 ${e.quoteId} 媒体引用重建失败，本页修复已回滚');
+        logWarning(
+          '笔记 ${e.quoteId} 媒体引用重建失败，本页 ${updates.length} 条修复已回滚，将在下次启动重试',
+          source: 'MediaPathRepairService',
+        );
+      }
+    }
+
+    return (scanned: scanned, repaired: repaired);
   }
 }
 

@@ -17,6 +17,7 @@ import 'package:thoughtecho/utils/device_memory_manager.dart';
 import 'package:thoughtecho/utils/localization_resolver.dart';
 import 'package:thoughtecho/models/import_cleanup_stats.dart';
 import 'package:thoughtecho/models/merge_report.dart';
+import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/services/media_sync_manifest.dart';
 import 'streaming_backup_processor.dart';
 import 'package:meta/meta.dart';
@@ -291,10 +292,13 @@ class BackupService {
       sink.write('"categories":${jsonEncode(categories)},');
       sink.write('"quotes":[');
 
-      // 2. 流式导出笔记
+      // 2. 流式导出笔记（优先基于 (date DESC, id DESC) 复合游标分页消除 OFFSET 扫描）
       logDebug('正在流式导出笔记数据...');
       const int pageSize = 50;
-      int offset = 0;
+      String? cursorDate;
+      String? cursorId;
+      int fallbackOffset = 0;
+      bool useOffsetFallback = false;
       int totalQuotes = 0;
       bool isFirstQuote = true;
 
@@ -307,12 +311,33 @@ class BackupService {
       while (true) {
         cancelToken?.throwIfCancelled();
 
-        final quotes = await _databaseService.getUserQuotes(
-          offset: offset,
-          limit: pageSize,
-          excludeHiddenNotes: false, // 备份包含隐藏笔记
-          includeDeleted: true,
-        );
+        List<Quote> quotes;
+        if (!useOffsetFallback) {
+          try {
+            quotes = await _databaseService.getUserQuotesPageByCursor(
+              cursorDate: cursorDate,
+              cursorId: cursorId,
+              limit: pageSize,
+              excludeHiddenNotes: false, // 备份包含隐藏笔记
+              includeDeleted: true,
+            );
+          } on UnimplementedError {
+            useOffsetFallback = true;
+            quotes = await _databaseService.getUserQuotes(
+              offset: fallbackOffset,
+              limit: pageSize,
+              excludeHiddenNotes: false,
+              includeDeleted: true,
+            );
+          }
+        } else {
+          quotes = await _databaseService.getUserQuotes(
+            offset: fallbackOffset,
+            limit: pageSize,
+            excludeHiddenNotes: false, // 备份包含隐藏笔记
+            includeDeleted: true,
+          );
+        }
 
         if (quotes.isEmpty) break;
 
@@ -360,7 +385,14 @@ class BackupService {
         }
 
         totalQuotes += quotes.length;
-        offset += quotes.length;
+        if (useOffsetFallback) {
+          fallbackOffset += quotes.length;
+        } else {
+          final lastQuote = quotes.last;
+          cursorDate = lastQuote.date;
+          cursorId = lastQuote.id ?? '';
+          if (quotes.length < pageSize) break;
+        }
 
         // 报告进度 (0.0 - 0.8)
         if (allQuotesCount > 0) {

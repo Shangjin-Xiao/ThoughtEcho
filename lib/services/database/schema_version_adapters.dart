@@ -210,6 +210,11 @@ class SchemaVersionAdapters {
       description: 'replace idx_quotes_is_deleted with partial trash index',
       apply: _upgradeToV24,
     ),
+    SchemaVersionAdapter(
+      version: 25,
+      description: 'add composite (date DESC, id DESC) index for cursor export',
+      apply: _upgradeToV25,
+    ),
   ];
 
   Future<void> _upgradeToV2(Transaction transaction) => transaction.execute(
@@ -485,6 +490,12 @@ class SchemaVersionAdapters {
     }
     await transaction.execute(
       DatabaseSchemaDefinitions.trashDeletedAtIndexSql,
+    );
+  }
+
+  Future<void> _upgradeToV25(Transaction transaction) async {
+    await transaction.execute(
+      DatabaseSchemaDefinitions.dateIdCompositeIndexSql,
     );
   }
 

@@ -2,7 +2,7 @@ part of '../database_schema_manager.dart';
 
 /// The authoritative SQL definitions for the current main notes schema.
 class DatabaseSchemaDefinitions {
-  static const int schemaVersion = 24;
+  static const int schemaVersion = 25;
 
   static const String poiNameColumn = 'poi_name';
   static const String extAttributesColumn = 'ext_attributes';
@@ -12,6 +12,9 @@ class DatabaseSchemaDefinitions {
   static const String trashDeletedAtIndexSql =
       'CREATE INDEX IF NOT EXISTS idx_quotes_trash_deleted_at '
       'ON quotes(deleted_at DESC) WHERE is_deleted = 1';
+  static const String dateIdCompositeIndexSql =
+      'CREATE INDEX IF NOT EXISTS idx_quotes_date_id '
+      'ON quotes(date DESC, id DESC)';
 
   static const Set<String> requiredTables = <String>{
     'quotes',
@@ -66,6 +69,7 @@ class DatabaseSchemaDefinitions {
     'CREATE INDEX IF NOT EXISTS idx_quotes_poi_name ON quotes(poi_name)',
     'CREATE INDEX IF NOT EXISTS idx_quotes_coordinates ON quotes(latitude, longitude)',
     sentimentNonEmptyIndexSql,
+    dateIdCompositeIndexSql,
   ];
 
   static const List<String> requiredIndexNames = <String>[
@@ -83,6 +87,7 @@ class DatabaseSchemaDefinitions {
     'idx_quotes_poi_name',
     'idx_quotes_coordinates',
     'idx_quotes_sentiment_nonempty',
+    'idx_quotes_date_id',
     'idx_categories_last_modified',
     'idx_quote_tags_quote_id',
     'idx_quote_tags_composite',

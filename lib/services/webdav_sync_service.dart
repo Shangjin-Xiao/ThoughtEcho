@@ -6,6 +6,7 @@ import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -31,6 +32,71 @@ import '../utils/lww_utils.dart';
 
 /// WebDAV 同步状态枚举
 enum WebDAVSyncStatus { idle, syncing, success, failed }
+
+/// 本地同步数据域枚举（用于分域脏标记与无变更短路判定）
+enum WebDAVSyncDomain { notes, chat, memory }
+
+class _StagedUploadMetadata {
+  const _StagedUploadMetadata({
+    required this.scope,
+    required this.baseExists,
+    this.baseEtag,
+    this.baseLastModified,
+    this.baseContentLength,
+    required this.notesEpoch,
+    required this.chatEpoch,
+    required this.memoryEpoch,
+    required this.hadMediaFailure,
+    this.uploadedChatShardFiles = const <String>[],
+  });
+
+  final String scope;
+  final bool baseExists;
+  final String? baseEtag;
+  final String? baseLastModified;
+  final int? baseContentLength;
+  final int notesEpoch;
+  final int chatEpoch;
+  final int memoryEpoch;
+  final bool hadMediaFailure;
+  final List<String> uploadedChatShardFiles;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'scope': scope,
+        'baseExists': baseExists,
+        'baseEtag': baseEtag,
+        'baseLastModified': baseLastModified,
+        'baseContentLength': baseContentLength,
+        'notesEpoch': notesEpoch,
+        'chatEpoch': chatEpoch,
+        'memoryEpoch': memoryEpoch,
+        'hadMediaFailure': hadMediaFailure,
+        'uploadedChatShardFiles': uploadedChatShardFiles,
+      };
+
+  static _StagedUploadMetadata? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final scope = raw['scope'] as String?;
+    final baseExists = raw['baseExists'] as bool?;
+    if (scope == null || scope.isEmpty || baseExists == null) return null;
+    final rawShards = raw['uploadedChatShardFiles'];
+    final shards = rawShards is List
+        ? rawShards.whereType<String>().toList(growable: false)
+        : const <String>[];
+    return _StagedUploadMetadata(
+      scope: scope,
+      baseExists: baseExists,
+      baseEtag: raw['baseEtag'] as String?,
+      baseLastModified: raw['baseLastModified'] as String?,
+      baseContentLength: (raw['baseContentLength'] as num?)?.toInt(),
+      notesEpoch: (raw['notesEpoch'] as num?)?.toInt() ?? 0,
+      chatEpoch: (raw['chatEpoch'] as num?)?.toInt() ?? 0,
+      memoryEpoch: (raw['memoryEpoch'] as num?)?.toInt() ?? 0,
+      hadMediaFailure: (raw['hadMediaFailure'] as bool?) ?? false,
+      uploadedChatShardFiles: shards,
+    );
+  }
+}
 
 class _RemoteSyncFileMetadata {
   const _RemoteSyncFileMetadata({
@@ -135,16 +201,74 @@ class _SingleDigestSink implements Sink<Digest> {
 // ignore: unused_element
 typedef _RemoteMediaFileInfo = RemoteMediaFileInfo;
 
+/// 后台 Isolate 打包同步 ZIP 并执行 32 MiB 与入口完整性自检。
+Future<void> _packSyncZipWorker(Map<String, Object?> args) async {
+  final jsonPath = args['jsonPath']! as String;
+  final zipPath = args['zipPath']! as String;
+  final deterministic = args['deterministic']! as bool;
+
+  final jsonFile = File(jsonPath);
+  if (!await jsonFile.exists()) {
+    throw StateError('待打包的本地同步数据文件不存在: $jsonPath');
+  }
+  final jsonLength = await jsonFile.length();
+  if (jsonLength > WebDAVSyncService._maxRemoteSyncBytes) {
+    throw _RemoteSyncSizeLimitException(
+      '本地同步数据超过 32 MiB 上限，已中止上传以防损坏云端备份',
+    );
+  }
+  final encoder = ZipFileEncoder();
+  encoder.create(
+    zipPath,
+    modified:
+        deterministic ? WebDAVSyncService._deterministicArchiveModTime : null,
+  );
+  try {
+    if (deterministic) {
+      final fileStream = InputFileStream(jsonFile.path);
+      try {
+        final archiveFile = ArchiveFile.stream(
+          'backup_data.json',
+          fileStream,
+        )
+          ..lastModTime = 0
+          ..mode = WebDAVSyncService._deterministicArchiveFileMode;
+        encoder.addArchiveFile(archiveFile);
+      } finally {
+        await fileStream.close();
+      }
+    } else {
+      await encoder.addFile(jsonFile, 'backup_data.json');
+    }
+  } finally {
+    encoder.closeSync();
+  }
+
+  final zipLength = await File(zipPath).length();
+  if (zipLength > WebDAVSyncService._maxRemoteSyncBytes) {
+    throw _RemoteSyncSizeLimitException(
+      '本地同步压缩包超过 32 MiB 上限，已中止上传',
+    );
+  }
+
+  // 上传前自检，杜绝把不含数据条目或展开超限的包推到云端污染其他设备
+  WebDAVSyncService._assertSyncZipContainsBackupData(zipPath);
+}
+
 class WebDAVSyncService extends ChangeNotifier {
   static final WebDAVSyncService _instance = WebDAVSyncService._internal();
   factory WebDAVSyncService() => _instance;
 
-  WebDAVSyncService._internal() {
+  WebDAVSyncService._internal({bool persistSyncState = true})
+      : _persistSyncStateToPrefs = persistSyncState {
     _initSettings();
   }
 
   @visibleForTesting
-  WebDAVSyncService.forTesting() : this._internal();
+  WebDAVSyncService.forTesting({bool isolateSyncState = true})
+      : this._internal(persistSyncState: !isolateSyncState);
+
+  final bool _persistSyncStateToPrefs;
 
   // 核心存储与安全服务
   final AppPreferencesService _mmkv = AppPreferencesService();
@@ -153,7 +277,120 @@ class WebDAVSyncService extends ChangeNotifier {
 
   /// 挂载对话记录与长期记忆同步编排服务。
   void attachAssistantDataSync(AssistantDataSyncService? service) {
+    if (!identical(_assistantDataSync, service)) {
+      _assistantDataSync?.bindLocalDataChangedCallbacks(
+        onChatChanged: null,
+        onMemoryChanged: null,
+      );
+    }
     _assistantDataSync = service;
+    service?.bindLocalDataChangedCallbacks(
+      onChatChanged: () => markLocalDomainDirty(WebDAVSyncDomain.chat),
+      onMemoryChanged: () => markLocalDomainDirty(WebDAVSyncDomain.memory),
+    );
+  }
+
+  // 持久化同步状态键（按远端 scope 隔离）
+  static const String _syncStateScopeKey = 'webdav_sync_state_scope';
+  static const String _lastRemoteEtagKey = 'webdav_last_remote_etag';
+  static const String _verifiedDirsScopeKey = 'webdav_verified_dirs_scope';
+  static const String _mergedChatShardDigestsKey =
+      'webdav_merged_chat_shard_digests';
+  static const String _dirtyNotesKey = 'webdav_dirty_notes';
+  static const String _dirtyChatKey = 'webdav_dirty_chat';
+  static const String _dirtyMemoryKey = 'webdav_dirty_memory';
+  static const String _pendingMediaSyncKey = 'webdav_pending_media_sync';
+  static const String _remoteHasAgentMemoryKey =
+      'webdav_remote_has_agent_memory';
+  static const String _lastKnownRemoteChatShardFilesKey =
+      'webdav_last_known_remote_chat_shards';
+
+  // 持久化短路与分域脏状态缓存
+  String _syncStateScope = '';
+  String? _lastRemoteEtag;
+  String _verifiedDirsScope = '';
+  Set<String> _mergedChatShardDigests = <String>{};
+  Set<String> _lastKnownRemoteChatShardFiles = <String>{};
+  bool _dirtyNotes = true;
+  bool _dirtyChat = true;
+  bool _dirtyMemory = true;
+  bool _pendingMediaSync = false;
+  bool _remoteHasAgentMemory = false;
+
+  // 单调递增的本地写代次，用于避免同步期间并发写被误清脏标记，并检测暂存包是否过期
+  int _notesDirtyEpoch = 0;
+  int _chatDirtyEpoch = 0;
+  int _memoryDirtyEpoch = 0;
+
+  // 前台生命周期门控与后台挂起重试状态
+  bool _hasDeferredForegroundRetry = false;
+
+  @visibleForTesting
+  AppLifecycleState? Function()? debugLifecycleStateProvider;
+
+  @visibleForTesting
+  Dio Function()? dioFactoryForTesting;
+
+  @visibleForTesting
+  Future<String?> Function()? passwordProviderForTesting;
+
+  @visibleForTesting
+  Future<bool> Function()? cellularCheckForTesting;
+
+  @visibleForTesting
+  Future<Database> Function()? databaseProviderForTesting;
+
+  @visibleForTesting
+  bool get hasDeferredForegroundRetryForTesting => _hasDeferredForegroundRetry;
+
+  @visibleForTesting
+  String? get lastRemoteEtagForTesting => _lastRemoteEtag;
+
+  bool _isAppLifecycleActive() {
+    final overrideState = debugLifecycleStateProvider?.call();
+    final state = overrideState ?? SchedulerBinding.instance.lifecycleState;
+    return state == null || state == AppLifecycleState.resumed;
+  }
+
+  /// 标记指定本地数据域为脏并持久化，同时失效任何过期的待续传暂存包。
+  void markLocalDomainDirty(WebDAVSyncDomain domain) {
+    switch (domain) {
+      case WebDAVSyncDomain.notes:
+        _dirtyNotes = true;
+        _notesDirtyEpoch++;
+        if (_persistSyncStateToPrefs) {
+          unawaited(_mmkv.setBool(_dirtyNotesKey, true));
+        }
+        break;
+      case WebDAVSyncDomain.chat:
+        _dirtyChat = true;
+        _chatDirtyEpoch++;
+        if (_persistSyncStateToPrefs) {
+          unawaited(_mmkv.setBool(_dirtyChatKey, true));
+        }
+        break;
+      case WebDAVSyncDomain.memory:
+        _dirtyMemory = true;
+        _memoryDirtyEpoch++;
+        if (_persistSyncStateToPrefs) {
+          unawaited(_mmkv.setBool(_dirtyMemoryKey, true));
+        }
+        break;
+    }
+    unawaited(_clearStagedUpload());
+  }
+
+  /// 应用回到前台时唤醒挂起的暂存续传或常规前台同步。
+  Future<void> onAppResumed() async {
+    if (!_enabled) return;
+    if (_hasDeferredForegroundRetry) {
+      _hasDeferredForegroundRetry = false;
+      await triggerSync(isBackground: true);
+      return;
+    }
+    if (_syncOnLaunch || await _hasStagedUploadFile()) {
+      await triggerSync(isBackground: true);
+    }
   }
 
   // WebDAV 状态
@@ -273,6 +510,53 @@ class WebDAVSyncService extends ChangeNotifier {
         _mmkv.getBool('webdav_sync_notes_only_on_cellular') ?? false;
     _lastSyncTime = _mmkv.getString('webdav_last_sync_time') ?? '';
     _lastSyncError = _mmkv.getString('webdav_last_sync_error') ?? '';
+    if (_persistSyncStateToPrefs && _lastSyncTime.isNotEmpty) {
+      _syncStateScope = _mmkv.getString(_syncStateScopeKey) ?? '';
+      final savedEtag = _mmkv.getString(_lastRemoteEtagKey);
+      _lastRemoteEtag =
+          (savedEtag != null && savedEtag.isNotEmpty) ? savedEtag : null;
+      _verifiedDirsScope = _mmkv.getString(_verifiedDirsScopeKey) ?? '';
+      final rawShardDigests = _mmkv.getString(_mergedChatShardDigestsKey);
+      if (rawShardDigests != null && rawShardDigests.isNotEmpty) {
+        try {
+          final decoded = json.decode(rawShardDigests);
+          if (decoded is List) {
+            _mergedChatShardDigests = decoded.whereType<String>().toSet();
+          }
+        } catch (_) {
+          _mergedChatShardDigests = <String>{};
+        }
+      }
+      final hasBaseline = _lastRemoteEtag != null && _lastSyncTime.isNotEmpty;
+      _dirtyNotes = _mmkv.getBool(_dirtyNotesKey) ?? !hasBaseline;
+      _dirtyChat = _mmkv.getBool(_dirtyChatKey) ?? !hasBaseline;
+      _dirtyMemory = _mmkv.getBool(_dirtyMemoryKey) ?? !hasBaseline;
+      _pendingMediaSync = _mmkv.getBool(_pendingMediaSyncKey) ?? false;
+      _remoteHasAgentMemory = _mmkv.getBool(_remoteHasAgentMemoryKey) ?? false;
+      final rawKnownShards = _mmkv.getString(_lastKnownRemoteChatShardFilesKey);
+      if (rawKnownShards != null && rawKnownShards.isNotEmpty) {
+        try {
+          final decoded = json.decode(rawKnownShards);
+          if (decoded is List) {
+            _lastKnownRemoteChatShardFiles =
+                decoded.whereType<String>().toSet();
+          }
+        } catch (_) {
+          _lastKnownRemoteChatShardFiles = <String>{};
+        }
+      }
+    } else {
+      _syncStateScope = '';
+      _lastRemoteEtag = null;
+      _verifiedDirsScope = '';
+      _mergedChatShardDigests = <String>{};
+      _lastKnownRemoteChatShardFiles = <String>{};
+      _dirtyNotes = true;
+      _dirtyChat = true;
+      _dirtyMemory = true;
+      _pendingMediaSync = false;
+      _remoteHasAgentMemory = false;
+    }
     // 若上次状态为 failed，恢复失败状态显示
     if ((_mmkv.getString('webdav_sync_status') ?? '') == 'failed' &&
         _lastSyncTime.isEmpty) {
@@ -287,6 +571,9 @@ class WebDAVSyncService extends ChangeNotifier {
 
   /// 获取保存的安全密码/Token
   Future<String?> getPassword() async {
+    if (passwordProviderForTesting != null) {
+      return passwordProviderForTesting!();
+    }
     try {
       return await _secureStorage.read(key: _passwordStorageKey);
     } catch (_) {
@@ -351,9 +638,202 @@ class WebDAVSyncService extends ChangeNotifier {
     );
     if (previousScope != nextScope) {
       await _resetMediaFingerprintBaselinesForScopeChange(nextScope);
+      await _resetPersistedSyncBaselinesForScopeChange(nextScope ?? '');
     }
 
     notifyListeners();
+  }
+
+  Future<void> _resetPersistedSyncBaselinesForScopeChange(
+    String nextScope,
+  ) async {
+    _syncStateScope = nextScope;
+    _lastRemoteEtag = null;
+    _verifiedDirsScope = '';
+    _mergedChatShardDigests = <String>{};
+    _lastKnownRemoteChatShardFiles = <String>{};
+    _dirtyNotes = true;
+    _dirtyChat = true;
+    _dirtyMemory = true;
+    _pendingMediaSync = false;
+    _remoteHasAgentMemory = false;
+    _hasDeferredForegroundRetry = false;
+    await _mmkv.setString(_syncStateScopeKey, nextScope);
+    await _mmkv.setString(_lastRemoteEtagKey, '');
+    await _mmkv.setString(_verifiedDirsScopeKey, '');
+    await _mmkv.setString(_mergedChatShardDigestsKey, '[]');
+    await _mmkv.setBool(_dirtyNotesKey, true);
+    await _mmkv.setBool(_dirtyChatKey, true);
+    await _mmkv.setBool(_dirtyMemoryKey, true);
+    await _mmkv.setBool(_pendingMediaSyncKey, false);
+    await _mmkv.setBool(_remoteHasAgentMemoryKey, false);
+    await _clearStagedUpload();
+  }
+
+  Future<Directory> _getStagedUploadDirectory() async {
+    final appSupportDir = await getApplicationSupportDirectory();
+    return Directory(p.join(appSupportDir.path, 'thoughtecho_webdav_staged'));
+  }
+
+  Future<bool> _hasStagedUploadFile() async {
+    try {
+      final dir = await _getStagedUploadDirectory();
+      final zipFile = File(p.join(dir.path, 'staged_sync.zip'));
+      final metaFile = File(p.join(dir.path, 'staged_meta.json'));
+      return await zipFile.exists() && await metaFile.exists();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<({File zipFile, _StagedUploadMetadata meta})?> _loadStagedUpload(
+    String currentScope,
+  ) async {
+    try {
+      final dir = await _getStagedUploadDirectory();
+      final zipFile = File(p.join(dir.path, 'staged_sync.zip'));
+      final metaFile = File(p.join(dir.path, 'staged_meta.json'));
+      if (!await zipFile.exists() || !await metaFile.exists()) {
+        return null;
+      }
+      final rawMeta = json.decode(await metaFile.readAsString());
+      final meta = _StagedUploadMetadata.tryFromJson(rawMeta);
+      if (meta == null || meta.scope != currentScope) {
+        await _clearStagedUpload();
+        return null;
+      }
+      if (meta.notesEpoch != _notesDirtyEpoch ||
+          meta.chatEpoch != _chatDirtyEpoch ||
+          meta.memoryEpoch != _memoryDirtyEpoch) {
+        await _clearStagedUpload();
+        return null;
+      }
+      return (zipFile: zipFile, meta: meta);
+    } catch (_) {
+      await _clearStagedUpload();
+      return null;
+    }
+  }
+
+  Future<void> _saveStagedUpload({
+    required File sourceZipFile,
+    required _StagedUploadMetadata metadata,
+  }) async {
+    try {
+      final dir = await _getStagedUploadDirectory();
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      final targetZip = File(p.join(dir.path, 'staged_sync.zip'));
+      final targetMeta = File(p.join(dir.path, 'staged_meta.json'));
+      if (await targetZip.exists()) {
+        await targetZip.delete();
+      }
+      await sourceZipFile.copy(targetZip.path);
+      await targetMeta.writeAsString(
+        json.encode(metadata.toJson()),
+        flush: true,
+      );
+    } catch (e) {
+      logDebug('保存 WebDAV 暂存同步包失败: $e', source: 'WebDAVSyncService');
+    }
+  }
+
+  Future<void> _clearStagedUpload() async {
+    try {
+      final dir = await _getStagedUploadDirectory();
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    } catch (e) {
+      logDebug('清理 WebDAV 暂存同步包跳过: $e', source: 'WebDAVSyncService');
+    }
+  }
+
+  static bool _isRetryableUploadFailure(Object error) {
+    if (error is DioException) {
+      final status = error.response?.statusCode;
+      if (status != null) {
+        return status >= 500;
+      }
+      return error.type == DioExceptionType.connectionTimeout ||
+          error.type == DioExceptionType.sendTimeout ||
+          error.type == DioExceptionType.receiveTimeout ||
+          error.type == DioExceptionType.connectionError ||
+          (error.type == DioExceptionType.unknown &&
+              error.error is SocketException);
+    }
+    return error is SocketException || error is TimeoutException;
+  }
+
+  static bool _doesRemoteMetadataMatchStaged(
+    _RemoteSyncFileMetadata remote,
+    _StagedUploadMetadata staged,
+  ) {
+    if (remote.exists != staged.baseExists) return false;
+    if (!staged.baseExists) return true;
+    if (staged.baseEtag != null && staged.baseEtag!.isNotEmpty) {
+      return remote.etag != null && remote.etag == staged.baseEtag;
+    }
+    if (staged.baseLastModified != null &&
+        staged.baseLastModified!.isNotEmpty) {
+      return remote.lastModified == staged.baseLastModified &&
+          remote.contentLength == staged.baseContentLength;
+    }
+    return false;
+  }
+
+  Future<void> _persistSuccessfulSyncState({
+    required String currentScope,
+    required String? remoteEtag,
+    required int snapshotNotesEpoch,
+    required int snapshotChatEpoch,
+    required int snapshotMemoryEpoch,
+    required bool pendingMediaSync,
+  }) async {
+    _syncStateScope = currentScope;
+    if (remoteEtag != null && remoteEtag.isNotEmpty) {
+      _lastRemoteEtag = remoteEtag;
+      if (_persistSyncStateToPrefs) {
+        await _mmkv.setString(_lastRemoteEtagKey, remoteEtag);
+      }
+    }
+    if (_persistSyncStateToPrefs) {
+      await _mmkv.setString(_syncStateScopeKey, currentScope);
+    }
+    if (_notesDirtyEpoch == snapshotNotesEpoch) {
+      _dirtyNotes = false;
+      if (_persistSyncStateToPrefs) {
+        await _mmkv.setBool(_dirtyNotesKey, false);
+      }
+    }
+    if (_chatDirtyEpoch == snapshotChatEpoch) {
+      _dirtyChat = false;
+      if (_persistSyncStateToPrefs) {
+        await _mmkv.setBool(_dirtyChatKey, false);
+      }
+    }
+    if (_memoryDirtyEpoch == snapshotMemoryEpoch) {
+      _dirtyMemory = false;
+      if (_persistSyncStateToPrefs) {
+        await _mmkv.setBool(_dirtyMemoryKey, false);
+      }
+    }
+    _pendingMediaSync = pendingMediaSync;
+    if (_persistSyncStateToPrefs) {
+      await _mmkv.setBool(_pendingMediaSyncKey, pendingMediaSync);
+    }
+  }
+
+  Future<void> _persistMergedChatShardDigests() async {
+    if (!_persistSyncStateToPrefs) return;
+    final bounded = _mergedChatShardDigests.length > 1024
+        ? _mergedChatShardDigests.skip(_mergedChatShardDigests.length - 1024)
+        : _mergedChatShardDigests;
+    await _mmkv.setString(
+      _mergedChatShardDigestsKey,
+      json.encode(bounded.toList(growable: false)),
+    );
   }
 
   Future<void> _resetMediaFingerprintBaselinesForScopeChange(
@@ -514,7 +994,9 @@ class WebDAVSyncService extends ChangeNotifier {
     }
     _isSyncExecuting = true;
 
-    final password = await getPassword();
+    final password = passwordProviderForTesting != null
+        ? await passwordProviderForTesting!()
+        : await getPassword();
     if (_url.isEmpty ||
         _username.isEmpty ||
         password == null ||
@@ -525,7 +1007,9 @@ class WebDAVSyncService extends ChangeNotifier {
     }
 
     // 移动数据网络检测与过滤策略
-    final isCellular = await ConnectivityService().isCellularConnection();
+    final isCellular = cellularCheckForTesting != null
+        ? await cellularCheckForTesting!()
+        : await ConnectivityService().isCellularConnection();
     bool skipMedia = false;
     if (isCellular) {
       if (_syncNotesOnlyOnCellular) {
@@ -536,6 +1020,26 @@ class WebDAVSyncService extends ChangeNotifier {
         _isSyncExecuting = false;
         return;
       }
+    }
+
+    final snapshotNotesEpoch = _notesDirtyEpoch;
+    final snapshotChatEpoch = _chatDirtyEpoch;
+    final snapshotMemoryEpoch = _memoryDirtyEpoch;
+    final currentScope = MediaFingerprintCache.buildRemoteScope(
+          serverUrl: _url,
+          username: _username,
+        ) ??
+        '';
+    if (_syncStateScope != currentScope) {
+      _syncStateScope = currentScope;
+      _lastRemoteEtag = null;
+      _verifiedDirsScope = '';
+      _mergedChatShardDigests = <String>{};
+      _lastKnownRemoteChatShardFiles = <String>{};
+      _dirtyNotes = true;
+      _dirtyChat = true;
+      _dirtyMemory = true;
+      _remoteHasAgentMemory = false;
     }
 
     _syncStatus = WebDAVSyncStatus.syncing;
@@ -552,28 +1056,129 @@ class WebDAVSyncService extends ChangeNotifier {
       // ensureReadyDatabase() 会等待进行中的初始化完成（并传播失败），且在数据
       // 目录迁移持有关闭状态时直接拒绝，不会重新打开旧路径数据库。
       final dbService = DatabaseService();
-      final localDb = await dbService.ensureReadyDatabase();
+      final localDb = databaseProviderForTesting != null
+          ? await databaseProviderForTesting!()
+          : await dbService.ensureReadyDatabase();
 
-      final dio = await _createDio(_url, _username, password);
+      final dio = dioFactoryForTesting != null
+          ? dioFactoryForTesting!()
+          : await _createDio(_url, _username, password);
 
-      // 1. 确保服务器同步目录结构存在 (/thoughtecho/ 和 /thoughtecho/media/ 等)
-      await _ensureDirectoryExists(dio, '${_url}thoughtecho/');
-      await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/');
-      await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/images/');
-      await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/videos/');
-      await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/audios/');
+      // 1. 确保服务器同步目录结构存在（同 scope 已验证时跳过重复 PROPFIND）
+      if (_verifiedDirsScope != currentScope) {
+        await _ensureDirectoryExists(dio, '${_url}thoughtecho/');
+        await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/');
+        await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/images/');
+        await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/videos/');
+        await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/audios/');
+        _verifiedDirsScope = currentScope;
+        await _mmkv.setString(_verifiedDirsScopeKey, currentScope);
+      }
 
       final remoteSyncZipUrl = '${_url}thoughtecho/thoughtecho_sync.zip';
 
-      // 2. 检查云端备份是否存在并下载
+      // 1b. 若存在未上传完成的暂存同步包且本地未继续修改，优先校验远端 ETag 直接断点续传
+      _RemoteSyncFileMetadata? prefetchedRemoteSyncFile;
+      final stagedUpload = await _loadStagedUpload(currentScope);
+      if (stagedUpload != null) {
+        final currentRemoteMeta = await _getRemoteSyncFileMetadata(
+          dio,
+          remoteSyncZipUrl,
+        );
+        if (_doesRemoteMetadataMatchStaged(
+          currentRemoteMeta,
+          stagedUpload.meta,
+        )) {
+          logDebug(
+            '检测到未上传的暂存同步包且云端未变更，直接断点续传...',
+            source: 'WebDAVSyncService',
+          );
+          try {
+            final uploadedSnapshot = await _uploadSyncZipWithConflictProtection(
+              dio,
+              remoteSyncZipUrl,
+              stagedUpload.zipFile,
+              currentRemoteMeta,
+            );
+            await _clearStagedUpload();
+            String? finalEtag = uploadedSnapshot.etag;
+            if (finalEtag == null || finalEtag.isEmpty) {
+              final refreshed = await _getRemoteSyncFileMetadata(
+                dio,
+                remoteSyncZipUrl,
+              );
+              finalEtag = refreshed.etag;
+            }
+            await _persistSuccessfulSyncState(
+              currentScope: currentScope,
+              remoteEtag: finalEtag,
+              snapshotNotesEpoch: stagedUpload.meta.notesEpoch,
+              snapshotChatEpoch: stagedUpload.meta.chatEpoch,
+              snapshotMemoryEpoch: stagedUpload.meta.memoryEpoch,
+              pendingMediaSync: stagedUpload.meta.hadMediaFailure,
+            );
+            _lastSyncTime = DateTime.now().toUtc().toIso8601String();
+            await _mmkv.setString('webdav_last_sync_time', _lastSyncTime);
+            _syncStatus = WebDAVSyncStatus.success;
+            _lastSyncError = '';
+            _pendingSyncRetryCount = 0;
+            await _mmkv.setString('webdav_sync_status', 'success');
+            await _mmkv.setString('webdav_last_sync_error', '');
+            logInfo('WebDAV 暂存同步包断点续传成功', source: 'WebDAVSyncService');
+            return;
+          } catch (e) {
+            if (_isRetryableUploadFailure(e)) {
+              _hasPendingSync = true;
+              rethrow;
+            }
+            await _clearStagedUpload();
+            rethrow;
+          }
+        } else {
+          await _clearStagedUpload();
+          prefetchedRemoteSyncFile = currentRemoteMeta;
+        }
+      }
+
+      // 2. 检查云端备份是否存在并按 ETag + 分域脏标记决定短路或增量下载
       Map<String, dynamic>? remoteData;
       bool remoteSyncFileCorrupted = false;
-      var remoteSyncFile = await _getRemoteSyncFileMetadata(
-        dio,
-        remoteSyncZipUrl,
-      );
+      var remoteSyncFile = prefetchedRemoteSyncFile ??
+          await _getRemoteSyncFileMetadata(dio, remoteSyncZipUrl);
 
-      if (remoteSyncFile.exists) {
+      final remoteUnchanged = remoteSyncFile.exists &&
+          _lastRemoteEtag != null &&
+          _lastRemoteEtag!.isNotEmpty &&
+          remoteSyncFile.etag != null &&
+          remoteSyncFile.etag == _lastRemoteEtag;
+      final localDirty = _dirtyNotes || _dirtyChat || _dirtyMemory;
+      final needsMediaCatchUp = _pendingMediaSync && !skipMedia;
+      final hasPendingShardCleanup =
+          _mmkv.getBool(_pendingChatShardCleanupKey) ?? false;
+
+      if (remoteUnchanged &&
+          !localDirty &&
+          !needsMediaCatchUp &&
+          !hasPendingShardCleanup) {
+        logDebug('云端 ETag 未变化且本地无变更，执行零流量短路', source: 'WebDAVSyncService');
+        _lastSyncTime = DateTime.now().toUtc().toIso8601String();
+        await _mmkv.setString('webdav_last_sync_time', _lastSyncTime);
+        _syncStatus = WebDAVSyncStatus.success;
+        _lastSyncError = '';
+        _pendingSyncRetryCount = 0;
+        await _mmkv.setString('webdav_sync_status', 'success');
+        await _mmkv.setString('webdav_last_sync_error', '');
+        return;
+      }
+
+      // 若本地记忆关闭而云端先前存在 agent_memory，必须拉取远端包以原样保留其他设备的记忆段
+      final mustPreserveRemoteMemory = _remoteHasAgentMemory &&
+          (_assistantDataSync == null ||
+              !_assistantDataSync!.isLocalMemoryEnabled);
+      final skipRemoteDownloadAndMerge =
+          remoteUnchanged && localDirty && !mustPreserveRemoteMemory;
+
+      if (remoteSyncFile.exists && !skipRemoteDownloadAndMerge) {
         logDebug('发现云端备份文件，开始下载...');
         final downloadRes = await dio.get<List<int>>(
           remoteSyncZipUrl,
@@ -611,15 +1216,18 @@ class WebDAVSyncService extends ChangeNotifier {
         }
       }
 
-      // 2b. 若云端主索引引用了对话消息分片，先在写入任何本地数据库前逐片下载并完成哈希与 32 MiB 解压校验
+      // 2b. 若云端主索引引用了对话消息分片，跳过已合并过的不可变内容寻址分片，仅下载新分片并校验
       final remoteChatShards = _extractRemoteChatShards(remoteData);
+      final pendingRemoteChatShards = remoteChatShards
+          .where((s) => !_mergedChatShardDigests.contains(s.sha256))
+          .toList(growable: false);
       final verifiedRemoteChatShardPaths = <String>[];
-      if (remoteChatShards.isNotEmpty && _assistantDataSync != null) {
+      if (pendingRemoteChatShards.isNotEmpty && _assistantDataSync != null) {
         final syncWorkDir = await ensureWorkDir();
-        for (var i = 0; i < remoteChatShards.length; i++) {
+        for (var i = 0; i < pendingRemoteChatShards.length; i++) {
           final shardPath = await _downloadAndVerifyChatShard(
             dio,
-            shard: remoteChatShards[i],
+            shard: pendingRemoteChatShards[i],
             workDir: syncWorkDir,
             index: i,
           );
@@ -656,10 +1264,23 @@ class WebDAVSyncService extends ChangeNotifier {
             remoteData,
             throwOnError: true,
             chatMessageShardPaths: verifiedRemoteChatShardPaths,
+            skippedMergedShardCount:
+                remoteChatShards.length - pendingRemoteChatShards.length,
           );
+          if (pendingRemoteChatShards.isNotEmpty) {
+            for (final shard in pendingRemoteChatShards) {
+              _mergedChatShardDigests.add(shard.sha256);
+            }
+            await _persistMergedChatShardDigests();
+          }
         }
 
         final rawRemoteMemory = remoteData['agent_memory'];
+        final hasRemoteMemory = rawRemoteMemory is Map;
+        if (_remoteHasAgentMemory != hasRemoteMemory) {
+          _remoteHasAgentMemory = hasRemoteMemory;
+          await _mmkv.setBool(_remoteHasAgentMemoryKey, hasRemoteMemory);
+        }
         if (rawRemoteMemory is Map) {
           preservedRemoteAgentMemory = rawRemoteMemory is Map<String, dynamic>
               ? rawRemoteMemory
@@ -676,9 +1297,8 @@ class WebDAVSyncService extends ChangeNotifier {
         mediaFailureCount = await _syncMediaFiles(dio);
       }
 
-      // 6. 流式写入本地数据到临时文件并上传（超大对话记录自动切分为内容寻址分片，且上传前强制自检 <= 32 MiB）
+      // 6. 单遍流式写入本地数据到临时文件并后台打包上传（超 24 MiB 实时分流至内容寻址分片）
       logDebug('打包本地最新数据上传云端...');
-      // 工作文件放在应用支持目录下、每轮同步独立的子目录中。
       final syncWorkDir = await ensureWorkDir();
       final tempJsonPath = p.join(
         syncWorkDir.path,
@@ -688,37 +1308,27 @@ class WebDAVSyncService extends ChangeNotifier {
         syncWorkDir.path,
         'thoughtecho_webdav_sync.zip',
       );
-      final uploadDb = localDb.isOpen ? localDb : await dbService.safeDatabase;
+      final uploadDb = localDb.isOpen
+          ? localDb
+          : (databaseProviderForTesting != null
+              ? await databaseProviderForTesting!()
+              : await dbService.safeDatabase);
       final forceSkipMemory =
           assistantMergeStats?.memorySkippedBecauseDisabled ?? false;
-      await _writeLocalDataToTempJson(
-        uploadDb,
-        tempJsonPath,
-        preservedRemoteAgentMemory: preservedRemoteAgentMemory,
-        forceSkipLocalMemoryExport: forceSkipMemory,
-      );
-
       final effectiveShardThreshold =
           chatShardThresholdBytesForTesting ?? _defaultChatShardThresholdBytes;
       final effectiveMaxShardJsonBytes =
           maxChatShardJsonBytesForTesting ?? _defaultMaxChatShardJsonBytes;
-      var uploadedChatShards = const <ChatMessageShardDescriptor>[];
-      if (_assistantDataSync != null &&
-          await File(tempJsonPath).length() > effectiveShardThreshold) {
-        uploadedChatShards = await _buildLocalChatShardArchives(
-          syncWorkDir,
-          maxShardJsonBytes: effectiveMaxShardJsonBytes,
-        );
-        if (uploadedChatShards.isNotEmpty) {
-          await _writeLocalDataToTempJson(
-            uploadDb,
-            tempJsonPath,
-            preservedRemoteAgentMemory: preservedRemoteAgentMemory,
-            forceSkipLocalMemoryExport: forceSkipMemory,
-            chatMessageShards: uploadedChatShards,
-          );
-        }
-      }
+
+      final uploadedChatShards = await _writeLocalDataSinglePass(
+        uploadDb,
+        tempJsonPath,
+        workDir: syncWorkDir,
+        shardThresholdBytes: effectiveShardThreshold,
+        maxShardJsonBytes: effectiveMaxShardJsonBytes,
+        preservedRemoteAgentMemory: preservedRemoteAgentMemory,
+        forceSkipLocalMemoryExport: forceSkipMemory,
+      );
 
       await packSyncZip(tempJsonPath, tempZipPath);
 
@@ -729,7 +1339,10 @@ class WebDAVSyncService extends ChangeNotifier {
         milliseconds: effectiveShardCleanupMinAge.inMilliseconds ~/ 2,
       );
       final previousRemoteShardFileSet = <String>{
-        for (final s in remoteChatShards) s.file,
+        if (remoteData != null)
+          for (final s in remoteChatShards) s.file
+        else if (skipRemoteDownloadAndMerge)
+          ..._lastKnownRemoteChatShardFiles,
       };
       final chatShardsDirUrl = '${_url}thoughtecho/chat_shards/';
       if (uploadedChatShards.isNotEmpty) {
@@ -772,24 +1385,64 @@ class WebDAVSyncService extends ChangeNotifier {
       }
 
       final localMainZipFile = File(tempZipPath);
-      final uploadedMainSnapshot = await _uploadSyncZipWithConflictProtection(
-        dio,
-        remoteSyncZipUrl,
-        localMainZipFile,
-        remoteSyncFile,
-      );
+      late final ({String? etag, int contentLength}) uploadedMainSnapshot;
+      try {
+        uploadedMainSnapshot = await _uploadSyncZipWithConflictProtection(
+          dio,
+          remoteSyncZipUrl,
+          localMainZipFile,
+          remoteSyncFile,
+        );
+      } catch (e) {
+        if (_isRetryableUploadFailure(e) &&
+            _notesDirtyEpoch == snapshotNotesEpoch &&
+            _chatDirtyEpoch == snapshotChatEpoch &&
+            _memoryDirtyEpoch == snapshotMemoryEpoch) {
+          await _saveStagedUpload(
+            sourceZipFile: localMainZipFile,
+            metadata: _StagedUploadMetadata(
+              scope: currentScope,
+              baseExists: remoteSyncFile.exists,
+              baseEtag: remoteSyncFile.etag,
+              baseLastModified: remoteSyncFile.lastModified,
+              baseContentLength: remoteSyncFile.contentLength,
+              notesEpoch: snapshotNotesEpoch,
+              chatEpoch: snapshotChatEpoch,
+              memoryEpoch: snapshotMemoryEpoch,
+              hadMediaFailure: mediaFailureCount > 0 || skipMedia,
+              uploadedChatShardFiles:
+                  uploadedChatShards.map((s) => s.file).toList(growable: false),
+            ),
+          );
+          _hasPendingSync = true;
+        }
+        rethrow;
+      }
+      await _clearStagedUpload();
+
+      if (uploadedChatShards.isNotEmpty) {
+        var addedUploadedDigest = false;
+        for (final shard in uploadedChatShards) {
+          if (_mergedChatShardDigests.add(shard.sha256)) {
+            addedUploadedDigest = true;
+          }
+        }
+        if (addedUploadedDigest) {
+          await _persistMergedChatShardDigests();
+        }
+      }
 
       final activeShardFileSet = <String>{
         for (final s in uploadedChatShards) s.file,
       };
       final retiredFromPreviousManifest = <String>{
-        for (final s in remoteChatShards)
-          if (!activeShardFileSet.contains(s.file)) s.file,
+        for (final file in previousRemoteShardFileSet)
+          if (!activeShardFileSet.contains(file)) file,
       };
       final hadPendingShardCleanup =
           _mmkv.getBool(_pendingChatShardCleanupKey) ?? false;
       if (uploadedChatShards.isNotEmpty ||
-          remoteChatShards.isNotEmpty ||
+          previousRemoteShardFileSet.isNotEmpty ||
           hadPendingShardCleanup) {
         final hasRemainingStaleCandidates = await _cleanupStaleRemoteChatShards(
           dio,
@@ -807,6 +1460,33 @@ class WebDAVSyncService extends ChangeNotifier {
           hasRemainingStaleCandidates,
         );
       }
+
+      _lastKnownRemoteChatShardFiles = activeShardFileSet;
+      if (_persistSyncStateToPrefs) {
+        await _mmkv.setString(
+          _lastKnownRemoteChatShardFilesKey,
+          json.encode(activeShardFileSet.toList(growable: false)),
+        );
+      }
+
+      String? finalRemoteEtag = uploadedMainSnapshot.etag;
+      if (finalRemoteEtag == null || finalRemoteEtag.isEmpty) {
+        final refreshed = await _getRemoteSyncFileMetadata(
+          dio,
+          remoteSyncZipUrl,
+        );
+        finalRemoteEtag = refreshed.etag;
+      }
+      await _persistSuccessfulSyncState(
+        currentScope: currentScope,
+        remoteEtag: finalRemoteEtag,
+        snapshotNotesEpoch: snapshotNotesEpoch,
+        snapshotChatEpoch: snapshotChatEpoch,
+        snapshotMemoryEpoch: snapshotMemoryEpoch,
+        pendingMediaSync: mediaFailureCount > 0 ||
+            (skipMedia &&
+                (localDirty || !remoteUnchanged || _pendingMediaSync)),
+      );
 
       // 7. 更新同步状态。笔记数据已完整同步，水位线可以前推；
       // 但媒体附件传输失败绝不能对用户谎报"成功"（下次同步会自动增量重试）
@@ -846,14 +1526,20 @@ class WebDAVSyncService extends ChangeNotifier {
       await _mmkv.setString('webdav_last_sync_error', _lastSyncError);
     } finally {
       if (workDir != null) {
-        // 清理本轮同步的工作目录（含完整笔记或对话分片快照，必须删除）
+        // 清理本轮同步的工作目录（含完整笔记或对话分片快照，必须删除；暂存续传目录独立存放）
         await _cleanupSyncWorkDirectory(workDir!);
       }
       _isSyncExecuting = false;
       notifyListeners();
       if (_hasPendingSync) {
         _hasPendingSync = false;
-        if (_syncStatus == WebDAVSyncStatus.success) {
+        if (!_isAppLifecycleActive()) {
+          _hasDeferredForegroundRetry = true;
+          logDebug(
+            '应用当前处于后台，挂起 WebDAV 重试待回到前台后恢复',
+            source: 'WebDAVSyncService',
+          );
+        } else if (_syncStatus == WebDAVSyncStatus.success) {
           logDebug('检测到排队中的同步任务，开始执行追加同步...');
           Future.microtask(() => triggerSync(isBackground: isBackground));
         } else if (_pendingSyncRetryCount < _maxPendingSyncRetries) {
@@ -864,7 +1550,13 @@ class WebDAVSyncService extends ChangeNotifier {
           logDebug(
             '同步未成功，${delay.inSeconds}s 后重试排队任务（第 $_pendingSyncRetryCount/$_maxPendingSyncRetries 次）',
           );
-          Future.delayed(delay, () => triggerSync(isBackground: isBackground));
+          Future.delayed(delay, () {
+            if (!_isAppLifecycleActive()) {
+              _hasDeferredForegroundRetry = true;
+              return;
+            }
+            triggerSync(isBackground: isBackground);
+          });
         } else {
           _pendingSyncRetryCount = 0;
           logWarning(
@@ -1225,52 +1917,12 @@ class WebDAVSyncService extends ChangeNotifier {
     String jsonPath,
     String zipPath, {
     bool deterministic = false,
-  }) async {
-    final jsonFile = File(jsonPath);
-    if (!await jsonFile.exists()) {
-      throw StateError('待打包的本地同步数据文件不存在: $jsonPath');
-    }
-    final jsonLength = await jsonFile.length();
-    if (jsonLength > _maxRemoteSyncBytes) {
-      throw _RemoteSyncSizeLimitException(
-        '本地同步数据超过 32 MiB 上限，已中止上传以防损坏云端备份',
-      );
-    }
-    final encoder = ZipFileEncoder();
-    encoder.create(
-      zipPath,
-      modified: deterministic ? _deterministicArchiveModTime : null,
-    );
-    try {
-      if (deterministic) {
-        final fileStream = InputFileStream(jsonFile.path);
-        try {
-          final archiveFile = ArchiveFile.stream(
-            'backup_data.json',
-            fileStream,
-          )
-            ..lastModTime = 0
-            ..mode = _deterministicArchiveFileMode;
-          encoder.addArchiveFile(archiveFile);
-        } finally {
-          await fileStream.close();
-        }
-      } else {
-        await encoder.addFile(jsonFile, 'backup_data.json');
-      }
-    } finally {
-      encoder.closeSync();
-    }
-
-    final zipLength = await File(zipPath).length();
-    if (zipLength > _maxRemoteSyncBytes) {
-      throw _RemoteSyncSizeLimitException(
-        '本地同步压缩包超过 32 MiB 上限，已中止上传',
-      );
-    }
-
-    // 上传前自检，杜绝把不含数据条目或展开超限的包推到云端污染其他设备
-    _assertSyncZipContainsBackupData(zipPath);
+  }) {
+    return compute(_packSyncZipWorker, <String, Object?>{
+      'jsonPath': jsonPath,
+      'zipPath': zipPath,
+      'deterministic': deterministic,
+    });
   }
 
   /// 上传前校验本地打好的同步包确实含有数据条目且未超出 32 MiB 解压预算
@@ -2893,54 +3545,6 @@ class WebDAVSyncService extends ChangeNotifier {
     return parseChatMessageShardDescriptors(chatMap);
   }
 
-  Future<List<ChatMessageShardDescriptor>> _buildLocalChatShardArchives(
-    Directory workDir, {
-    required int maxShardJsonBytes,
-  }) async {
-    final assistantSync = _assistantDataSync;
-    if (assistantSync == null) return const <ChatMessageShardDescriptor>[];
-    final rawShardFiles = await assistantSync.exportChatMessageShardJsonFiles(
-      workDir,
-      maxShardJsonBytes: maxShardJsonBytes,
-    );
-    if (rawShardFiles.isEmpty) return const <ChatMessageShardDescriptor>[];
-
-    final descriptors = <ChatMessageShardDescriptor>[];
-    for (var i = 0; i < rawShardFiles.length; i++) {
-      final rawFile = rawShardFiles[i];
-      final tempShardZipPath = p.join(workDir.path, 'chat_shard_tmp_$i.zip');
-      try {
-        await packSyncZip(
-          rawFile.path,
-          tempShardZipPath,
-          deterministic: true,
-        );
-      } finally {
-        if (await rawFile.exists()) {
-          await rawFile.delete();
-        }
-      }
-      final tempZipFile = File(tempShardZipPath);
-      final digest = await sha256.bind(tempZipFile.openRead()).first;
-      final shaHex = digest.toString().toLowerCase();
-      final finalName = 'shard_$shaHex.zip';
-      final finalZipPath = p.join(workDir.path, finalName);
-      if (await File(finalZipPath).exists()) {
-        await tempZipFile.delete();
-      } else {
-        await tempZipFile.rename(finalZipPath);
-      }
-      descriptors.add(
-        ChatMessageShardDescriptor(
-          file: finalName,
-          sha256: shaHex,
-          localPath: finalZipPath,
-        ),
-      );
-    }
-    return descriptors;
-  }
-
   Future<String> _downloadAndVerifyChatShard(
     Dio dio, {
     required ChatMessageShardDescriptor shard,
@@ -3274,100 +3878,216 @@ class WebDAVSyncService extends ChangeNotifier {
     }
   }
 
-  /// 流式写入本地同步数据到临时 JSON 文件
-  ///
-  /// 格式与 [DatabaseBackupService.exportDataAsMap] 兼容：
-  /// `{ metadata, categories, quotes: [...], tombstones }`
-  /// 笔记按每页 50 条分页查询，避免全表入内存。
-  Future<void> _writeLocalDataToTempJson(
+  Future<List<ChatMessageShardDescriptor>> _packChatShardJsonFiles(
+    Directory workDir,
+    List<File> rawShardFiles,
+  ) async {
+    if (rawShardFiles.isEmpty) return const <ChatMessageShardDescriptor>[];
+    final descriptors = <ChatMessageShardDescriptor>[];
+    for (var i = 0; i < rawShardFiles.length; i++) {
+      final rawFile = rawShardFiles[i];
+      final tempShardZipPath = p.join(workDir.path, 'chat_shard_tmp_$i.zip');
+      try {
+        await packSyncZip(
+          rawFile.path,
+          tempShardZipPath,
+          deterministic: true,
+        );
+      } finally {
+        if (await rawFile.exists()) {
+          await rawFile.delete();
+        }
+      }
+      final tempZipFile = File(tempShardZipPath);
+      final digest = await sha256.bind(tempZipFile.openRead()).first;
+      final shaHex = digest.toString().toLowerCase();
+      final finalName = 'shard_$shaHex.zip';
+      final finalZipPath = p.join(workDir.path, finalName);
+      if (await File(finalZipPath).exists()) {
+        await tempZipFile.delete();
+      } else {
+        await tempZipFile.rename(finalZipPath);
+      }
+      descriptors.add(
+        ChatMessageShardDescriptor(
+          file: finalName,
+          sha256: shaHex,
+          localPath: finalZipPath,
+        ),
+      );
+    }
+    return descriptors;
+  }
+
+  /// 单遍游标导出本地同步数据并在超过分片阈值时实时分流对话消息分片，
+  /// 保证 `quotes` 与 `chat_messages` 全程均仅扫描一次。
+  Future<List<ChatMessageShardDescriptor>> _writeLocalDataSinglePass(
     Database db,
     String filePath, {
+    required Directory workDir,
+    required int shardThresholdBytes,
+    required int maxShardJsonBytes,
     Map<String, dynamic>? preservedRemoteAgentMemory,
     bool forceSkipLocalMemoryExport = false,
-    List<ChatMessageShardDescriptor>? chatMessageShards,
   }) async {
-    final sink = File(filePath).openWrite(encoding: utf8);
-    try {
-      await db.transaction((txn) async {
-        final dbVersion = await txn.getVersion();
-        final schemaVer =
-            dbVersion > 0 ? dbVersion : DatabaseSchemaManager.schemaVersion;
-        sink.write(
-          '{"metadata":${json.encode({
-                'app': '心迹',
-                'version': dbVersion,
-                'schema_version': schemaVer,
-                'exportTime': DateTime.now().toIso8601String()
-              })},'
-          '"schema_version":$schemaVer,',
-        );
-
-        // categories — 一致性快照读取
-        final categories = await txn.query('categories');
-        sink.write('"categories":${json.encode(categories)},');
-
-        // quotes & quote_tags — 事务内一致性分页读取
-        sink.write('"quotes":[');
-        const pageSize = 50;
-        int offset = 0;
-        bool isFirstQuote = true;
-        while (true) {
-          final page = await txn.rawQuery(
-            'SELECT * FROM quotes ORDER BY date DESC LIMIT ? OFFSET ?',
-            [pageSize, offset],
-          );
-          if (page.isEmpty) break;
-
-          // 批量查 tag 关联，避免逐条查询
-          final ids = page.map((q) => q['id'] as String).toList();
-          final placeholders = List.filled(ids.length, '?').join(',');
-          final tagRows = await txn.query(
-            'quote_tags',
-            columns: ['quote_id', 'tag_id'],
-            where: 'quote_id IN ($placeholders)',
-            whereArgs: ids,
-          );
-          final tagsByQuoteId = <String, List<String>>{};
-          for (final t in tagRows) {
-            tagsByQuoteId
-                .putIfAbsent(t['quote_id'] as String, () => [])
-                .add(t['tag_id'] as String);
-          }
-
-          for (final q in page) {
-            if (!isFirstQuote) sink.write(',');
-            isFirstQuote = false;
-            final m = Map<String, dynamic>.from(q);
-            m['tag_ids'] = (tagsByQuoteId[q['id'] as String] ?? []).join(',');
-            Quote.unpackExtAttributesIntoMap(m);
-            sink.write(json.encode(m));
-          }
-
-          offset += page.length;
-          if (page.length < pageSize) break;
-        }
-        sink.write('],');
-
-        // tombstones — 三列短字符串，数量有界（顶层 `}` 延后到对话/记忆追加后闭合）
-        final tombstones = await txn.query('quote_tombstones');
-        sink.write('"tombstones":${json.encode(tombstones)}');
-      });
-
-      await _assistantDataSync?.writeSections(
-        sink,
-        preservedRemoteAgentMemory: preservedRemoteAgentMemory,
+    String? memorySectionJson;
+    if (_assistantDataSync != null) {
+      final encodedLocalMemory =
+          await _assistantDataSync!.encodeMemorySectionIfEnabled(
         forceSkipLocalMemoryExport: forceSkipLocalMemoryExport,
-        chatMessageShards: chatMessageShards,
       );
+      if (encodedLocalMemory != null) {
+        memorySectionJson = ',"agent_memory":$encodedLocalMemory';
+      } else if (preservedRemoteAgentMemory != null) {
+        memorySectionJson =
+            ',"agent_memory":${json.encode(preservedRemoteAgentMemory)}';
+      }
+    }
+    final suffixBytes = (memorySectionJson != null
+            ? utf8.encode(memorySectionJson).length
+            : 0) +
+        1; // 顶层闭合 '}'
+
+    final sink = File(filePath).openWrite(encoding: utf8);
+    var uploadedChatShards = const <ChatMessageShardDescriptor>[];
+    try {
+      await _writePrimaryDatabasePrefixToSink(db, sink);
+      await sink.flush();
+
+      if (_assistantDataSync != null) {
+        final prefixBytes = await File(filePath).length();
+        const chatKeyOverheadBytes = 8; // ',"chat":'
+        final inlineBudget = shardThresholdBytes -
+            prefixBytes -
+            suffixBytes -
+            chatKeyOverheadBytes;
+        final chatExport =
+            await _assistantDataSync!.exportChatSectionSinglePass(
+          workDir,
+          inlineBudgetBytes: inlineBudget > 0 ? inlineBudget : 0,
+          maxShardJsonBytes: maxShardJsonBytes,
+        );
+        if (chatExport.sharded && chatExport.shardJsonFiles.isNotEmpty) {
+          uploadedChatShards = await _packChatShardJsonFiles(
+            workDir,
+            chatExport.shardJsonFiles,
+          );
+          sink.write(',"chat":');
+          sink.write(chatExport.shardedHeaderJson!);
+          sink.write(chatExport.shardedFooterJson!);
+          sink.write(',"message_shards":');
+          sink.write(
+            json.encode(
+              uploadedChatShards.map((s) => s.toJson()).toList(growable: false),
+            ),
+          );
+          sink.write('}');
+        } else if (chatExport.inlineSectionFile != null) {
+          final inlineFile = chatExport.inlineSectionFile!;
+          try {
+            sink.write(',"chat":');
+            await sink.addStream(inlineFile.openRead());
+          } finally {
+            if (await inlineFile.exists()) {
+              await inlineFile.delete();
+            }
+          }
+        }
+      }
+
+      if (memorySectionJson != null) {
+        sink.write(memorySectionJson);
+      }
       sink.write('}');
       await sink.flush();
     } finally {
       await sink.close();
     }
+    return uploadedChatShards;
+  }
+
+  Future<void> _writePrimaryDatabasePrefixToSink(
+    Database db,
+    IOSink sink,
+  ) async {
+    await db.transaction((txn) async {
+      final dbVersion = await txn.getVersion();
+      final schemaVer =
+          dbVersion > 0 ? dbVersion : DatabaseSchemaManager.schemaVersion;
+      sink.write(
+        '{"metadata":${json.encode({
+              'app': '心迹',
+              'version': dbVersion,
+              'schema_version': schemaVer,
+              'exportTime': DateTime.now().toIso8601String(),
+            })},'
+        '"schema_version":$schemaVer,',
+      );
+
+      // categories — 一致性快照读取
+      final categories = await txn.query('categories');
+      sink.write('"categories":${json.encode(categories)},');
+
+      // quotes & quote_tags — 事务内基于复合游标 (date, id) 一致性分页读取
+      sink.write('"quotes":[');
+      const pageSize = 50;
+      String? cursorDate;
+      String? cursorId;
+      bool isFirstQuote = true;
+      while (true) {
+        final page = (cursorDate == null || cursorId == null)
+            ? await txn.rawQuery(
+                'SELECT * FROM quotes ORDER BY date DESC, id DESC LIMIT ?',
+                [pageSize],
+              )
+            : await txn.rawQuery(
+                'SELECT * FROM quotes '
+                'WHERE (date, id) < (?, ?) '
+                'ORDER BY date DESC, id DESC LIMIT ?',
+                [cursorDate, cursorId, pageSize],
+              );
+        if (page.isEmpty) break;
+
+        // 批量查 tag 关联，避免逐条查询
+        final ids = page.map((q) => q['id'] as String).toList();
+        final placeholders = List.filled(ids.length, '?').join(',');
+        final tagRows = await txn.query(
+          'quote_tags',
+          columns: ['quote_id', 'tag_id'],
+          where: 'quote_id IN ($placeholders)',
+          whereArgs: ids,
+        );
+        final tagsByQuoteId = <String, List<String>>{};
+        for (final t in tagRows) {
+          tagsByQuoteId
+              .putIfAbsent(t['quote_id'] as String, () => [])
+              .add(t['tag_id'] as String);
+        }
+
+        for (final q in page) {
+          if (!isFirstQuote) sink.write(',');
+          isFirstQuote = false;
+          final m = Map<String, dynamic>.from(q);
+          m['tag_ids'] = (tagsByQuoteId[q['id'] as String] ?? []).join(',');
+          Quote.unpackExtAttributesIntoMap(m);
+          sink.write(json.encode(m));
+        }
+
+        cursorDate = page.last['date'] as String? ?? '';
+        cursorId = page.last['id'] as String;
+        if (page.length < pageSize) break;
+      }
+      sink.write('],');
+
+      // tombstones — 三列短字符串，数量有界（顶层 `}` 延后到对话/记忆追加后闭合）
+      final tombstones = await txn.query('quote_tombstones');
+      sink.write('"tombstones":${json.encode(tombstones)}');
+    });
   }
 
   /// 供 UI 层侦听数据库修改并静默防抖同步
   void handleNoteChanged() {
+    markLocalDomainDirty(WebDAVSyncDomain.notes);
     if (!_enabled || !_syncOnChange) return;
 
     _debounceTimer?.cancel();

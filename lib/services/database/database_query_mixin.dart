@@ -760,6 +760,88 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
     return quotes;
   }
 
+  /// 基于 `(date DESC, id DESC)` 复合游标分页读取笔记（供备份与局域网导出消除 `OFFSET` 偏移扫描）。
+  ///
+  /// 命中 Schema v25 的 `idx_quotes_date_id (date DESC, id DESC)` 复合索引，
+  /// 并批量加载 `quote_tags` 避免 N+1 查询。
+  Future<List<Quote>> getUserQuotesPageByCursor({
+    String? cursorDate,
+    String? cursorId,
+    int limit = 50,
+    bool excludeHiddenNotes = false,
+    bool includeDeleted = true,
+  }) async {
+    final db = database;
+    if (!db.isOpen) {
+      throw Exception('数据库连接已关闭');
+    }
+
+    final conditions = <String>[];
+    final args = <Object?>[];
+
+    if (excludeHiddenNotes) {
+      conditions.add('''
+        NOT EXISTS (
+          SELECT 1 FROM quote_tags qt_hidden
+          WHERE qt_hidden.quote_id = q.id
+          AND qt_hidden.tag_id = ?
+        )
+      ''');
+      args.add(DatabaseService.hiddenTagId);
+    }
+
+    if (!includeDeleted) {
+      conditions.add('q.is_deleted = 0');
+    }
+
+    if (cursorDate != null && cursorId != null) {
+      conditions.add('(q.date, q.id) < (?, ?)');
+      args.add(cursorDate);
+      args.add(cursorId);
+    }
+
+    final whereClause =
+        conditions.isNotEmpty ? 'WHERE ${conditions.join(' AND ')}' : '';
+    final maps = await db.rawQuery(
+      'SELECT q.* FROM quotes q '
+      '$whereClause '
+      'ORDER BY q.date DESC, q.id DESC LIMIT ?',
+      <Object?>[...args, limit],
+    );
+
+    if (maps.isEmpty) {
+      return const <Quote>[];
+    }
+
+    final quoteIds = maps.map((m) => m['id']).whereType<String>().toList();
+    final tagsByQuoteId = <String, List<String>>{};
+    final batch = db.batch();
+    for (var i = 0; i < quoteIds.length; i += 900) {
+      final end = (i + 900 < quoteIds.length) ? i + 900 : quoteIds.length;
+      final batchIds = quoteIds.sublist(i, end);
+      final placeholders = List.filled(batchIds.length, '?').join(',');
+      batch.query(
+        'quote_tags',
+        columns: ['quote_id', 'tag_id'],
+        where: 'quote_id IN ($placeholders)',
+        whereArgs: batchIds,
+      );
+    }
+    final allTagMaps = await batch.commit();
+    for (final result in allTagMaps) {
+      if (result is! List) continue;
+      for (final item in result) {
+        if (item is! Map) continue;
+        final quoteId = item['quote_id'];
+        final tagId = item['tag_id'];
+        if (quoteId is! String || tagId is! String) continue;
+        tagsByQuoteId.putIfAbsent(quoteId, () => []).add(tagId);
+      }
+    }
+
+    return _parseQuoteRows(maps, tagsByQuoteId: tagsByQuoteId);
+  }
+
   /// 获取指定分类下未删除笔记的总数（用于同步冲突笔记计数等场景）
   ///
   /// 直接用 SQL 聚合计数，避免调用方把整张表的行捞回内存再 `.length`。

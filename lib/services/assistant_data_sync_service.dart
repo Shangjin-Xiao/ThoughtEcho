@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import 'agent_memory_service.dart';
 import 'biometric_service.dart';
 import 'chat_session_service.dart';
@@ -38,6 +40,20 @@ class AssistantDataSyncService {
   AgentMemoryService _agentMemoryService;
   SettingsService _settingsService;
   DatabaseService _databaseService;
+  VoidCallback? _onChatLocalDataChanged;
+  VoidCallback? _onMemoryLocalDataChanged;
+
+  bool get isLocalMemoryEnabled => _agentMemoryService.isEnabled;
+
+  void bindLocalDataChangedCallbacks({
+    VoidCallback? onChatChanged,
+    VoidCallback? onMemoryChanged,
+  }) {
+    _onChatLocalDataChanged = onChatChanged;
+    _onMemoryLocalDataChanged = onMemoryChanged;
+    _chatSessionService.onLocalDataChanged = onChatChanged;
+    _agentMemoryService.onLocalDataChanged = onMemoryChanged;
+  }
 
   void updateDependencies({
     required ChatSessionService chatSessionService,
@@ -47,16 +63,40 @@ class AssistantDataSyncService {
   }) {
     if (!identical(_agentMemoryService, agentMemoryService)) {
       _agentMemoryService.detachBasisChecker(_boundBasisChecker);
+      if (identical(
+          _agentMemoryService.onLocalDataChanged, _onMemoryLocalDataChanged)) {
+        _agentMemoryService.onLocalDataChanged = null;
+      }
+    }
+    if (!identical(_chatSessionService, chatSessionService)) {
+      if (identical(
+          _chatSessionService.onLocalDataChanged, _onChatLocalDataChanged)) {
+        _chatSessionService.onLocalDataChanged = null;
+      }
     }
     _chatSessionService = chatSessionService;
     _agentMemoryService = agentMemoryService;
     _settingsService = settingsService;
     _databaseService = databaseService;
     _agentMemoryService.setBasisChecker(_boundBasisChecker);
+    if (_onChatLocalDataChanged != null) {
+      _chatSessionService.onLocalDataChanged = _onChatLocalDataChanged;
+    }
+    if (_onMemoryLocalDataChanged != null) {
+      _agentMemoryService.onLocalDataChanged = _onMemoryLocalDataChanged;
+    }
   }
 
   void dispose() {
     _agentMemoryService.detachBasisChecker(_boundBasisChecker);
+    if (identical(
+        _chatSessionService.onLocalDataChanged, _onChatLocalDataChanged)) {
+      _chatSessionService.onLocalDataChanged = null;
+    }
+    if (identical(
+        _agentMemoryService.onLocalDataChanged, _onMemoryLocalDataChanged)) {
+      _agentMemoryService.onLocalDataChanged = null;
+    }
   }
 
   /// 向已写出前序键值（尚未写末尾 `}`）的顶层 JSON 流追加 `chat` 与（开启时）`agent_memory` 段。
@@ -113,6 +153,39 @@ class AssistantDataSyncService {
     );
   }
 
+  /// 仅当本机长期记忆开启且未强制跳过时，编码 `agent_memory` JSON 段。
+  Future<String?> encodeMemorySectionIfEnabled({
+    CancelToken? cancelToken,
+    bool forceSkipLocalMemoryExport = false,
+  }) async {
+    if (forceSkipLocalMemoryExport) return null;
+    return _agentMemoryService.encodeMemorySectionIfEnabled(
+      cancelToken: cancelToken,
+    );
+  }
+
+  /// 单遍游标导出 `chat` 段，并在超过内联字节预算时实时分流至本地分片 JSON 文件。
+  Future<
+      ({
+        bool sharded,
+        File? inlineSectionFile,
+        String? shardedHeaderJson,
+        String? shardedFooterJson,
+        List<File> shardJsonFiles,
+      })> exportChatSectionSinglePass(
+    Directory outputDir, {
+    required int inlineBudgetBytes,
+    required int maxShardJsonBytes,
+    CancelToken? cancelToken,
+  }) {
+    return _chatSessionService.exportChatSectionSinglePass(
+      outputDir,
+      inlineBudgetBytes: inlineBudgetBytes,
+      maxShardJsonBytes: maxShardJsonBytes,
+      cancelToken: cancelToken,
+    );
+  }
+
   /// 按固定顺序合并载荷中的 `chat` 与 `agent_memory` 段。
   ///
   /// - [throwOnError] 为 `false`（默认，用于手动合并备份与 LocalSend 同步）时，
@@ -123,6 +196,7 @@ class AssistantDataSyncService {
     Map<String, dynamic> payload, {
     bool throwOnError = false,
     List<String>? chatMessageShardPaths,
+    int skippedMergedShardCount = 0,
   }) async {
     ChatMergeStats chatStats = const ChatMergeStats();
     MemoryMergeStats memoryStats = const MemoryMergeStats();
@@ -141,6 +215,7 @@ class AssistantDataSyncService {
         chatStats = await _chatSessionService.mergeChatSection(
           chatMap,
           chatMessageShardPaths: chatMessageShardPaths,
+          skippedMergedShardCount: skippedMergedShardCount,
         );
       } catch (e, stack) {
         final safeMsg = _sanitizeSectionError('对话记录', e);

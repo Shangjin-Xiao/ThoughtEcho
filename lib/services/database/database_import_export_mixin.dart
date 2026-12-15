@@ -74,14 +74,95 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
       data,
       sourceDevice: sourceDevice,
     );
-    if (!report.hasErrors) {
-      await _triggerPostRestoreMigrations();
+    final hasCategoryChanges =
+        report.insertedCategories > 0 || report.updatedCategories > 0;
+    final hasQuoteChanges = report.hasQuoteChanges;
+    if (!report.hasErrors && (hasQuoteChanges || hasCategoryChanges)) {
+      await _triggerIncrementalPostMergeMigrations(
+        report,
+        hasCategoryChanges: hasCategoryChanges,
+      );
     }
-    await updateTagsStreamForParts();
-    clearAllCacheForParts();
-    refreshQuotesStreamForParts();
-    notifyListeners();
+    if (hasQuoteChanges || hasCategoryChanges) {
+      await updateTagsStreamForParts();
+      clearAllCacheForParts();
+      refreshQuotesStreamForParts();
+      notifyListeners();
+    }
     return report;
+  }
+
+  /// LWW 合并后的差量后置修补：仅对实际新增/更新的笔记子集执行媒体路径重定基与
+  /// `syncQuoteMediaReferencesBatch`，避免全表扫描与主 Isolate 全表重建 `media_references`。
+  Future<void> _triggerIncrementalPostMergeMigrations(
+    MergeReport report, {
+    required bool hasCategoryChanges,
+  }) async {
+    logDebug(
+      '开始执行 LWW 合并后增量修补任务 (upserted=${report.upsertedQuoteIds.length}, '
+      'deleted=${report.deletedQuoteIds.length}, categoriesChanged=$hasCategoryChanges)...',
+      source: 'DatabaseService',
+    );
+    try {
+      if (hasCategoryChanges) {
+        await initDefaultHitokotoTags();
+        await getOrCreateHiddenTag();
+      }
+
+      final effectiveUpsertedIds = report.upsertedQuoteIds
+          .difference(report.deletedQuoteIds)
+          .toList(growable: false);
+      if (effectiveUpsertedIds.isNotEmpty) {
+        // 1. 仅对实际变更笔记子集重定基媒体绝对路径（并同步修复涉及媒体的引用）
+        await MediaPathRepairService.repairQuotesByIds(
+          effectiveUpsertedIds,
+          database: database,
+        );
+
+        // 2. 仅加载变更子集，批量刷新 media_references（含删除旧引用与写入新引用）
+        final changedQuotes = <Quote>[];
+        const chunkSize = 400;
+        for (var i = 0; i < effectiveUpsertedIds.length; i += chunkSize) {
+          final end = (i + chunkSize < effectiveUpsertedIds.length)
+              ? i + chunkSize
+              : effectiveUpsertedIds.length;
+          final idChunk = effectiveUpsertedIds.sublist(i, end);
+          final placeholders = List.filled(idChunk.length, '?').join(',');
+          final rows = await database.rawQuery(
+            'SELECT id, content, date, delta_content FROM quotes '
+            'WHERE id IN ($placeholders)',
+            idChunk,
+          );
+          for (final row in rows) {
+            final id = row['id'] as String?;
+            if (id == null || id.isEmpty) continue;
+            changedQuotes.add(
+              Quote(
+                id: id,
+                content: (row['content'] as String?) ?? '',
+                date: (row['date'] as String?) ?? '',
+                deltaContent: row['delta_content'] as String?,
+              ),
+            );
+          }
+        }
+
+        if (changedQuotes.isNotEmpty) {
+          await MediaReferenceService.syncQuoteMediaReferencesBatch(
+            changedQuotes,
+          );
+        }
+      }
+
+      logDebug('LWW 合并后增量修补完成', source: 'DatabaseService');
+    } catch (e, stackTrace) {
+      logError(
+        'LWW 合并后增量修补失败: $e',
+        error: e,
+        stackTrace: stackTrace,
+        source: 'DatabaseService',
+      );
+    }
   }
 
   /// 统一触发恢复/合并后的数据迁移与修补任务

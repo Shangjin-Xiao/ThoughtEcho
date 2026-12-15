@@ -1203,13 +1203,14 @@ class DatabaseBackupService {
         .whereType<String>()
         .toSet();
 
-    // ⚡ Bolt: 预加载本地笔记元数据（含 ext_attributes），避免循环中的 N 次查询
+    // ⚡ Bolt: 预加载本地笔记轻量元数据（不含 ext_attributes），避免将全表最大 64 KiB/条的扩展属性常驻内存
     final existingQuoteRows = await txn.query(
       'quotes',
-      columns: ['id', 'last_modified', 'content', 'ext_attributes'],
+      columns: ['id', 'last_modified', 'content'],
     );
     final Map<String, Map<String, dynamic>> idToQuote = {
-      for (final row in existingQuoteRows) (row['id'] as String): row,
+      for (final row in existingQuoteRows)
+        (row['id'] as String): Map<String, dynamic>.from(row),
     };
 
     // ⚡ Bolt: 预加载本地墓碑数据，避免循环中 N 次查询
@@ -1223,13 +1224,106 @@ class DatabaseBackupService {
     var sanitizedFieldCount = 0;
     final sanitizedPreview = <String>[];
 
+    // 仅对实际判定为远端胜出更新的行收集待更新队列，随后按批惰性查询本地 ext_attributes。
+    final pendingUpdates = <({
+      String quoteId,
+      Map<String, dynamic> quoteData,
+      bool hasTagIdsField,
+      Set<String> remappedTagIds,
+    })>[];
+    // 缓存本批次内已写入的 ext_attributes，正确处理同一输入载荷中重复 quoteId 的叠加合并。
+    final inBatchExtAttributes = <String, Object?>{};
+
+    void recordSanitized(Object? quoteId, Map<String, Object?> replaced) {
+      if (replaced.isEmpty) return;
+      reportBuilder.addSanitizedField(replaced.length);
+      sanitizedFieldCount += replaced.length;
+      final detail = _describeSanitized(quoteId, replaced);
+      if (detail != null && sanitizedPreview.length < _logPreviewLimit) {
+        sanitizedPreview.add(detail);
+      }
+    }
+
+    void clampFutureFieldsAndReport(
+      String quoteId,
+      Map<String, dynamic> quoteData,
+      Map<String, dynamic> targetData,
+    ) {
+      final clampNow = DateTime.now().toUtc();
+      final clampedFields = <String, Object?>{};
+      for (final field in const ['last_modified', 'date', 'deleted_at']) {
+        final value = targetData[field]?.toString();
+        if (value != null &&
+            value.isNotEmpty &&
+            LWWUtils.isExcessiveFutureTimestamp(value, now: clampNow)) {
+          final clamped = LWWUtils.clampFutureTimestamp(
+            value,
+            now: clampNow,
+          );
+          quoteData[field] = clamped;
+          targetData[field] = clamped;
+          clampedFields[field] = value;
+        }
+      }
+      recordSanitized(quoteId, clampedFields);
+    }
+
+    void syncQuoteTagsInBatch({
+      required String quoteId,
+      required bool inserted,
+      required bool hasTagIdsField,
+      required Set<String> remappedTagIds,
+    }) {
+      if (!(hasTagIdsField || remappedTagIds.isNotEmpty)) return;
+      if (!inserted) {
+        batch.delete(
+          'quote_tags',
+          where: 'quote_id = ?',
+          whereArgs: [quoteId],
+        );
+      }
+      if (remappedTagIds.isNotEmpty) {
+        final tagIdList = remappedTagIds.toList();
+        const int chunkSize = 400;
+        for (int i = 0; i < tagIdList.length; i += chunkSize) {
+          final end = (i + chunkSize < tagIdList.length)
+              ? i + chunkSize
+              : tagIdList.length;
+          final chunk = tagIdList.sublist(i, end);
+          if (chunk.length == 1) {
+            batch.insert(
+              'quote_tags',
+              {
+                'quote_id': quoteId,
+                'tag_id': chunk.first,
+              },
+              conflictAlgorithm: ConflictAlgorithm.ignore,
+            );
+          } else {
+            final valuePlaceholders = List.filled(
+              chunk.length,
+              '(?, ?)',
+            ).join(', ');
+            final args = <Object?>[];
+            for (final tagId in chunk) {
+              args.addAll([quoteId, tagId]);
+            }
+            batch.rawInsert(
+              'INSERT OR IGNORE INTO quote_tags (quote_id, tag_id) VALUES $valuePlaceholders',
+              args,
+            );
+          }
+        }
+      }
+    }
+
     for (final q in quotes) {
       try {
         final quoteData = _asMap(q);
         if (quoteData == null) continue;
 
         // 标准化字段名
-        final fieldMappings = {
+        const fieldMappings = {
           'sourceAuthor': 'source_author',
           'sourceWork': 'source_work',
           'categoryld': 'category_id',
@@ -1254,10 +1348,18 @@ class DatabaseBackupService {
           }
         }
 
-        // 若传入 ext_attributes 中包含已晋升为本地已知列的字段，先提升至顶层参与值域收敛
-        final promotedSanitized = _promoteKnownColumnsFromExtAttributes(
-          quoteData,
-        );
+        // 仅在顶层缺失决定 LWW/正文判定的关键字段且携带 ext_attributes 时才提前晋升，
+        // 常规记录将 ext_attributes 晋升与重编码推迟到 LWW 胜出之后，避免对未变更记录做无效解析。
+        Map<String, Object?> earlyPromotedSanitized = const <String, Object?>{};
+        final needsEarlyPromotion = quoteData['ext_attributes'] != null &&
+            (quoteData['date'] == null ||
+                quoteData['last_modified'] == null ||
+                (quoteData['content']?.toString().trim().isEmpty ?? true));
+        if (needsEarlyPromotion) {
+          earlyPromotedSanitized = _promoteKnownColumnsFromExtAttributes(
+            quoteData,
+          );
+        }
 
         // 提取并解析 tag_ids (字符串或列表)，稍后写入 quote_tags
         final rawTagIds = quoteData['tag_ids'];
@@ -1297,45 +1399,10 @@ class DatabaseBackupService {
         }
 
         // 确保必要字段存在
-        final quoteId = quoteData['id'] ??= _uuid.v4();
+        final quoteId = (quoteData['id'] ??= _uuid.v4()).toString();
+        quoteData['id'] = quoteId;
         quoteData['content'] ??= '';
         quoteData['date'] ??= DateTime.now().toIso8601String();
-        quoteData['is_deleted'] = _parseDeletedFlag(quoteData['is_deleted']);
-        _ensureDeletedAtIntegrity(quoteData);
-
-        // 值域收敛。同步（局域网 / WebDAV）和「合并导入」共用这一段，所以对端版本
-        // 比本机新、写了本机词汇表里还没有的值时，这里只收敛不拒收——整份拒收会
-        // 让两台设备直接同步不了，代价远大于丢一个可选字段。
-        //
-        // 必须排在推导 last_modified **之前**：那一步原来写的是
-        // `quoteData['last_modified'] ??= quoteData['date'] as String?`，
-        // 有两个坑都发生在收敛之前——
-        // - date 不是字符串时（对端把它写成了数字），那句硬转直接抛类型错误，
-        //   被外层 catch 吞成「跳过这条笔记」，收敛根本没机会跑；
-        // - date 是非法字符串时，非法值会先被抄进 last_modified，收敛只修 date，
-        //   非法的 last_modified 照样写进库——而 LWW 比较用的正是它。
-        final replaced = <String, Object?>{
-          ...promotedSanitized,
-          ..._sanitizeQuoteValues(quoteData),
-        };
-        if (replaced.isNotEmpty) {
-          reportBuilder.addSanitizedField(replaced.length);
-          sanitizedFieldCount += replaced.length;
-          final detail = _describeSanitized(quoteId, replaced);
-          if (detail != null && sanitizedPreview.length < _logPreviewLimit) {
-            sanitizedPreview.add(detail);
-          }
-        }
-
-        // last_modified 从**已收敛**的 date 推导，自带的值也要过一遍合法性检查：
-        // 它是 LWW 比较的依据，留一个解析不了的值在库里，之后每一次合并都会拿它
-        // 做判断。分类那一侧早就是这么处理的（见 _mergeCategories），笔记这侧
-        // 一直还是裸 `as String?`。
-        final rawLastModified = quoteData['last_modified']?.toString();
-        quoteData['last_modified'] =
-            (rawLastModified != null && Quote.isValidDate(rawLastModified))
-                ? LWWUtils.normalizeTimestamp(rawLastModified)
-                : quoteData['date'];
 
         final recoveredContent = _recoverContent(quoteData);
         if (recoveredContent.isEmpty) {
@@ -1346,10 +1413,22 @@ class DatabaseBackupService {
         }
         quoteData['content'] = recoveredContent;
 
+        // 用于 LWW 比较与墓碑判定的规范化时间戳（不修改其他可选字段，直到确认胜出入库）
+        final rawDateForCompare = quoteData['date']?.toString();
+        final rawLastModifiedForCompare =
+            quoteData['last_modified']?.toString();
+        final effectiveCompareTimestamp = (rawLastModifiedForCompare != null &&
+                Quote.isValidDate(rawLastModifiedForCompare))
+            ? LWWUtils.normalizeTimestamp(rawLastModifiedForCompare)
+            : (rawDateForCompare != null &&
+                    Quote.isValidDate(rawDateForCompare))
+                ? LWWUtils.normalizeTimestamp(rawDateForCompare)
+                : DateTime.now().toIso8601String();
+
         final localTombstone = localTombstoneMap[quoteId];
         if (localTombstone != null) {
           final tombstoneAt = localTombstone['deleted_at']?.toString();
-          final quoteLastModified = quoteData['last_modified']?.toString();
+          final quoteLastModified = effectiveCompareTimestamp;
 
           // Defensive check: tombstone must have a valid timestamp to block import
           // If remote quote lacks last_modified, keep the tombstone decision.
@@ -1361,7 +1440,7 @@ class DatabaseBackupService {
               whereArgs: [quoteId],
             );
             localTombstoneMap.remove(quoteId);
-          } else if (quoteLastModified == null || quoteLastModified.isEmpty) {
+          } else if (quoteLastModified.isEmpty) {
             // Missing remote timestamp must not revive a permanently deleted quote.
             reportBuilder.addSkippedQuote();
             continue;
@@ -1384,123 +1463,151 @@ class DatabaseBackupService {
           }
         }
 
-        void clampFutureFieldsAndReport(Map<String, dynamic> targetData) {
-          final clampNow = DateTime.now().toUtc();
-          final clampedFields = <String, Object?>{};
-          for (final field in const ['last_modified', 'date', 'deleted_at']) {
-            final value = targetData[field]?.toString();
-            if (value != null &&
-                value.isNotEmpty &&
-                LWWUtils.isExcessiveFutureTimestamp(value, now: clampNow)) {
-              final clamped = LWWUtils.clampFutureTimestamp(
-                value,
-                now: clampNow,
-              );
-              quoteData[field] = clamped;
-              targetData[field] = clamped;
-              clampedFields[field] = value;
-            }
-          }
-          if (clampedFields.isNotEmpty) {
-            reportBuilder.addSanitizedField(clampedFields.length);
-            sanitizedFieldCount += clampedFields.length;
-            final detail = _describeSanitized(quoteId, clampedFields);
-            if (detail != null && sanitizedPreview.length < _logPreviewLimit) {
-              sanitizedPreview.add(detail);
-            }
-          }
-        }
-
-        // ⚡ Bolt: 使用预加载的 map 进行匹配，避免重复查询
-        bool inserted = false;
-        bool shouldSyncTags = false;
+        // ⚡ Bolt: 使用预加载的轻量 map 进行 LWW 匹配，避免全表 ext_attributes 常驻内存
         if (!idToQuote.containsKey(quoteId)) {
+          final promotedSanitized = needsEarlyPromotion
+              ? earlyPromotedSanitized
+              : _promoteKnownColumnsFromExtAttributes(quoteData);
+          quoteData['is_deleted'] = _parseDeletedFlag(quoteData['is_deleted']);
+          _ensureDeletedAtIntegrity(quoteData);
+          final replaced = <String, Object?>{
+            ...promotedSanitized,
+            ..._sanitizeQuoteValues(quoteData),
+          };
+          recordSanitized(quoteId, replaced);
+
+          final rawLastModified = quoteData['last_modified']?.toString();
+          quoteData['last_modified'] =
+              (rawLastModified != null && Quote.isValidDate(rawLastModified))
+                  ? LWWUtils.normalizeTimestamp(rawLastModified)
+                  : quoteData['date'];
+
           final filteredData = _filterKnownQuoteColumns(quoteData);
-          clampFutureFieldsAndReport(filteredData);
+          clampFutureFieldsAndReport(quoteId, quoteData, filteredData);
           batch.insert('quotes', filteredData);
-          reportBuilder.addInsertedQuote();
-          inserted = true;
-          shouldSyncTags = true;
-          // ⚡ Bolt: 更新本地缓存以处理输入数据中的重复项
-          idToQuote[quoteId] = filteredData;
+          reportBuilder.addInsertedQuote(quoteId);
+          syncQuoteTagsInBatch(
+            quoteId: quoteId,
+            inserted: true,
+            hasTagIdsField: hasTagIdsField,
+            remappedTagIds: remappedTagIds,
+          );
+          idToQuote[quoteId] = <String, dynamic>{
+            'id': quoteId,
+            'last_modified': filteredData['last_modified'],
+            'content': filteredData['content'],
+          };
+          inBatchExtAttributes[quoteId] = filteredData['ext_attributes'];
         } else {
           final existingQuote = idToQuote[quoteId]!;
           final decision = LWWDecisionMaker.makeDecision(
             localTimestamp: existingQuote['last_modified'] as String?,
-            remoteTimestamp: quoteData['last_modified'] as String?,
+            remoteTimestamp: effectiveCompareTimestamp,
             localContent: existingQuote['content'] as String?,
             remoteContent: quoteData['content'] as String?,
             checkContentSimilarity: true,
           );
           if (decision.shouldUseRemote) {
-            // LWW 覆盖更新时保留本地既有的高版本 ext_attributes 并与远端未知字段无损合并
-            final filteredData = _filterKnownQuoteColumns(
-              quoteData,
-              existingExtAttributesRaw: existingQuote['ext_attributes'],
-            );
-            clampFutureFieldsAndReport(filteredData);
-            batch.update(
-              'quotes',
-              filteredData,
-              where: 'id = ?',
-              whereArgs: [quoteId],
-            );
-            reportBuilder.addUpdatedQuote();
-            shouldSyncTags = true;
-            // ⚡ Bolt: 更新本地缓存以处理输入数据中的重复项
-            idToQuote[quoteId] = filteredData;
+            if (needsEarlyPromotion && earlyPromotedSanitized.isNotEmpty) {
+              recordSanitized(quoteId, earlyPromotedSanitized);
+            }
+            pendingUpdates.add((
+              quoteId: quoteId,
+              quoteData: quoteData,
+              hasTagIdsField: hasTagIdsField,
+              remappedTagIds: remappedTagIds,
+            ));
+            // 更新轻量缓存，确保同一输入载荷内出现重复 quoteId 时按最新时间戳判定
+            idToQuote[quoteId] = <String, dynamic>{
+              'id': quoteId,
+              'last_modified': effectiveCompareTimestamp,
+              'content': quoteData['content'],
+            };
           } else if (decision.hasConflict) {
             reportBuilder.addSameTimestampDiffQuote();
           } else {
             reportBuilder.addSkippedQuote();
           }
         }
-
-        // 写入标签关联 (插入或更新场景都需要同步；更新且远程显式包含 tag_ids 时，即使为空也需清空旧关联)
-        if (shouldSyncTags && (hasTagIdsField || remappedTagIds.isNotEmpty)) {
-          // 如果是更新，先清理旧关联
-          if (!inserted) {
-            batch.delete(
-              'quote_tags',
-              where: 'quote_id = ?',
-              whereArgs: [quoteId],
-            );
-          }
-          if (remappedTagIds.isNotEmpty) {
-            final tagIdList = remappedTagIds.toList();
-            const int chunkSize = 400;
-            for (int i = 0; i < tagIdList.length; i += chunkSize) {
-              final end = (i + chunkSize < tagIdList.length)
-                  ? i + chunkSize
-                  : tagIdList.length;
-              final chunk = tagIdList.sublist(i, end);
-              if (chunk.length == 1) {
-                batch.insert(
-                    'quote_tags',
-                    {
-                      'quote_id': quoteId,
-                      'tag_id': chunk.first,
-                    },
-                    conflictAlgorithm: ConflictAlgorithm.ignore);
-              } else {
-                final valuePlaceholders = List.filled(
-                  chunk.length,
-                  '(?, ?)',
-                ).join(', ');
-                final args = <Object?>[];
-                for (final tagId in chunk) {
-                  args.addAll([quoteId, tagId]);
-                }
-                batch.rawInsert(
-                  'INSERT OR IGNORE INTO quote_tags (quote_id, tag_id) VALUES $valuePlaceholders',
-                  args,
-                );
-              }
-            }
-          }
-        }
       } catch (e) {
         reportBuilder.addError('处理笔记失败: $e');
+      }
+    }
+
+    // 阶段 2：仅对实际判定为远端胜出更新的笔记 ID 按批惰性查询本地 ext_attributes 并执行无损合并
+    if (pendingUpdates.isNotEmpty) {
+      final idsToFetch = <String>{
+        for (final item in pendingUpdates)
+          if (!inBatchExtAttributes.containsKey(item.quoteId)) item.quoteId,
+      }.toList(growable: false);
+
+      final localExtById = <String, Object?>{...inBatchExtAttributes};
+      const int chunkSize = 500;
+      for (int i = 0; i < idsToFetch.length; i += chunkSize) {
+        final end = (i + chunkSize < idsToFetch.length)
+            ? i + chunkSize
+            : idsToFetch.length;
+        final idChunk = idsToFetch.sublist(i, end);
+        final placeholders = List.filled(idChunk.length, '?').join(',');
+        final extRows = await txn.query(
+          'quotes',
+          columns: ['id', 'ext_attributes'],
+          where: 'id IN ($placeholders)',
+          whereArgs: idChunk,
+        );
+        for (final row in extRows) {
+          final id = row['id'] as String?;
+          if (id != null) {
+            localExtById[id] = row['ext_attributes'];
+          }
+        }
+      }
+
+      for (final item in pendingUpdates) {
+        try {
+          final quoteId = item.quoteId;
+          final quoteData = item.quoteData;
+
+          final promotedSanitized = _promoteKnownColumnsFromExtAttributes(
+            quoteData,
+          );
+          quoteData['is_deleted'] = _parseDeletedFlag(quoteData['is_deleted']);
+          _ensureDeletedAtIntegrity(quoteData);
+          final replaced = <String, Object?>{
+            ...promotedSanitized,
+            ..._sanitizeQuoteValues(quoteData),
+          };
+          recordSanitized(quoteId, replaced);
+
+          final rawLastModified = quoteData['last_modified']?.toString();
+          quoteData['last_modified'] =
+              (rawLastModified != null && Quote.isValidDate(rawLastModified))
+                  ? LWWUtils.normalizeTimestamp(rawLastModified)
+                  : quoteData['date'];
+
+          // LWW 覆盖更新时保留本地既有的高版本 ext_attributes 并与远端未知字段无损合并
+          final filteredData = _filterKnownQuoteColumns(
+            quoteData,
+            existingExtAttributesRaw: localExtById[quoteId],
+          );
+          clampFutureFieldsAndReport(quoteId, quoteData, filteredData);
+          batch.update(
+            'quotes',
+            filteredData,
+            where: 'id = ?',
+            whereArgs: [quoteId],
+          );
+          localExtById[quoteId] = filteredData['ext_attributes'];
+          reportBuilder.addUpdatedQuote(quoteId);
+          syncQuoteTagsInBatch(
+            quoteId: quoteId,
+            inserted: false,
+            hasTagIdsField: item.hasTagIdsField,
+            remappedTagIds: item.remappedTagIds,
+          );
+        } catch (e) {
+          reportBuilder.addError('处理笔记失败: $e');
+        }
       }
     }
 
@@ -1651,11 +1758,11 @@ class DatabaseBackupService {
           final quoteLastModified = quoteRow['last_modified']?.toString();
           if (quoteLastModified == null || quoteLastModified.isEmpty) {
             batch.delete('quotes', where: 'id = ?', whereArgs: [quoteId]);
-            reportBuilder.addDeletedByTombstone();
+            reportBuilder.addDeletedByTombstone(quoteId);
           } else if (_compareIsoTime(normalizedIncoming, quoteLastModified) >=
               0) {
             batch.delete('quotes', where: 'id = ?', whereArgs: [quoteId]);
-            reportBuilder.addDeletedByTombstone();
+            reportBuilder.addDeletedByTombstone(quoteId);
           } else {
             continue;
           }

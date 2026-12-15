@@ -42,15 +42,20 @@ class ChatSessionService extends ChangeNotifier {
   bool _hasOffsetlessMessageTimestamps = false;
   bool _offsetlessFlagInitialized = false;
 
-  static const int _schemaVersion = 4;
+  static const int _schemaVersion = 5;
   static const int schemaVersion = _schemaVersion;
   static const String _legacyMainDbMigrationKey =
       'legacy_main_db_chat_migration_complete';
   static const String _chatSchemaV3StateKey = 'chat_schema_v3_state';
-  static const String _chatSchemaStateKey = 'chat_schema_v4_state';
+  static const String _chatSchemaV4StateKey = 'chat_schema_v4_state';
+  static const String _chatSchemaStateKey = 'chat_schema_v5_state';
   static const Duration _emptySessionCleanupInterval = Duration(minutes: 1);
   static final Expando<bool> _schemaVerifiedConnections =
       Expando<bool>('ChatSchemaVerified');
+
+  /// 本地对话数据发生写操作时通知同步层标记 chat 域为脏。
+  VoidCallback? onLocalDataChanged;
+  bool _suppressLocalChangeNotification = false;
 
   @visibleForTesting
   static const String schemaStateKeyForTest = _chatSchemaStateKey;
@@ -97,7 +102,20 @@ class ChatSessionService extends ChangeNotifier {
   }
 
   void _notifySyncListeners() {
-    notifyListeners();
+    _suppressLocalChangeNotification = true;
+    try {
+      notifyListeners();
+    } finally {
+      _suppressLocalChangeNotification = false;
+    }
+  }
+
+  @override
+  void notifyListeners() {
+    if (!_suppressLocalChangeNotification) {
+      onLocalDataChanged?.call();
+    }
+    super.notifyListeners();
   }
 
   void _flushPendingWrites(Database db) {
@@ -389,7 +407,17 @@ class ChatSessionService extends ChangeNotifier {
           await _ensureChatSchema(db);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
-          if (oldVersion == 3 && newVersion == _schemaVersion) {
+          if (oldVersion == 4 && newVersion == _schemaVersion) {
+            await _upgradeChatSchemaToV5(
+              db,
+              previousStateKey: _chatSchemaV4StateKey,
+            );
+          } else if (oldVersion == 3 && newVersion == _schemaVersion) {
+            await _upgradeChatSchemaToV5(
+              db,
+              previousStateKey: _chatSchemaV3StateKey,
+            );
+          } else if (oldVersion == 3 && newVersion == 4) {
             await _upgradeChatSchemaV3ToV4(db);
           } else {
             await _ensureChatSchema(db, forceFullCheck: true);
@@ -430,6 +458,17 @@ class ChatSessionService extends ChangeNotifier {
     return path.join(basePath, 'chat.db');
   }
 
+  Future<bool> _isQueryOnlyConnection(DatabaseExecutor db) async {
+    try {
+      final rows = await db.rawQuery('PRAGMA query_only');
+      if (rows.isEmpty) return false;
+      final value = rows.first.values.first;
+      return safeParseInt(value, 0) != 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _ensureChatSchema(
     DatabaseExecutor db, {
     bool forceFullCheck = false,
@@ -438,6 +477,10 @@ class ChatSessionService extends ChangeNotifier {
       if (db is Database) {
         _schemaVerifiedConnections[db] = true;
       }
+      return;
+    }
+
+    if (await _isQueryOnlyConnection(db)) {
       return;
     }
 
@@ -455,10 +498,38 @@ class ChatSessionService extends ChangeNotifier {
     'index:idx_chat_sessions_last_active',
     'index:idx_chat_messages_content',
     'index:idx_chat_messages_session_created',
+    'index:idx_chat_messages_created_id',
     'index:idx_chat_sessions_pinned_active',
     'index:idx_chat_sessions_type_active',
     'index:idx_chat_sessions_note_active',
   };
+
+  /// v3/v4 存量库增量升级至 v5：幂等补齐导出复合索引，并复用既有 rowid 锚点刷新快速校验状态。
+  Future<void> _upgradeChatSchemaToV5(
+    Database db, {
+    required String previousStateKey,
+  }) async {
+    if (await _isQueryOnlyConnection(db)) {
+      return;
+    }
+    final tables = await db.rawQuery('''
+      SELECT name
+      FROM sqlite_master
+      WHERE type = 'table'
+        AND name IN ('chat_sessions', 'chat_messages', 'chat_metadata', 'chat_tombstones')
+    ''');
+    if (tables.length == 4) {
+      await _ensureChatIndexesV5(db);
+      if (await _tryFastVerifyOrIncrementalChatSchema(
+        db,
+        stateKey: previousStateKey,
+      )) {
+        _schemaVerifiedConnections[db] = true;
+        return;
+      }
+    }
+    await _ensureChatSchema(db, forceFullCheck: true);
+  }
 
   /// v3 存量库增量升级至 v4：仅补建复合索引、移除被最左前缀覆盖的冗余单列索引，
   /// 并复用既有 rowid 锚点刷新快速校验状态，避免触发全表扫描。
@@ -480,6 +551,14 @@ class ChatSessionService extends ChangeNotifier {
       }
     }
     await _ensureChatSchema(db, forceFullCheck: true);
+  }
+
+  /// 幂等创建 Schema v5 全部索引（在 v4 基础上补齐 `(created_at ASC, id ASC)` 游标导出复合索引）。
+  Future<void> _ensureChatIndexesV5(DatabaseExecutor db) async {
+    await _ensureChatIndexesV4(db);
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_chat_messages_created_id ON chat_messages(created_at ASC, id ASC)',
+    );
   }
 
   /// 幂等创建 Schema v4 复合索引与保留索引，并移除已被最左前缀完全覆盖的冗余单列索引。
@@ -529,6 +608,7 @@ class ChatSessionService extends ChangeNotifier {
              'idx_chat_sessions_last_active',
              'idx_chat_messages_content',
              'idx_chat_messages_session_created',
+             'idx_chat_messages_created_id',
              'idx_chat_sessions_pinned_active',
              'idx_chat_sessions_type_active',
              'idx_chat_sessions_note_active'
@@ -567,8 +647,11 @@ class ChatSessionService extends ChangeNotifier {
       if (decoded is! Map) return false;
 
       final savedVersion = safeParseInt(decoded['v'], 0);
-      final expectedVersion =
-          effectiveStateKey == _chatSchemaV3StateKey ? 3 : _schemaVersion;
+      final expectedVersion = effectiveStateKey == _chatSchemaV3StateKey
+          ? 3
+          : effectiveStateKey == _chatSchemaV4StateKey
+              ? 4
+              : _schemaVersion;
       if (savedVersion != expectedVersion) return false;
 
       final savedSMax = safeParseInt(decoded['sMax'], -1);
@@ -935,7 +1018,7 @@ class ChatSessionService extends ChangeNotifier {
       WHERE updated_at IS NULL OR updated_at = ''
     ''');
 
-    await _ensureChatIndexesV4(db);
+    await _ensureChatIndexesV5(db);
 
     await _refreshOffsetlessTimestampFlag(db);
     await _persistChatSchemaState(db);

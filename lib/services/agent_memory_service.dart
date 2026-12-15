@@ -188,8 +188,17 @@ class AgentMemoryService extends ChangeNotifier {
   bool isCaptureCurrent(int generation) =>
       !_disposed && isEnabled && generation == captureGeneration;
 
+  /// 本地长期记忆发生写操作时通知同步层标记 memory 域为脏。
+  VoidCallback? onLocalDataChanged;
+  bool _suppressLocalChangeNotification = false;
+
   void _notifySyncListeners() {
-    notifyListeners();
+    _suppressLocalChangeNotification = true;
+    try {
+      notifyListeners();
+    } finally {
+      _suppressLocalChangeNotification = false;
+    }
   }
 
   Future<Database> get _db async {
@@ -732,6 +741,9 @@ class AgentMemoryService extends ChangeNotifier {
   @override
   void notifyListeners() {
     if (_disposed) return;
+    if (!_suppressLocalChangeNotification) {
+      onLocalDataChanged?.call();
+    }
     super.notifyListeners();
   }
 

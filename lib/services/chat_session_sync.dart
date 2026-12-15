@@ -518,15 +518,16 @@ extension ChatSessionSyncExtension on ChatSessionService {
           '{"format":1,"sessions":${json.encode(sessions)},"messages":[');
 
       if (includeInlineMessages) {
-        var offset = 0;
+        String? cursorCreatedAt;
+        String? cursorId;
         var isFirst = true;
         for (;;) {
           cancelToken?.throwIfCancelled();
-          final page = await txn.query(
-            'chat_messages',
-            orderBy: 'created_at ASC, id ASC',
+          final page = await _queryChatMessagesCursorPage(
+            txn,
+            cursorCreatedAt: cursorCreatedAt,
+            cursorId: cursorId,
             limit: effectivePageSize,
-            offset: offset,
           );
           if (page.isEmpty) break;
 
@@ -538,7 +539,9 @@ extension ChatSessionSyncExtension on ChatSessionService {
             }
             sink.write(json.encode(_exportWhitelistedMessage(rawMsg)));
           }
-          offset += page.length;
+          final last = page.last;
+          cursorCreatedAt = (last['created_at'] as String?) ?? '';
+          cursorId = (last['id'] as String?) ?? '';
           if (page.length < effectivePageSize) break;
         }
       }
@@ -552,6 +555,274 @@ extension ChatSessionSyncExtension on ChatSessionService {
       }
       sink.write('}');
     });
+  }
+
+  /// 使用 `(created_at, id)` 复合游标按升序分页查询 `chat_messages`，命中 `idx_chat_messages_created_id`。
+  Future<List<Map<String, Object?>>> _queryChatMessagesCursorPage(
+    DatabaseExecutor executor, {
+    required String? cursorCreatedAt,
+    required String? cursorId,
+    required int limit,
+  }) {
+    if (cursorCreatedAt == null || cursorId == null) {
+      return executor.rawQuery(
+        'SELECT * FROM chat_messages ORDER BY created_at ASC, id ASC LIMIT ?',
+        <Object?>[limit],
+      );
+    }
+    return executor.rawQuery(
+      'SELECT * FROM chat_messages '
+      'WHERE (created_at, id) > (?, ?) '
+      'ORDER BY created_at ASC, id ASC LIMIT ?',
+      <Object?>[cursorCreatedAt, cursorId, limit],
+    );
+  }
+
+  /// 单遍游标流式导出 `chat` 段并在超出内联字节预算时实时分流至本地分片 JSON 文件，
+  /// 彻底消除超 24 MiB 时的二次 `chat_messages` 全表扫描。
+  ///
+  /// - 若内联总字节数不超过 [inlineBudgetBytes]，返回 `sharded: false` 与 [inlineSectionFile]
+  ///   （文件内直接包含完整 `chat` 段 JSON 对象）；
+  /// - 一旦超过 [inlineBudgetBytes]，立即将已缓冲的内联消息流式转入分片文件，并将剩余消息
+  ///   直接写入分片文件，返回 `sharded: true`、元数据前缀/后缀与 [shardJsonFiles]。
+  Future<
+      ({
+        bool sharded,
+        File? inlineSectionFile,
+        String? shardedHeaderJson,
+        String? shardedFooterJson,
+        List<File> shardJsonFiles,
+      })> exportChatSectionSinglePass(
+    Directory outputDir, {
+    required int inlineBudgetBytes,
+    required int maxShardJsonBytes,
+    int messagePageSize = 200,
+    CancelToken? cancelToken,
+  }) async {
+    final effectivePageSize = messagePageSize > 0 ? messagePageSize : 200;
+    final effectiveMaxShardBytes =
+        maxShardJsonBytes > 4096 ? maxShardJsonBytes : 4096;
+    final db = await _obtainSyncDatabase();
+
+    late final String headerJson;
+    late final String footerJson;
+    var sharded = false;
+    final shardFiles = <File>[];
+    final inlineMessagesFile = File(
+      path.join(outputDir.path, 'chat_inline_messages_tmp.ndjson'),
+    );
+    final inlineSectionFile = File(
+      path.join(outputDir.path, 'chat_inline_section_tmp.json'),
+    );
+
+    await db.transaction((txn) async {
+      cancelToken?.throwIfCancelled();
+      final rawSessions = await txn.query(
+        'chat_sessions',
+        orderBy: 'created_at ASC, id ASC',
+      );
+      final sessions =
+          rawSessions.map(_exportWhitelistedSession).toList(growable: false);
+
+      final rawTombstones = await txn.query(
+        'chat_tombstones',
+        orderBy: 'entity_type ASC, entity_id ASC',
+      );
+      final tombstones = rawTombstones.map((r) {
+        final rawSid = (r['session_id'] as String?)?.trim();
+        return <String, Object?>{
+          'entity_type': r['entity_type'],
+          'entity_id': r['entity_id'],
+          'deleted_at': _normalizeChatTimestampToUtcOrKeep(r['deleted_at']),
+          if (r['entity_type'] == 'message' &&
+              rawSid != null &&
+              rawSid.isNotEmpty)
+            'session_id': rawSid,
+        };
+      }).toList(growable: false);
+
+      headerJson =
+          '{"format":1,"sessions":${json.encode(sessions)},"messages":[';
+      footerJson = '],"tombstones":${json.encode(tombstones)}';
+
+      final baseSectionBytes =
+          utf8.encode(headerJson).length + utf8.encode(footerJson).length + 1;
+      var inlineProjectedBytes = baseSectionBytes;
+      var inlineHasItem = false;
+
+      IOSink? inlineSink;
+      var shardIndex = 0;
+      IOSink? currentShardSink;
+      var currentShardBytes = 0;
+      var currentShardHasItem = false;
+
+      Future<void> closeCurrentShard() async {
+        final sink = currentShardSink;
+        if (sink == null) return;
+        sink.write(']}');
+        await sink.flush();
+        await sink.close();
+        currentShardSink = null;
+        currentShardBytes = 0;
+        currentShardHasItem = false;
+      }
+
+      void openNewShard() {
+        if (shardFiles.length >= _maxChatMessageShardCount) {
+          throw StateError(
+            '对话分片数量超过上限 ($_maxChatMessageShardCount)，已停止导出',
+          );
+        }
+        final file = File(
+          path.join(outputDir.path, 'chat_shard_raw_$shardIndex.json'),
+        );
+        shardIndex++;
+        shardFiles.add(file);
+        final sink = file.openWrite(encoding: utf8);
+        const prefix = '{"format":1,"chat_shard":true,"messages":[';
+        sink.write(prefix);
+        currentShardSink = sink;
+        currentShardBytes = prefix.length + 2;
+        currentShardHasItem = false;
+      }
+
+      Future<void> writeMessageToShard(String encodedMsg, int msgBytes) async {
+        final separatorBytes = currentShardHasItem ? 1 : 0;
+        if (currentShardSink != null &&
+            currentShardHasItem &&
+            currentShardBytes + separatorBytes + msgBytes >
+                effectiveMaxShardBytes) {
+          await closeCurrentShard();
+        }
+        if (currentShardSink == null) {
+          openNewShard();
+        }
+        if (currentShardHasItem) {
+          currentShardSink!.write(',');
+          currentShardBytes += 1;
+        }
+        currentShardSink!.write(encodedMsg);
+        currentShardBytes += msgBytes;
+        currentShardHasItem = true;
+      }
+
+      Future<void> switchToShardedMode() async {
+        sharded = true;
+        final existingInlineSink = inlineSink;
+        if (existingInlineSink != null) {
+          await existingInlineSink.flush();
+          await existingInlineSink.close();
+          inlineSink = null;
+        }
+        if (await inlineMessagesFile.exists()) {
+          final lines = inlineMessagesFile
+              .openRead()
+              .transform(utf8.decoder)
+              .transform(const LineSplitter());
+          await for (final line in lines) {
+            if (line.isEmpty) continue;
+            await writeMessageToShard(line, utf8.encode(line).length);
+          }
+          await inlineMessagesFile.delete();
+        }
+      }
+
+      try {
+        String? cursorCreatedAt;
+        String? cursorId;
+        for (;;) {
+          cancelToken?.throwIfCancelled();
+          final page = await _queryChatMessagesCursorPage(
+            txn,
+            cursorCreatedAt: cursorCreatedAt,
+            cursorId: cursorId,
+            limit: effectivePageSize,
+          );
+          if (page.isEmpty) break;
+
+          for (final rawMsg in page) {
+            final encodedMsg = json.encode(_exportWhitelistedMessage(rawMsg));
+            final msgBytes = utf8.encode(encodedMsg).length;
+            if (!sharded) {
+              final separatorBytes = inlineHasItem ? 1 : 0;
+              if (inlineProjectedBytes + separatorBytes + msgBytes >
+                  inlineBudgetBytes) {
+                await switchToShardedMode();
+                await writeMessageToShard(encodedMsg, msgBytes);
+              } else {
+                inlineSink ??= inlineMessagesFile.openWrite(encoding: utf8);
+                inlineSink!.writeln(encodedMsg);
+                inlineProjectedBytes += separatorBytes + msgBytes;
+                inlineHasItem = true;
+              }
+            } else {
+              await writeMessageToShard(encodedMsg, msgBytes);
+            }
+          }
+
+          final last = page.last;
+          cursorCreatedAt = (last['created_at'] as String?) ?? '';
+          cursorId = (last['id'] as String?) ?? '';
+          if (page.length < effectivePageSize) break;
+        }
+      } finally {
+        if (inlineSink != null) {
+          await inlineSink!.flush();
+          await inlineSink!.close();
+          inlineSink = null;
+        }
+        await closeCurrentShard();
+      }
+    });
+
+    if (sharded && shardFiles.isNotEmpty) {
+      if (await inlineMessagesFile.exists()) {
+        await inlineMessagesFile.delete();
+      }
+      return (
+        sharded: true,
+        inlineSectionFile: null,
+        shardedHeaderJson: headerJson,
+        shardedFooterJson: footerJson,
+        shardJsonFiles: shardFiles,
+      );
+    }
+
+    // 未超限或无消息时，流式拼装内联 chat 段文件并清理临时行缓冲文件
+    final sectionSink = inlineSectionFile.openWrite(encoding: utf8);
+    try {
+      sectionSink.write(headerJson);
+      if (await inlineMessagesFile.exists()) {
+        var isFirst = true;
+        final lines = inlineMessagesFile
+            .openRead()
+            .transform(utf8.decoder)
+            .transform(const LineSplitter());
+        await for (final line in lines) {
+          if (line.isEmpty) continue;
+          if (!isFirst) {
+            sectionSink.write(',');
+          } else {
+            isFirst = false;
+          }
+          sectionSink.write(line);
+        }
+        await inlineMessagesFile.delete();
+      }
+      sectionSink.write(footerJson);
+      sectionSink.write('}');
+      await sectionSink.flush();
+    } finally {
+      await sectionSink.close();
+    }
+
+    return (
+      sharded: false,
+      inlineSectionFile: inlineSectionFile,
+      shardedHeaderJson: null,
+      shardedFooterJson: null,
+      shardJsonFiles: const <File>[],
+    );
   }
 
   /// 将全部 `chat_messages` 按字节预算分页导出为多个本地分片 JSON 文件（每片单独封装合法 JSON 对象）。
@@ -568,7 +839,8 @@ extension ChatSessionSyncExtension on ChatSessionService {
     final shardFiles = <File>[];
 
     await db.transaction((txn) async {
-      var offset = 0;
+      String? cursorCreatedAt;
+      String? cursorId;
       var shardIndex = 0;
       IOSink? currentSink;
       var currentBytes = 0;
@@ -607,11 +879,11 @@ extension ChatSessionSyncExtension on ChatSessionService {
       try {
         for (;;) {
           cancelToken?.throwIfCancelled();
-          final page = await txn.query(
-            'chat_messages',
-            orderBy: 'created_at ASC, id ASC',
+          final page = await _queryChatMessagesCursorPage(
+            txn,
+            cursorCreatedAt: cursorCreatedAt,
+            cursorId: cursorId,
             limit: effectivePageSize,
-            offset: offset,
           );
           if (page.isEmpty) break;
 
@@ -636,7 +908,9 @@ extension ChatSessionSyncExtension on ChatSessionService {
             currentHasItem = true;
           }
 
-          offset += page.length;
+          final last = page.last;
+          cursorCreatedAt = (last['created_at'] as String?) ?? '';
+          cursorId = (last['id'] as String?) ?? '';
           if (page.length < effectivePageSize) break;
         }
       } finally {
@@ -677,12 +951,15 @@ extension ChatSessionSyncExtension on ChatSessionService {
   Future<ChatMergeStats> mergeChatSection(
     Map<String, dynamic> chatSection, {
     List<String>? chatMessageShardPaths,
+    int skippedMergedShardCount = 0,
   }) async {
     _validateChatSectionContainers(chatSection);
     final expectedShards = parseChatMessageShardDescriptors(chatSection);
     final shardPaths = chatMessageShardPaths ?? const <String>[];
-    if (expectedShards.isNotEmpty &&
-        shardPaths.length != expectedShards.length) {
+    if (skippedMergedShardCount < 0 ||
+        (expectedShards.isNotEmpty &&
+            shardPaths.length + skippedMergedShardCount !=
+                expectedShards.length)) {
       throw const FormatException('chat.message_shards 分片数据不完整');
     }
     final rawSessions = chatSection['sessions'];
