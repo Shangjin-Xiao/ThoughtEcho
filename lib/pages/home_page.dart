@@ -944,196 +944,186 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           index: _pageController.currentIndex,
           children: [
             // 首页 - 每日一言和每日提示
-            _activatedTabs.contains(0)
-                ? TickerMode(
-                    enabled: _pageController.currentIndex == 0,
-                    child: RefreshIndicator(
-                      onRefresh: _refreshCoordinator.refresh,
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final screenHeight = constraints.maxHeight;
-                          final screenWidth = constraints.maxWidth;
-                          final isSmallScreen = screenHeight < 600;
-                          final isVerySmallScreen = screenHeight < 550;
+            _buildTabSlot(
+              0,
+              () => RefreshIndicator(
+                onRefresh: _refreshCoordinator.refresh,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final screenHeight = constraints.maxHeight;
+                    final screenWidth = constraints.maxWidth;
+                    final isSmallScreen = screenHeight < 600;
+                    final isVerySmallScreen = screenHeight < 550;
 
-                          return SingleChildScrollView(
-                            physics: const AlwaysScrollableScrollPhysics(),
-                            child: SizedBox(
-                              height: screenHeight, // 确保占满整个屏幕高度
-                              child: Column(
-                                children: [
-                                  // 每日一言部分 - 占用大部分空间，但保留足够空间给今日思考。
-                                  //
-                                  // 卡片刻意撑满这块区域而不是按内容收缩：试过收缩版
-                                  // （2026-08-16 出图比对），一言只有一两行时卡片缩成中间
-                                  // 一条，留白全跑到页面上，首页反而更空。撑满的版本把留白
-                                  // 收在卡片内部，一言居中，观感更稳。
-                                  Expanded(
-                                    child: Container(
-                                      key: _dailyQuoteGuideKey, // 功能引导 key
-                                      constraints: BoxConstraints(
-                                        minHeight: screenHeight *
-                                            (isVerySmallScreen
-                                                ? 0.55
-                                                : 0.50), // 极小屏幕调整比例
-                                      ),
-                                      child: RepaintBoundary(
-                                        child: DailyQuoteView(
-                                          key: _dailyQuoteViewKey,
-                                          onAddQuote: (
-                                            content,
-                                            author,
-                                            work,
-                                            hitokotoData,
-                                          ) =>
-                                              _showAddQuoteDialog(
-                                            prefilledContent: content,
-                                            prefilledAuthor: author,
-                                            prefilledWork: work,
-                                            hitokotoData: hitokotoData,
-                                          ),
-                                        ),
-                                      ),
+                    return SingleChildScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      child: SizedBox(
+                        height: screenHeight, // 确保占满整个屏幕高度
+                        child: Column(
+                          children: [
+                            // 每日一言部分 - 占用大部分空间，但保留足够空间给今日思考。
+                            //
+                            // 卡片刻意撑满这块区域而不是按内容收缩：试过收缩版
+                            // （2026-08-16 出图比对），一言只有一两行时卡片缩成中间
+                            // 一条，留白全跑到页面上，首页反而更空。撑满的版本把留白
+                            // 收在卡片内部，一言居中，观感更稳。
+                            Expanded(
+                              child: Container(
+                                key: _dailyQuoteGuideKey, // 功能引导 key
+                                constraints: BoxConstraints(
+                                  minHeight: screenHeight *
+                                      (isVerySmallScreen
+                                          ? 0.55
+                                          : 0.50), // 极小屏幕调整比例
+                                ),
+                                child: RepaintBoundary(
+                                  child: DailyQuoteView(
+                                    key: _dailyQuoteViewKey,
+                                    onAddQuote: (
+                                      content,
+                                      author,
+                                      work,
+                                      hitokotoData,
+                                    ) =>
+                                        _showAddQuoteDialog(
+                                      prefilledContent: content,
+                                      prefilledAuthor: author,
+                                      prefilledWork: work,
+                                      hitokotoData: hitokotoData,
                                     ),
                                   ),
-                                  RepaintBoundary(
-                                    child: HomeDailyPromptPanel(
-                                      key: _dailyPromptPanelKey,
-                                      screenWidth: screenWidth,
-                                      isSmallScreen: isSmallScreen,
-                                      isVerySmallScreen: isVerySmallScreen,
-                                    ),
-                                  ),
-                                ],
+                                ),
                               ),
                             ),
+                            RepaintBoundary(
+                              child: HomeDailyPromptPanel(
+                                key: _dailyPromptPanelKey,
+                                screenWidth: screenWidth,
+                                isSmallScreen: isSmallScreen,
+                                isVerySmallScreen: isVerySmallScreen,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+            // 笔记列表页
+            _buildTabSlot(
+              1,
+              () => Selector<SettingsService, bool>(
+                selector: (context, settings) => settings.showFavoriteButton,
+                builder: (context, showFavoriteButton, child) {
+                  return Selector<NoteSearchController, String>(
+                    selector: (context, searchController) =>
+                        searchController.searchQuery,
+                    builder: (context, searchQuery, child) {
+                      return NoteListView(
+                        key: _noteListViewKey, // 绑定全局Key
+                        isActive: _pageController.currentIndex == 1,
+                        tags: _pageController.tags,
+                        selectedTagIds: _pageController.selectedTagIds,
+                        onTagSelectionChanged: (tagIds) {
+                          _pageController.setSelectedTagIds(tagIds);
+                        },
+                        searchQuery: searchQuery,
+                        sortType: _pageController.sortType,
+                        sortAscending: _pageController.sortAscending,
+                        onSortChanged: _handleSortChanged,
+                        onSearchChanged: (query) {
+                          context
+                              .read<NoteSearchController>()
+                              .updateSearch(query);
+                        },
+                        onEdit: _showEditQuoteDialog,
+                        onDelete: _deleteQuote,
+                        onAskAI: _showAIQuestionDialog,
+                        onGenerateCard: _generateAICard,
+                        onFavorite: showFavoriteButton
+                            ? _handleFavoriteClick
+                            : null, // 根据设置控制心形按钮显示
+                        onLongPressFavorite: showFavoriteButton
+                            ? _handleLongPressFavorite
+                            : null, // 长按清除收藏
+                        onSelectionModeChanged: (isSelectionMode) {
+                          if (!mounted ||
+                              _noteSelectionModeNotifier.value ==
+                                  isSelectionMode) {
+                            return;
+                          }
+                          _noteSelectionModeNotifier.value = isSelectionMode;
+                        },
+                        isLoadingTags:
+                            _pageController.isLoadingTags, // 传递标签加载状态
+                        selectedWeathers: _pageController.selectedWeathers,
+                        selectedDayPeriods: _pageController.selectedDayPeriods,
+                        onFilterChanged: (weathers, dayPeriods) {
+                          _pageController.setFilters(
+                            weathers: weathers,
+                            dayPeriods: dayPeriods,
                           );
                         },
-                      ),
-                    ),
-                  )
-                : const SizedBox.shrink(),
-            // 笔记列表页
-            _activatedTabs.contains(1)
-                ? TickerMode(
-                    enabled: _pageController.currentIndex == 1,
-                    child: Selector<SettingsService, bool>(
-                      selector: (context, settings) =>
-                          settings.showFavoriteButton,
-                      builder: (context, showFavoriteButton, child) {
-                        return Selector<NoteSearchController, String>(
-                          selector: (context, searchController) =>
-                              searchController.searchQuery,
-                          builder: (context, searchQuery, child) {
-                            return NoteListView(
-                              key: _noteListViewKey, // 绑定全局Key
-                              isActive: _pageController.currentIndex == 1,
-                              tags: _pageController.tags,
-                              selectedTagIds: _pageController.selectedTagIds,
-                              onTagSelectionChanged: (tagIds) {
-                                _pageController.setSelectedTagIds(tagIds);
-                              },
-                              searchQuery: searchQuery,
-                              sortType: _pageController.sortType,
-                              sortAscending: _pageController.sortAscending,
-                              onSortChanged: _handleSortChanged,
-                              onSearchChanged: (query) {
-                                context
-                                    .read<NoteSearchController>()
-                                    .updateSearch(query);
-                              },
-                              onEdit: _showEditQuoteDialog,
-                              onDelete: _deleteQuote,
-                              onAskAI: _showAIQuestionDialog,
-                              onGenerateCard: _generateAICard,
-                              onFavorite: showFavoriteButton
-                                  ? _handleFavoriteClick
-                                  : null, // 根据设置控制心形按钮显示
-                              onLongPressFavorite: showFavoriteButton
-                                  ? _handleLongPressFavorite
-                                  : null, // 长按清除收藏
-                              onSelectionModeChanged: (isSelectionMode) {
-                                if (!mounted ||
-                                    _noteSelectionModeNotifier.value ==
-                                        isSelectionMode) {
-                                  return;
-                                }
-                                _noteSelectionModeNotifier.value =
-                                    isSelectionMode;
-                              },
-                              isLoadingTags:
-                                  _pageController.isLoadingTags, // 传递标签加载状态
-                              selectedWeathers:
-                                  _pageController.selectedWeathers,
-                              selectedDayPeriods:
-                                  _pageController.selectedDayPeriods,
-                              onFilterChanged: (weathers, dayPeriods) {
-                                _pageController.setFilters(
-                                  weathers: weathers,
-                                  dayPeriods: dayPeriods,
-                                );
-                              },
-                              filterButtonKey: _noteFilterGuideKey, // 功能引导 key
-                              favoriteButtonGuideKey: _noteFavoriteGuideKey,
-                              moreButtonGuideKey: _noteMoreGuideKey,
-                              foldToggleGuideKey: _noteFoldGuideKey,
-                              onGuideTargetsReady: _handleNoteGuideTargetsReady,
-                            );
-                          },
-                        );
-                      },
-                    ),
-                  )
-                : const SizedBox.shrink(),
+                        filterButtonKey: _noteFilterGuideKey, // 功能引导 key
+                        favoriteButtonGuideKey: _noteFavoriteGuideKey,
+                        moreButtonGuideKey: _noteMoreGuideKey,
+                        foldToggleGuideKey: _noteFoldGuideKey,
+                        onGuideTargetsReady: _handleNoteGuideTargetsReady,
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
             // 探索页
-            _activatedTabs.contains(2)
-                ? TickerMode(
-                    enabled: _pageController.currentIndex == 2,
-                    child: ExplorePage(
-                      isActive: _pageController.currentIndex == 2,
-                    ),
-                  )
-                : const SizedBox.shrink(),
+            _buildTabSlot(
+              2,
+              () => ExplorePage(
+                isActive: _pageController.currentIndex == 2,
+              ),
+            ),
             // 设置页
-            _activatedTabs.contains(3)
-                ? TickerMode(
-                    enabled: _pageController.currentIndex == 3,
-                    child: SettingsPage(key: _settingsPageKey),
-                  )
-                : const SizedBox.shrink(),
+            _buildTabSlot(
+              3,
+              () => SettingsPage(key: _settingsPageKey),
+            ),
           ],
         ),
-        floatingActionButton: ValueListenableBuilder<bool>(
-          valueListenable: _noteSelectionModeNotifier,
-          builder: (context, isSelectionMode, child) {
-            if (isSelectionMode && _pageController.currentIndex == 1) {
-              return const SizedBox.shrink();
-            }
-            return child!;
-          },
-          child: Semantics(
-            button: true,
-            label: '${l10n.add} / ${l10n.voiceInputTitle}',
-            child: GestureDetector(
-              onLongPressStart: (_) => _onFABLongPress(),
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(shape.fabRadius),
-                  boxShadow: shape.accentShadow,
-                ),
-                child: FloatingActionButton(
-                  heroTag: 'homePageFAB',
-                  tooltip: '${l10n.add} / ${l10n.voiceInputTitle}',
-                  onPressed: _onFABTap,
-                  elevation: 0,
-                  backgroundColor: theme
-                      .floatingActionButtonTheme.backgroundColor, // 使用主题定义的颜色
-                  foregroundColor: theme
-                      .floatingActionButtonTheme.foregroundColor, // 使用主题定义的颜色
-                  shape: RoundedRectangleBorder(
+        floatingActionButton: RepaintBoundary(
+          child: ValueListenableBuilder<bool>(
+            valueListenable: _noteSelectionModeNotifier,
+            builder: (context, isSelectionMode, child) {
+              if (isSelectionMode && _pageController.currentIndex == 1) {
+                return const SizedBox.shrink();
+              }
+              return child!;
+            },
+            child: Semantics(
+              button: true,
+              label: '${l10n.add} / ${l10n.voiceInputTitle}',
+              child: GestureDetector(
+                onLongPressStart: (_) => _onFABLongPress(),
+                child: Container(
+                  decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(shape.fabRadius),
+                    boxShadow: shape.accentShadow,
                   ),
-                  child: const Icon(Icons.add, size: 28),
+                  child: FloatingActionButton(
+                    heroTag: 'homePageFAB',
+                    tooltip: '${l10n.add} / ${l10n.voiceInputTitle}',
+                    onPressed: _onFABTap,
+                    elevation: 0,
+                    backgroundColor: theme
+                        .floatingActionButtonTheme.backgroundColor, // 使用主题定义的颜色
+                    foregroundColor: theme
+                        .floatingActionButtonTheme.foregroundColor, // 使用主题定义的颜色
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(shape.fabRadius),
+                    ),
+                    child: const Icon(Icons.add, size: 28),
+                  ),
                 ),
               ),
             ),
@@ -1152,65 +1142,78 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         // `extendBody`，body 根本没画到栏后面：模糊的是 Scaffold 的纯色底，
         // 每帧白付一次全宽 saveLayer。磨砂玻璃也不在这套设计的语汇里
         // （见 DESIGN.md：层次靠边框和留白，不靠渐变与玻璃）。
-        bottomNavigationBar: DecoratedBox(
-          decoration: BoxDecoration(
-            color: navigationBarColor,
-            border: shape.borderWidth > 0
-                ? Border(
-                    top: BorderSide(
-                      color: theme.colorScheme.outlineVariant,
-                      width: shape.borderWidth,
-                    ),
-                  )
-                : null,
-          ),
-          child: NavigationBar(
-            selectedIndex: _pageController.currentIndex,
-            onDestinationSelected: (index) {
-              _onTabChanged(index);
-            },
-            elevation: 0,
-            // 底色由外层 DecoratedBox 承担，栏本身保持透明。
-            backgroundColor: Colors.transparent,
-            surfaceTintColor: Colors.transparent,
-            destinations: [
-              NavigationDestination(
-                icon: const Icon(Icons.home_outlined),
-                selectedIcon: Icon(
-                  Icons.home,
-                  color: theme.colorScheme.primary,
+        bottomNavigationBar: RepaintBoundary(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: navigationBarColor,
+              border: shape.borderWidth > 0
+                  ? Border(
+                      top: BorderSide(
+                        color: theme.colorScheme.outlineVariant,
+                        width: shape.borderWidth,
+                      ),
+                    )
+                  : null,
+            ),
+            child: NavigationBar(
+              selectedIndex: _pageController.currentIndex,
+              onDestinationSelected: (index) {
+                _onTabChanged(index);
+              },
+              elevation: 0,
+              // 底色由外层 DecoratedBox 承担，栏本身保持透明。
+              backgroundColor: Colors.transparent,
+              surfaceTintColor: Colors.transparent,
+              destinations: [
+                NavigationDestination(
+                  icon: const Icon(Icons.home_outlined),
+                  selectedIcon: Icon(
+                    Icons.home,
+                    color: theme.colorScheme.primary,
+                  ),
+                  label: AppLocalizations.of(context).navHome,
                 ),
-                label: AppLocalizations.of(context).navHome,
-              ),
-              NavigationDestination(
-                icon: const Icon(Icons.book_outlined),
-                selectedIcon: Icon(
-                  Icons.book,
-                  color: theme.colorScheme.primary,
+                NavigationDestination(
+                  icon: const Icon(Icons.book_outlined),
+                  selectedIcon: Icon(
+                    Icons.book,
+                    color: theme.colorScheme.primary,
+                  ),
+                  label: AppLocalizations.of(context).navNotes,
                 ),
-                label: AppLocalizations.of(context).navNotes,
-              ),
-              NavigationDestination(
-                icon: const Icon(Icons.auto_awesome_outlined),
-                selectedIcon: Icon(
-                  Icons.auto_awesome,
-                  color: theme.colorScheme.primary,
+                NavigationDestination(
+                  icon: const Icon(Icons.auto_awesome_outlined),
+                  selectedIcon: Icon(
+                    Icons.auto_awesome,
+                    color: theme.colorScheme.primary,
+                  ),
+                  label: AppLocalizations.of(context).explore,
                 ),
-                label: AppLocalizations.of(context).explore,
-              ),
-              NavigationDestination(
-                key: _settingsTabGuideKey, // 功能引导 key
-                icon: const Icon(Icons.settings_outlined),
-                selectedIcon: Icon(
-                  Icons.settings,
-                  color: theme.colorScheme.primary,
+                NavigationDestination(
+                  key: _settingsTabGuideKey, // 功能引导 key
+                  icon: const Icon(Icons.settings_outlined),
+                  selectedIcon: Icon(
+                    Icons.settings,
+                    color: theme.colorScheme.primary,
+                  ),
+                  label: AppLocalizations.of(context).navSettings,
                 ),
-                label: AppLocalizations.of(context).navSettings,
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildTabSlot(int tabIndex, Widget Function() builder) {
+    return RepaintBoundary(
+      child: _activatedTabs.contains(tabIndex)
+          ? TickerMode(
+              enabled: _pageController.currentIndex == tabIndex,
+              child: builder(),
+            )
+          : const SizedBox.shrink(),
     );
   }
 

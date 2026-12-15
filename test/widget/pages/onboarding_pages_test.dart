@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -413,6 +414,49 @@ void main() {
       expect(find.byIcon(Icons.privacy_tip_outlined), findsOneWidget);
       expect(find.text(l10n.settingsTermsOfService), findsOneWidget);
       expect(find.byIcon(Icons.description_outlined), findsOneWidget);
+    });
+
+    testWidgets('WelcomePageView 入场动画期间与落位后通过 RepaintBoundary 隔离正文列', (
+      tester,
+    ) async {
+      final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
+
+      await tester.pumpWidget(buildWelcomePage());
+      await tester.pump(const Duration(milliseconds: 350));
+
+      final slideFinder = find.descendant(
+        of: find.byType(WelcomePageView),
+        matching: find.byType(SlideTransition),
+      );
+      expect(slideFinder, findsOneWidget);
+
+      final boundaryFinder = find.descendant(
+        of: slideFinder,
+        matching: find.byType(RepaintBoundary),
+      );
+      expect(boundaryFinder, findsOneWidget);
+
+      final boundaryRender =
+          tester.renderObject<RenderRepaintBoundary>(boundaryFinder);
+      expect(boundaryRender.isRepaintBoundary, isTrue);
+      expect(boundaryRender.debugLayer, isA<OffsetLayer>());
+
+      final columnFinder = find.descendant(
+        of: boundaryFinder,
+        matching: find.byType(Column),
+      );
+      expect(columnFinder, findsOneWidget);
+      expect(find.text(l10n.settingsPrivacyPolicy), findsOneWidget);
+      expect(find.text(l10n.settingsTermsOfService), findsOneWidget);
+
+      // 推进至 700ms 动画结束落位
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      expect(boundaryFinder, findsOneWidget);
+      expect(columnFinder, findsOneWidget);
+      expect(find.text(l10n.settingsPrivacyPolicy), findsOneWidget);
+      expect(find.text(l10n.settingsTermsOfService), findsOneWidget);
     });
   });
 
