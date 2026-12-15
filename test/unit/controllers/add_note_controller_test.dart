@@ -80,6 +80,68 @@ void main() {
       expect(controller.includeLocation, isTrue);
       expect(controller.includeWeather, isTrue);
     });
+
+    test('hydrateFromQuote preserves user-removed location and weather', () {
+      final initialQuote = Quote(
+        id: '11',
+        content: 'Hydrate guard test',
+        date: DateTime.now().toIso8601String(),
+        location: '上海市',
+        latitude: 31.23,
+        longitude: 121.47,
+        poiName: '人民广场',
+        weather: '多云',
+        temperature: '22°C',
+      );
+      final controller = AddNoteController(
+        context: FakeBuildContext(),
+        initialQuote: initialQuote,
+      );
+
+      controller.removeOriginalLocation();
+      controller.setIncludeWeather(false);
+
+      controller.hydrateFromQuote(initialQuote);
+
+      expect(controller.includeLocation, isFalse);
+      expect(controller.originalLocation, isNull);
+      expect(controller.originalLatitude, isNull);
+      expect(controller.originalLongitude, isNull);
+      expect(controller.originalPoiName, isNull);
+      expect(controller.includeWeather, isFalse);
+    });
+
+    test(
+        'hydrateFromQuote preserves cleared poiName while still hydrating unmodified weather',
+        () {
+      final initialQuote = Quote(
+        id: '12',
+        content: 'Hydrate poi guard test',
+        date: DateTime.now().toIso8601String(),
+        location: '上海市',
+        latitude: 31.23,
+        longitude: 121.47,
+        poiName: '人民广场',
+      );
+      final fullQuote = initialQuote.copyWith(
+        weather: '晴',
+        temperature: '25°C',
+      );
+      final controller = AddNoteController(
+        context: FakeBuildContext(),
+        initialQuote: initialQuote,
+      );
+
+      controller.clearOriginalPoiName();
+      controller.hydrateFromQuote(fullQuote);
+
+      expect(controller.includeLocation, isTrue);
+      expect(controller.originalLocation, equals('上海市'));
+      expect(controller.originalPoiName, isNull);
+      expect(controller.includeWeather, isTrue);
+      expect(controller.originalWeather, equals('晴'));
+      expect(controller.originalTemperature, equals('25°C'));
+    });
   });
 
   group('AddNoteController location metadata', () {

@@ -10,7 +10,9 @@ import 'package:thoughtecho/models/app_settings.dart';
 import 'package:thoughtecho/models/local_ai_settings.dart';
 import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/pages/note_full_editor_page.dart';
+import 'package:thoughtecho/services/app_preferences_service.dart';
 import 'package:thoughtecho/services/database_service.dart';
+import 'package:thoughtecho/services/draft_service.dart';
 import 'package:thoughtecho/services/feature_guide_service.dart';
 import 'package:thoughtecho/services/location_service.dart';
 import 'package:thoughtecho/services/settings_service.dart';
@@ -853,5 +855,303 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  testWidgets('AddNoteDialog 首次补全失败后用户移除位置与天气，重试补全保存不撤销修改且保留 extAttributes',
+      (WidgetTester tester) async {
+    final projectedQuote = Quote(
+      id: 'ext-retry-loc-remove-1',
+      content: '带位置和天气的原始内容',
+      date: '2026-12-01T08:00:00.000Z',
+      location: '中国,上海,黄浦区',
+      latitude: 31.2304,
+      longitude: 121.4737,
+      poiName: '人民广场',
+      weather: 'cloudy',
+      temperature: '22°C',
+    );
+    final hydratedQuote = projectedQuote.copyWith(
+      aiAnalysis: '重试补全 AI 分析',
+      summary: '重试补全摘要',
+      extAttributes: const {'reading_progress': 0.66},
+    );
+
+    var shouldFail = true;
+    Quote? savedQuote;
+    final mockDatabase = _TestDatabaseService(
+      hydratedQuote,
+      onGetQuoteById: (_) async {
+        if (shouldFail) {
+          throw StateError('db busy');
+        }
+        return hydratedQuote;
+      },
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<SettingsService>.value(
+            value: _TestSettingsService(),
+          ),
+          ChangeNotifierProvider<LocationService>.value(
+            value: _TestLocationService(),
+          ),
+          ChangeNotifierProvider<WeatherService>.value(
+            value: _TestWeatherService(),
+          ),
+          ChangeNotifierProvider<DatabaseService>.value(value: mockDatabase),
+          ChangeNotifierProvider<FeatureGuideService>.value(
+            value: _TestFeatureGuideService(),
+          ),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: Scaffold(
+            body: AddNoteDialog(
+              initialQuote: projectedQuote,
+              tags: const [],
+              onSave: (quote) => savedQuote = quote,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+    expect(mockDatabase.getQuoteByIdCallCount, equals(1));
+
+    // 用户移除位置
+    final locationChip = find.byType(LocationChipWidget);
+    expect(locationChip, findsOneWidget);
+    await tester.ensureVisible(locationChip);
+    await tester.tap(locationChip);
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(tester.element(find.byType(AlertDialog)));
+    await tester.tap(find.text(l10n.remove));
+    await tester.pumpAndSettle();
+
+    // 用户移除天气
+    final weatherChip = find.byType(WeatherChipWidget);
+    expect(weatherChip, findsOneWidget);
+    await tester.ensureVisible(weatherChip);
+    await tester.tap(weatherChip);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.remove));
+    await tester.pumpAndSettle();
+
+    // 数据库恢复后点击保存触发重试补全
+    shouldFail = false;
+    final saveButton = find.byKey(const ValueKey('add_note_save_button'));
+    await tester.ensureVisible(saveButton);
+    await tester.tap(saveButton);
+    await tester.pumpAndSettle();
+
+    expect(mockDatabase.getQuoteByIdCallCount, equals(2));
+    expect(savedQuote, isNotNull);
+    expect(savedQuote!.location, isNull);
+    expect(savedQuote!.latitude, isNull);
+    expect(savedQuote!.longitude, isNull);
+    expect(savedQuote!.poiName, isNull);
+    expect(savedQuote!.weather, isNull);
+    expect(savedQuote!.temperature, isNull);
+    expect(savedQuote!.aiAnalysis, equals('重试补全 AI 分析'));
+    expect(savedQuote!.summary, equals('重试补全摘要'));
+    expect(savedQuote!.extAttributes, equals({'reading_progress': 0.66}));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  testWidgets('AddNoteDialog 首次补全失败后用户清除地点名，重试补全保存保留清除结果与行政区位置',
+      (WidgetTester tester) async {
+    final projectedQuote = Quote(
+      id: 'ext-retry-poi-clear-1',
+      content: '带地点名的原始内容',
+      date: '2026-12-01T08:00:00.000Z',
+      location: '中国,上海,黄浦区',
+      latitude: 31.2304,
+      longitude: 121.4737,
+      poiName: '人民广场',
+      weather: 'cloudy',
+      temperature: '22°C',
+    );
+    final hydratedQuote = projectedQuote.copyWith(
+      aiAnalysis: '清除地点名后补全 AI 分析',
+      summary: '清除地点名后补全摘要',
+      extAttributes: const {'reading_progress': 0.74},
+    );
+
+    var shouldFail = true;
+    Quote? savedQuote;
+    final mockDatabase = _TestDatabaseService(
+      hydratedQuote,
+      onGetQuoteById: (_) async {
+        if (shouldFail) {
+          throw StateError('db busy');
+        }
+        return hydratedQuote;
+      },
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<SettingsService>.value(
+            value: _TestSettingsService(),
+          ),
+          ChangeNotifierProvider<LocationService>.value(
+            value: _TestLocationService(),
+          ),
+          ChangeNotifierProvider<WeatherService>.value(
+            value: _TestWeatherService(),
+          ),
+          ChangeNotifierProvider<DatabaseService>.value(value: mockDatabase),
+          ChangeNotifierProvider<FeatureGuideService>.value(
+            value: _TestFeatureGuideService(),
+          ),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: Scaffold(
+            body: AddNoteDialog(
+              initialQuote: projectedQuote,
+              tags: const [],
+              onSave: (quote) => savedQuote = quote,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+    expect(mockDatabase.getQuoteByIdCallCount, equals(1));
+
+    // 用户清除地点名（保留行政区与坐标）
+    final locationChip = find.byType(LocationChipWidget);
+    await tester.ensureVisible(locationChip);
+    await tester.tap(locationChip);
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(tester.element(find.byType(AlertDialog)));
+    await tester.tap(find.text('${l10n.clear} ${l10n.poiNameLabel}'));
+    await tester.pumpAndSettle();
+
+    // 数据库恢复后点击保存触发重试补全
+    shouldFail = false;
+    final saveButton = find.byKey(const ValueKey('add_note_save_button'));
+    await tester.ensureVisible(saveButton);
+    await tester.tap(saveButton);
+    await tester.pumpAndSettle();
+
+    expect(mockDatabase.getQuoteByIdCallCount, equals(2));
+    expect(savedQuote, isNotNull);
+    expect(savedQuote!.poiName, isNull);
+    expect(savedQuote!.location, equals('中国,上海,黄浦区'));
+    expect(savedQuote!.latitude, equals(31.2304));
+    expect(savedQuote!.longitude, equals(121.4737));
+    expect(savedQuote!.weather, equals('cloudy'));
+    expect(savedQuote!.temperature, equals('22°C'));
+    expect(savedQuote!.aiAnalysis, equals('清除地点名后补全 AI 分析'));
+    expect(savedQuote!.summary, equals('清除地点名后补全摘要'));
+    expect(savedQuote!.extAttributes, equals({'reading_progress': 0.74}));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  testWidgets('NoteFullEditorPage 补全失败中止保存后重新调度草稿保存，用户不再输入也能持久化草稿',
+      (WidgetTester tester) async {
+    await tester.runAsync(() async {
+      await AppPreferencesService().init();
+      await DraftService().deleteAllDrafts();
+    });
+
+    final projectedQuote = Quote(
+      id: 'ext-draft-reschedule-1',
+      content: '原始内容',
+      date: '2026-12-01T08:00:00.000Z',
+      editSource: 'fullscreen',
+      deltaContent: '[{"insert":"原始内容\\n"}]',
+    );
+    final mockDatabase = _TestDatabaseService(
+      projectedQuote,
+      onGetQuoteById: (_) async => throw StateError('db busy'),
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<SettingsService>.value(
+            value: _TestSettingsService(),
+          ),
+          ChangeNotifierProvider<LocationService>.value(
+            value: _TestLocationService(),
+          ),
+          ChangeNotifierProvider<WeatherService>.value(
+            value: _TestWeatherService(),
+          ),
+          ChangeNotifierProvider<DatabaseService>.value(value: mockDatabase),
+          ChangeNotifierProvider<FeatureGuideService>.value(
+            value: _TestFeatureGuideService(),
+          ),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: const [
+            ...AppLocalizations.localizationsDelegates,
+            quill.FlutterQuillLocalizations.delegate,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: NoteFullEditorPage(
+            initialContent: projectedQuote.content,
+            initialQuote: projectedQuote,
+            allTags: const [],
+            skipDefaultMetadataAutofill: true,
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    // 用户修改正文后立刻按 Ctrl+S（此时防抖草稿尚未写入且会被 _saveContent 入口取消）
+    final editor = find.byType(quill.QuillEditor);
+    expect(editor, findsOneWidget);
+    final controller = tester.widget<quill.QuillEditor>(editor).controller;
+    controller.replaceText(
+      0,
+      controller.document.length - 1,
+      '补全失败后需要草稿保护的新内容',
+      const TextSelection.collapsed(offset: 14),
+    );
+    await tester.pump();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+
+    // 保存因补全失败中止
+    expect(mockDatabase.lastUpdatedQuote, isNull);
+
+    // 用户不再输入，推进超过 2 秒草稿防抖周期后应自动写入草稿
+    await tester.pump(const Duration(seconds: 3));
+    await tester.runAsync(() => DraftService().waitForIdleForTesting());
+    await tester.pump();
+    await tester.runAsync(() => DraftService().waitForIdleForTesting());
+    await tester.pump();
+
+    final savedDraft =
+        await tester.runAsync(() => DraftService().getLatestDraft());
+    expect(savedDraft, isNotNull);
+    expect(savedDraft!['plainText'], equals('补全失败后需要草稿保护的新内容'));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.runAsync(() => DraftService().deleteAllDrafts());
   });
 }

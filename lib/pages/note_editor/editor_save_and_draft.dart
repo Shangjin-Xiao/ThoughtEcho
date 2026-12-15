@@ -396,6 +396,7 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
         AppSnackBar.warning(context, l10n.loadingDataPleaseWait);
         _editorState.draftLoaded = true;
         _resetSaveUiAfterFailure();
+        _onDraftChanged();
         return false;
       }
     }

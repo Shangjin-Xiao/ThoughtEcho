@@ -829,9 +829,12 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       if (fullQuote != null && mounted) {
         _recordDialogPerfStateChange('fullQuoteLoaded');
         _controller.hydrateFromQuote(fullQuote);
-        if (fullQuote.categoryId != null) {
+        if (_controller.selectedCategory == null &&
+            fullQuote.categoryId != null) {
           final category = await db.getTagById(fullQuote.categoryId!);
-          if (category != null && mounted) {
+          if (category != null &&
+              mounted &&
+              _controller.selectedCategory == null) {
             _controller.selectedCategory = category;
           }
         }
