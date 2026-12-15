@@ -140,6 +140,9 @@ class _FakeSmartPushService extends ChangeNotifier implements SmartPushService {
 class _FakeChatSessionService extends ChangeNotifier
     implements ChatSessionService {
   @override
+  VoidCallback? onLocalDataChanged;
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 

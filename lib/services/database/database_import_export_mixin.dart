@@ -119,8 +119,16 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
           database: database,
         );
 
-        // 2. 仅加载变更子集，批量刷新 media_references（含删除旧引用与写入新引用）
+        // 2. 仅加载变更子集，批量刷新 media_references（含删除旧引用与写入新引用），
+        //    同时按需补全缺失的 day_period 并触发旧中文 weather/day_period 键迁移
         final changedQuotes = <Quote>[];
+        final idsNeedingDayPeriodPatch = <String>[];
+        var needsLegacyWeatherMigration = false;
+        var needsLegacyDayPeriodMigration = false;
+        final legacyWeatherLabels =
+            WeatherService.legacyWeatherKeyToLabel.values.toSet();
+        final legacyDayPeriodLabels =
+            TimeUtils.dayPeriodKeyToLabel.values.toSet();
         const chunkSize = 400;
         for (var i = 0; i < effectiveUpsertedIds.length; i += chunkSize) {
           final end = (i + chunkSize < effectiveUpsertedIds.length)
@@ -129,22 +137,69 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
           final idChunk = effectiveUpsertedIds.sublist(i, end);
           final placeholders = List.filled(idChunk.length, '?').join(',');
           final rows = await database.rawQuery(
-            'SELECT id, content, date, delta_content FROM quotes '
-            'WHERE id IN ($placeholders)',
+            'SELECT id, content, date, delta_content, day_period, weather '
+            'FROM quotes WHERE id IN ($placeholders)',
             idChunk,
           );
           for (final row in rows) {
             final id = row['id'] as String?;
             if (id == null || id.isEmpty) continue;
+            final date = (row['date'] as String?) ?? '';
+            final dayPeriod = row['day_period'] as String?;
+            final weather = row['weather'] as String?;
+            if ((dayPeriod == null || dayPeriod.isEmpty) && date.isNotEmpty) {
+              idsNeedingDayPeriodPatch.add(id);
+            } else if (dayPeriod != null &&
+                legacyDayPeriodLabels.contains(dayPeriod)) {
+              needsLegacyDayPeriodMigration = true;
+            }
+            if (weather != null && legacyWeatherLabels.contains(weather)) {
+              needsLegacyWeatherMigration = true;
+            }
             changedQuotes.add(
               Quote(
                 id: id,
                 content: (row['content'] as String?) ?? '',
-                date: (row['date'] as String?) ?? '',
+                date: date,
                 deltaContent: row['delta_content'] as String?,
               ),
             );
           }
+        }
+
+        if (idsNeedingDayPeriodPatch.isNotEmpty) {
+          for (var i = 0; i < idsNeedingDayPeriodPatch.length; i += chunkSize) {
+            final end = (i + chunkSize < idsNeedingDayPeriodPatch.length)
+                ? i + chunkSize
+                : idsNeedingDayPeriodPatch.length;
+            final idChunk = idsNeedingDayPeriodPatch.sublist(i, end);
+            final placeholders = List.filled(idChunk.length, '?').join(',');
+            await database.rawUpdate(
+              '''
+              UPDATE quotes
+              SET day_period = CASE
+                WHEN CAST(strftime('%H', date) AS INTEGER) >= 5 AND CAST(strftime('%H', date) AS INTEGER) < 8 THEN 'dawn'
+                WHEN CAST(strftime('%H', date) AS INTEGER) >= 8 AND CAST(strftime('%H', date) AS INTEGER) < 12 THEN 'morning'
+                WHEN CAST(strftime('%H', date) AS INTEGER) >= 12 AND CAST(strftime('%H', date) AS INTEGER) < 17 THEN 'afternoon'
+                WHEN CAST(strftime('%H', date) AS INTEGER) >= 17 AND CAST(strftime('%H', date) AS INTEGER) < 20 THEN 'dusk'
+                WHEN CAST(strftime('%H', date) AS INTEGER) >= 20 AND CAST(strftime('%H', date) AS INTEGER) < 23 THEN 'evening'
+                ELSE 'midnight'
+              END
+              WHERE id IN ($placeholders)
+                AND (day_period IS NULL OR day_period = '')
+                AND date IS NOT NULL
+                AND date != ''
+                AND strftime('%H', date) IS NOT NULL
+              ''',
+              idChunk,
+            );
+          }
+        }
+        if (needsLegacyWeatherMigration) {
+          await migrateWeatherToKey();
+        }
+        if (needsLegacyDayPeriodMigration) {
+          await migrateDayPeriodToKey();
         }
 
         if (changedQuotes.isNotEmpty) {

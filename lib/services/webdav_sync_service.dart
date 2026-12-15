@@ -742,8 +742,8 @@ class WebDAVSyncService extends ChangeNotifier {
   Future<void> _clearStagedUpload() async {
     try {
       final dir = await _getStagedUploadDirectory();
-      if (await dir.exists()) {
-        await dir.delete(recursive: true);
+      if (dir.existsSync()) {
+        dir.deleteSync(recursive: true);
       }
     } catch (e) {
       logDebug('清理 WebDAV 暂存同步包跳过: $e', source: 'WebDAVSyncService');
