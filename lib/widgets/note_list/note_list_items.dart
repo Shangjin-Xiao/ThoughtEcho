@@ -8,14 +8,6 @@ const double _loadMoreFooterHeight = 80.0;
 /// 选择态底部浮栏为列表预留的滚动净空，避免末尾笔记在底部安全区为 0 时被遮挡。
 const double _selectionBottomBarClearance = 96.0;
 
-/// 卡片长按进入多选仅响应触控/手写笔，避免在桌面端与 [AppScrollBehavior] 的鼠标拖拽滚动抢占手势竞技场。
-const Set<PointerDeviceKind> _touchLongPressDevices = {
-  PointerDeviceKind.touch,
-  PointerDeviceKind.stylus,
-  PointerDeviceKind.invertedStylus,
-  PointerDeviceKind.unknown,
-};
-
 /// List building, search, and item rendering for NoteListViewState.
 extension _NoteListItemsExtension on NoteListViewState {
   Widget _buildNoteListView(BuildContext context) {
@@ -757,7 +749,7 @@ extension _NoteListItemsExtension on NoteListViewState {
                   : null,
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
-                supportedDevices: _touchLongPressDevices,
+                supportedDevices: quoteCardTouchLongPressDevices,
                 onLongPress:
                     selectionMode ? null : () => _enterSelectionMode(quoteId),
                 child: Stack(
@@ -929,25 +921,13 @@ extension _NoteListItemsExtension on NoteListViewState {
         final bool requiresAlignment = QuoteItemWidget.needsExpansionFor(quote);
 
         if (!expanded && requiresAlignment) {
-          final waitDuration = QuoteItemWidget.expandCollapseDuration +
-              const Duration(milliseconds: 80);
-          Future.delayed(waitDuration, () {
-            if (!mounted) return;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (!mounted) return;
-              final dynamicIndex = _quotes.indexWhere((q) => q.id == quoteId);
-              final targetIndex = dynamicIndex != -1 ? dynamicIndex : index;
-              unawaited(
-                _positionAndAlignQuote(
-                  quoteId,
-                  targetIndex,
-                  forceAlignToTop: false,
-                ),
-              );
-            });
-          });
+          _scheduleCollapseAlignmentFallback(quoteId, index);
+        } else {
+          _collapseAlignmentFallbackTimers.remove(quoteId)?.cancel();
         }
       },
+      onCollapseCompleted: () =>
+          _handleCollapseAlignmentCompleted(quoteId, index),
       onEdit: () => widget.onEdit(quote),
       // 折叠动画播完后才真正删除：时序由 [NoteItemMotion] 的完成
       // 回调驱动，不再用挂钟定时器猜动画什么时候结束。
@@ -985,6 +965,43 @@ extension _NoteListItemsExtension on NoteListViewState {
       foldGuideKey: foldGuideKey,
     );
     return built;
+  }
+
+  void _scheduleCollapseAlignmentFallback(String quoteId, int fallbackIndex) {
+    _collapseAlignmentFallbackTimers.remove(quoteId)?.cancel();
+    // 正常路径由 QuoteItemWidget.onCollapseCompleted 精准触发；
+    // 仅保留超时兜底，防止列表项在动画期间滑出卸载导致回调未到达。
+    final fallbackDelay = QuoteItemWidget.expandCollapseDuration +
+        const Duration(milliseconds: 200);
+    _collapseAlignmentFallbackTimers[quoteId] = Timer(fallbackDelay, () {
+      _collapseAlignmentFallbackTimers.remove(quoteId);
+      _runCollapseAlignment(quoteId, fallbackIndex);
+    });
+  }
+
+  void _handleCollapseAlignmentCompleted(String quoteId, int fallbackIndex) {
+    final fallbackTimer = _collapseAlignmentFallbackTimers.remove(quoteId);
+    if (fallbackTimer == null) {
+      return;
+    }
+    fallbackTimer.cancel();
+    _runCollapseAlignment(quoteId, fallbackIndex);
+  }
+
+  void _runCollapseAlignment(String quoteId, int fallbackIndex) {
+    if (!mounted || (_expandedItems[quoteId] ?? false)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || (_expandedItems[quoteId] ?? false)) return;
+      final dynamicIndex = _quotes.indexWhere((q) => q.id == quoteId);
+      final targetIndex = dynamicIndex != -1 ? dynamicIndex : fallbackIndex;
+      unawaited(
+        _positionAndAlignQuote(
+          quoteId,
+          targetIndex,
+          forceAlignToTop: false,
+        ),
+      );
+    });
   }
 
   void _updatePlainKeepAliveWindow({bool force = false}) {

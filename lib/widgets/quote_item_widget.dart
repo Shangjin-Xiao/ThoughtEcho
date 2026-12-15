@@ -1,8 +1,9 @@
 import 'dart:collection';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderAnimatedSize;
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
@@ -46,6 +47,7 @@ class QuoteItemWidget extends StatefulWidget {
   final Map<String, NoteTag> tagMap;
   final bool isExpanded;
   final Function(bool) onToggleExpanded;
+  final VoidCallback? onCollapseCompleted;
   final Function() onEdit;
   final Function() onDelete;
   final Function() onAskAI;
@@ -103,6 +105,7 @@ class QuoteItemWidget extends StatefulWidget {
     required this.tagMap,
     required this.isExpanded,
     required this.onToggleExpanded,
+    this.onCollapseCompleted,
     required this.onEdit,
     required this.onDelete,
     required this.onAskAI,
@@ -135,7 +138,37 @@ class QuoteItemWidget extends StatefulWidget {
   // 动画优化：缩短时长以提升"干脆"感，同时保持缓动曲线的丝滑
   static const Duration expandCollapseDuration = Duration(milliseconds: 170);
   static const Duration _fadeDuration = Duration(milliseconds: 130);
+  static const Duration _shellDecorationDuration = Duration(milliseconds: 200);
+  static const Duration _badgeSelectionDuration = Duration(milliseconds: 180);
+  static const Duration _doubleTapDuration = Duration(milliseconds: 240);
   static const Curve _expandCurve = Curves.easeOutCubic;
+
+  /// 供测试验证三路独立动效状态与惰性控制器分配（无运行期开销）。
+  @visibleForTesting
+  static ({
+    bool isHeightAnimating,
+    bool isShellAnimating,
+    bool isBadgeAnimating,
+    bool isDoubleTapAnimating,
+    double doubleTapScale,
+    double doubleTapHighlightOpacity,
+    bool hasAnyController,
+  }) debugMotionStateOf(State state) {
+    final cardState = state as _QuoteItemWidgetState;
+    return (
+      isHeightAnimating: cardState._heightController?.isAnimating ?? false,
+      isShellAnimating: cardState._shellController?.isAnimating ?? false,
+      isBadgeAnimating: cardState._badgeController?.isAnimating ?? false,
+      isDoubleTapAnimating:
+          cardState._doubleTapController?.isAnimating ?? false,
+      doubleTapScale: cardState._scaleAnimation?.value ?? 1.0,
+      doubleTapHighlightOpacity: cardState._highlightProgress?.value ?? 0.0,
+      hasAnyController: cardState._doubleTapController != null ||
+          cardState._heightController != null ||
+          cardState._shellController != null ||
+          cardState._badgeController != null,
+    );
+  }
 
   // 优化：缓存计算结果，避免重复计算
   static final Map<String, bool> _expansionCache = <String, bool>{};
@@ -576,43 +609,48 @@ class QuoteItemWidget extends StatefulWidget {
 }
 
 class _QuoteItemWidgetState extends State<QuoteItemWidget>
-    with SingleTickerProviderStateMixin {
-  /// 双击反馈的动画机件**按需创建**。
-  ///
-  /// 它此前在 `initState` 里无条件建出来：每张卡片一个 `AnimationController`、
-  /// 两条 `TweenSequence`（各 2 段 + `CurveTween`），外加正文外面常驻一层
-  /// `AnimatedBuilder` + `Transform.scale`。而绝大多数卡片从挂载到销毁都不会被
-  /// 双击一次 —— 首滑一次要建三十多张新卡，这些全是白付的挂载成本。
-  ///
-  /// 第一次双击时再建，并借那次 `setState` 把 `AnimatedBuilder` 插进树里。
+    with TickerProviderStateMixin {
+  /// 四路动画控制器全部按需惰性创建：静态卡片零 Ticker、零常驻控制器。
+  /// 1. 双击缩放与高亮反馈（240ms）
   AnimationController? _doubleTapController;
   Animation<double>? _scaleAnimation;
   Animation<double>? _highlightProgress;
 
-  /// 正文尺寸折叠/展开过渡态守卫。
-  ///
-  /// 遵循 `lib/widgets/AGENTS.md` 规范：静态卡片一律不挂动画机件。
-  /// 仅在双击或外部驱动展开/收起过渡期间挂载 [AnimatedSize]（并同步维持动画外壳以防
-  /// 根壳类型切换销毁 [RenderAnimatedSize]），动画完成触发 [onEnd] 或无补间兜底后
-  /// 复位并卸载，消除静态展示与列表滑动时的持续布局与 Ticker 开销。
-  bool _isSizeTransitionActive = false;
-  int _sizeTransitionToken = 0;
-  GlobalKey? _animatedSizeKey;
+  /// 2. 正文展开/收起高度补间（170ms）
+  AnimationController? _heightController;
+  Animation<double>? _heightAnimation;
+  _RenderQuoteContentMotion? _contentMotionRenderObject;
+  bool _pendingCollapseCompletion = false;
 
-  bool get _isAnimatedSizeAnimating {
-    final renderObject = _animatedSizeKey?.currentContext?.findRenderObject();
-    return renderObject is RenderAnimatedSize && renderObject.isAnimating;
+  /// 3. 卡片外壳装饰过渡（200ms，仅驱动外壳 RenderObject 重绘，不触发子树 build/layout）
+  AnimationController? _shellController;
+  BoxDecoration? _lastCardDecoration;
+  BoxDecoration? _shellBeginDecoration;
+  BoxDecoration? _shellEndDecoration;
+  bool _pendingShellAnimation = false;
+  double _badgeVisibilityBegin = 0.0;
+  double _badgeVisibilityEnd = 0.0;
+
+  /// 4. 多选勾选徽章选中态过渡（180ms，仅在单卡选中态翻转时惰性创建）
+  AnimationController? _badgeController;
+  Animation<double>? _badgeScaleAnimation;
+  Animation<double>? _badgeOpacityAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+    _badgeVisibilityBegin = widget.selectionMode ? 1.0 : 0.0;
+    _badgeVisibilityEnd = _badgeVisibilityBegin;
   }
 
-  bool get _isDoubleTapAnimating => _doubleTapController?.isAnimating ?? false;
-
-  void _ensureDoubleTapController() {
-    if (_doubleTapController != null) return;
+  AnimationController _ensureDoubleTapController() {
+    final existing = _doubleTapController;
+    if (existing != null) return existing;
 
     final controller = AnimationController(
-      duration: const Duration(milliseconds: 240),
+      duration: QuoteItemWidget._doubleTapDuration,
       vsync: this,
-    )..addStatusListener(_handleDoubleTapStatusChanged);
+    );
     _doubleTapController = controller;
 
     _scaleAnimation = TweenSequence<double>([
@@ -648,67 +686,173 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
         weight: 40,
       ),
     ]).animate(controller);
+
+    return controller;
   }
 
-  void _handleDoubleTapStatusChanged(AnimationStatus status) {
+  AnimationController _ensureHeightController() {
+    final existing = _heightController;
+    if (existing != null) return existing;
+
+    final controller = AnimationController(
+      duration: QuoteItemWidget.expandCollapseDuration,
+      vsync: this,
+    )..addStatusListener(_handleHeightStatusChanged);
+    _heightController = controller;
+    _heightAnimation = CurvedAnimation(
+      parent: controller,
+      curve: QuoteItemWidget._expandCurve,
+    );
+    return controller;
+  }
+
+  AnimationController _ensureShellController() {
+    final existing = _shellController;
+    if (existing != null) return existing;
+
+    final controller = AnimationController(
+      duration: QuoteItemWidget._shellDecorationDuration,
+      vsync: this,
+    );
+    _shellController = controller;
+    return controller;
+  }
+
+  AnimationController _ensureBadgeController({required double initialValue}) {
+    final existing = _badgeController;
+    if (existing != null) return existing;
+
+    final controller = AnimationController(
+      duration: QuoteItemWidget._badgeSelectionDuration,
+      value: initialValue,
+      vsync: this,
+    );
+    _badgeController = controller;
+    final curved = CurvedAnimation(
+      parent: controller,
+      curve: Curves.easeOutBack,
+      reverseCurve: Curves.easeIn,
+    );
+    _badgeScaleAnimation = Tween<double>(begin: 0.6, end: 1.0).animate(curved);
+    _badgeOpacityAnimation = CurvedAnimation(
+      parent: controller,
+      curve: Curves.easeOut,
+      reverseCurve: Curves.easeIn,
+    );
+    return controller;
+  }
+
+  double _currentBadgeVisibility() {
+    final controller = _shellController;
+    if (controller == null || !controller.isAnimating) {
+      return _badgeVisibilityEnd;
+    }
+    return ui.lerpDouble(
+          _badgeVisibilityBegin,
+          _badgeVisibilityEnd,
+          controller.value,
+        ) ??
+        _badgeVisibilityEnd;
+  }
+
+  BoxDecoration _currentEffectiveShellDecoration(BoxDecoration fallback) {
+    final controller = _shellController;
+    if (controller != null &&
+        controller.isAnimating &&
+        _shellBeginDecoration != null &&
+        _shellEndDecoration != null) {
+      return BoxDecoration.lerp(
+            _shellBeginDecoration,
+            _shellEndDecoration,
+            controller.value,
+          ) ??
+          fallback;
+    }
+    return fallback;
+  }
+
+  void _handleContentMotionRenderObjectChanged(
+    _RenderQuoteContentMotion? renderObject,
+  ) {
+    _contentMotionRenderObject = renderObject;
+  }
+
+  void _handleHeightStatusChanged(AnimationStatus status) {
     if (status != AnimationStatus.completed) return;
-    // 双击反馈时长（240ms）晚于 AnimatedSwitcher 淡出时长（130ms）：
-    // 若此时并未启动或维持任何尺寸补间（例如展开前后高度一致或连续重排提前终止），
-    // 则在帧后安全回收过渡守卫，避免仅依赖 onEnd 导致 AnimatedSize 常驻。
-    _schedulePostFrameIdleCleanup(_sizeTransitionToken);
+    _contentMotionRenderObject?.endHeightTween();
+    _notifyCollapseCompletedIfPending();
   }
 
-  void _schedulePostFrameIdleCleanup(int token) {
+  void _handleHeightTweenNoOp() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          !_isSizeTransitionActive ||
-          _sizeTransitionToken != token) {
-        return;
-      }
-      if (!_isAnimatedSizeAnimating && !_isDoubleTapAnimating) {
-        setState(() {
-          _isSizeTransitionActive = false;
-        });
-      }
+      if (!mounted) return;
+      _heightController?.stop();
+      _contentMotionRenderObject?.endHeightTween();
+      _notifyCollapseCompletedIfPending();
     });
   }
 
-  void _scheduleNoOpTransitionCleanup({
-    required int token,
-    required bool previousExpanded,
-  }) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          !_isSizeTransitionActive ||
-          _sizeTransitionToken != token) {
-        return;
-      }
-      if (widget.isExpanded == previousExpanded && !_isAnimatedSizeAnimating) {
-        setState(() {
-          _isSizeTransitionActive = false;
-        });
-      }
-    });
+  void _notifyCollapseCompletedIfPending() {
+    if (!_pendingCollapseCompletion) return;
+    _pendingCollapseCompletion = false;
+    if (mounted && !widget.isExpanded) {
+      widget.onCollapseCompleted?.call();
+    }
   }
 
   @override
   void didUpdateWidget(QuoteItemWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.isExpanded != widget.isExpanded) {
-      if (!_isSizeTransitionActive) {
-        final token = ++_sizeTransitionToken;
-        _isSizeTransitionActive = true;
-        _schedulePostFrameIdleCleanup(token);
+    final bool expandedChanged = oldWidget.isExpanded != widget.isExpanded;
+    final bool selectionModeChanged =
+        oldWidget.selectionMode != widget.selectionMode;
+    final bool selectedChanged = oldWidget.isSelected != widget.isSelected;
+
+    if (expandedChanged || selectionModeChanged || selectedChanged) {
+      _pendingShellAnimation = true;
+    }
+
+    if (selectionModeChanged) {
+      _badgeVisibilityBegin = _currentBadgeVisibility();
+      _badgeVisibilityEnd = widget.selectionMode ? 1.0 : 0.0;
+    }
+
+    if (selectedChanged && (widget.selectionMode || oldWidget.selectionMode)) {
+      final badgeController = _ensureBadgeController(
+        initialValue: oldWidget.isSelected ? 1.0 : 0.0,
+      );
+      if (widget.isSelected) {
+        badgeController.forward();
       } else {
-        _schedulePostFrameIdleCleanup(_sizeTransitionToken);
+        badgeController.reverse();
+      }
+    }
+
+    if (expandedChanged) {
+      _pendingCollapseCompletion = !widget.isExpanded;
+      final renderObject = _contentMotionRenderObject;
+      if (renderObject != null && renderObject.hasSize) {
+        final double startHeight = renderObject.size.height;
+        final controller = _ensureHeightController();
+        renderObject
+          ..heightAnimation = _heightAnimation
+          ..beginHeightTween(startHeight);
+        controller.forward(from: 0.0);
+      } else if (_pendingCollapseCompletion) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _notifyCollapseCompletedIfPending();
+        });
       }
     }
   }
 
   @override
   void dispose() {
+    _contentMotionRenderObject = null;
     _doubleTapController?.dispose();
-    _isSizeTransitionActive = false;
+    _heightController?.dispose();
+    _shellController?.dispose();
+    _badgeController?.dispose();
     super.dispose();
   }
 
@@ -743,52 +887,19 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
       return;
     }
 
-    final controller = _doubleTapController;
-    if (controller == null) {
-      // 这张卡片第一次被双击：现在才建动画机件，并借这次 setState 把
-      // AnimatedBuilder 插进树里（见 [_ensureDoubleTapController]）。
-      _ensureDoubleTapController();
-      _doubleTapController!.forward(from: 0.0);
-    } else {
-      controller.stop();
-      controller.forward(from: 0.0);
-    }
+    final controller = _ensureDoubleTapController();
+    _contentMotionRenderObject?.updateDoubleTapAnimations(
+      listenable: controller,
+      scaleAnimation: _scaleAnimation,
+      highlightProgress: _highlightProgress,
+    );
+    controller.stop();
+    controller.forward(from: 0.0);
 
     Feedback.forTap(context);
 
-    final token = ++_sizeTransitionToken;
-    if (_isSizeTransitionActive) {
-      // 正在过渡中再次双击：AnimatedSize 已挂载，直接应用反向状态以平滑过渡
-      if (controller == null) {
-        setState(() {});
-      }
-      final previousExpanded = widget.isExpanded;
-      widget.onToggleExpanded(!isExpanded);
-      _scheduleNoOpTransitionCleanup(
-        token: token,
-        previousExpanded: previousExpanded,
-      );
-    } else {
-      // 第一阶段：激活过渡守卫挂载 AnimatedSize（并同步切入动画外壳），捕获起始尺寸
-      setState(() {
-        _isSizeTransitionActive = true;
-      });
-      // 第二阶段：在下一帧应用展开/收起状态，触发平滑尺寸过渡
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted ||
-            !_isSizeTransitionActive ||
-            _sizeTransitionToken != token) {
-          return;
-        }
-        final previousExpanded = widget.isExpanded;
-        widget.onToggleExpanded(!isExpanded);
-        // 安全兜底：如果外部未响应展开状态变更，在下一帧安全复位守卫
-        _scheduleNoOpTransitionCleanup(
-          token: token,
-          previousExpanded: previousExpanded,
-        );
-      });
-    }
+    // 常驻动效代理已持有当前真实渲染高度，当帧直接驱动目标展开态，零帧启动延迟。
+    widget.onToggleExpanded(!isExpanded);
   }
 
   bool _needsExpansionForLayout(
@@ -871,6 +982,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
 
     final contentChild = _buildQuoteContentStack(
       canToggle: canToggle,
+      keepColumnTopology: canToggle && sourceLine == null,
       quote: quote,
       showFullContent: showFullContent,
       needsExpansion: needsExpansion,
@@ -886,7 +998,6 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     final animatedContent = _buildAnimatedQuoteContent(
       innerTheme: innerTheme,
       child: contentChild,
-      canToggle: canToggle,
     );
 
     return Padding(
@@ -1014,6 +1125,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     required bool textTruncated,
     required bool isExpanded,
     required bool canToggle,
+    required bool keepColumnTopology,
     required TextStyle? contentStyle,
     required ThemeData innerTheme,
     required AppLocalizations l10n,
@@ -1049,8 +1161,8 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
             duration: QuoteItemWidget._fadeDuration,
             switchInCurve: Curves.easeOut,
             switchOutCurve: Curves.easeIn,
-            layoutBuilder: (currentChild, previousChildren) => Stack(
-              clipBehavior: Clip.none,
+            layoutBuilder: (currentChild, previousChildren) =>
+                _CurrentChildSizedStack(
               children: [
                 ...previousChildren,
                 if (currentChild != null) currentChild,
@@ -1064,36 +1176,30 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
       ],
     );
 
-    // 提示行只给**正文真的被截断**的卡片，而且画在正文下面，不压在正文上。
-    //
-    // 这两点都是有来由的：
-    //
-    // - 「有媒体就一律可展开」（见 `QuoteContent._hasCollapsibleMedia`）会让短
-    //   笔记、纯图笔记也拿到展开入口，可它们的正文一个字都没少。提示按「可展开」
-    //   画，遮的就是完好的内容，说的「还有全文」也不存在。
-    // - 正文现在按整行截断（见 `CollapsedRichTextMetrics.plan`），盒底不再留半行
-    //   残字，也就不需要一条模糊带去糊住它。原来那条 `BackdropFilter` 每张折叠卡
-    //   一个，去掉之后连它的合成开销一起省了。
-    if (isExpanded || !textTruncated) return content;
+    // 无出处的可展开卡片恒定保持 Column 拓扑（槽位 0 固定承载正文 Stack，
+    // 槽位 1 按需挂载折叠提示），彻底消除展开/收起时 Column 与 Stack 互换
+    // 导致的正文子树与 QuillEditor 卸载重建。
+    if (!keepColumnTopology) return content;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         content,
-        Padding(
-          padding: const EdgeInsets.only(top: 2),
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: Text(
-              l10n.doubleTapToViewFull,
-              style: innerTheme.textTheme.labelSmall?.copyWith(
-                color: innerTheme.colorScheme.onSurfaceVariant
-                    .withValues(alpha: 0.8),
+        if (!isExpanded && textTruncated)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: Text(
+                l10n.doubleTapToViewFull,
+                style: innerTheme.textTheme.labelSmall?.copyWith(
+                  color: innerTheme.colorScheme.onSurfaceVariant
+                      .withValues(alpha: 0.8),
+                ),
               ),
             ),
           ),
-        ),
       ],
     );
   }
@@ -1101,118 +1207,27 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
   Widget _buildAnimatedQuoteContent({
     required ThemeData innerTheme,
     required Widget child,
-    required bool canToggle,
   }) {
-    final controller = _doubleTapController;
-    final Widget content = controller == null
-        ? child
-        : _buildDoubleTapFeedback(
-            innerTheme: innerTheme,
-            controller: controller,
-            scaleAnimation: _scaleAnimation!,
-            highlightProgress: _highlightProgress!,
-            child: child,
-          );
+    final brightness = innerTheme.brightness;
+    final overlayStrength = brightness == Brightness.dark ? 0.12 : 0.05;
+    final highlightBaseColor = brightness == Brightness.dark
+        ? innerTheme.colorScheme.onSurface
+        : innerTheme.colorScheme.surfaceContainerLowest;
 
-    if (!_isSizeTransitionActive || !canToggle) {
-      if (_isSizeTransitionActive && !canToggle) {
-        final token = _sizeTransitionToken;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted ||
-              !_isSizeTransitionActive ||
-              _sizeTransitionToken != token) {
-            return;
-          }
-          setState(() {
-            _isSizeTransitionActive = false;
-          });
-        });
-      }
-      // 未处于过渡态或不可展开的卡片直接返回静态 RepaintBoundary 隔离内容；
-      // 避免静态卡片与列表滑动时底层 RenderAnimatedSize 常驻导致的持续尺寸对比与 Ticker 开销。
-      return RepaintBoundary(child: content);
-    }
-
-    return AnimatedSize(
-      key: _animatedSizeKey ??= GlobalKey(),
-      duration: QuoteItemWidget.expandCollapseDuration,
-      curve: QuoteItemWidget._expandCurve,
-      alignment: Alignment.topLeft,
-      clipBehavior: Clip.none,
-      onEnd: _handleSizeTransitionEnd,
-      child: RepaintBoundary(child: content),
-    );
-  }
-
-  void _handleSizeTransitionEnd() {
-    if (!mounted || !_isSizeTransitionActive) return;
-    final token = _sizeTransitionToken;
-    // 延后到本帧 build/layout 之后再判读 _isAnimatedSizeAnimating：
-    // Ticker 完成回调触发在 handleBeginFrame，若同帧 AnimatedSwitcher 刚卸载旧子项并触发
-    // 新一轮尺寸补间，performLayout 会在本帧重新启动 controller；帧后检查可避免提前卸载。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          !_isSizeTransitionActive ||
-          _sizeTransitionToken != token) {
-        return;
-      }
-      if (_isAnimatedSizeAnimating) return;
-      setState(() {
-        _isSizeTransitionActive = false;
-      });
-    });
-  }
-
-  /// 三个动画对象由 [_ensureDoubleTapController] 一次性建出，调用方传进来，
-  /// 这里就不必再对字段做强制解包。
-  Widget _buildDoubleTapFeedback({
-    required ThemeData innerTheme,
-    required AnimationController controller,
-    required Animation<double> scaleAnimation,
-    required Animation<double> highlightProgress,
-    required Widget child,
-  }) {
-    return AnimatedBuilder(
-      animation: controller,
-      child: RepaintBoundary(child: child),
-      builder: (context, child) {
-        final highlightOpacity = highlightProgress.value;
-        final brightness = innerTheme.brightness;
-        final overlayStrength = brightness == Brightness.dark ? 0.12 : 0.05;
-
-        return Transform.scale(
-          scale: scaleAnimation.value,
-          alignment: Alignment.topLeft,
-          child: highlightOpacity > 0
-              ? Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    child!,
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: ExcludeSemantics(
-                          child: DecoratedBox(
-                            key: const ValueKey(
-                              'quote_item.double_tap_overlay',
-                            ),
-                            decoration: BoxDecoration(
-                              color: (brightness == Brightness.dark
-                                      ? innerTheme.colorScheme.onSurface
-                                      : innerTheme
-                                          .colorScheme.surfaceContainerLowest)
-                                  .withValues(
-                                alpha: overlayStrength * highlightOpacity,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                )
-              : child!,
-        );
-      },
+    // 常驻单子节点动效代理层：静止态纯透传（零合成层、零常驻 Ticker），
+    // 过渡期直接驱动高度裁切、左上角缩放与双击高亮，避免任何包装层切换重挂载。
+    return RepaintBoundary(
+      child: _QuoteContentMotion(
+        heightAnimation: _heightAnimation,
+        doubleTapListenable: _doubleTapController,
+        scaleAnimation: _scaleAnimation,
+        highlightProgress: _highlightProgress,
+        highlightBaseColor: highlightBaseColor,
+        highlightStrength: overlayStrength,
+        onNoOpHeightTween: _handleHeightTweenNoOp,
+        onRenderObjectChanged: _handleContentMotionRenderObjectChanged,
+        child: child,
+      ),
     );
   }
 
@@ -1913,7 +1928,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
                       theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
                   width: 2,
                 )
-              : Border.all(color: Colors.transparent, width: 2),
+              : Border.all(color: const Color(0x00000000), width: 2),
       boxShadow: cardShadowsDisabled
           ? const <BoxShadow>[]
           : isSelectedInSelectionMode
@@ -2144,126 +2159,961 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
         },
       ),
     );
-    // 纸张横线纹理**不在这一层**：它只画在正文块上（见 _buildQuoteContentSection），
-    // 铺满整张卡会穿过头部元信息、图片和按钮行。这层保持纯壳，
-    // 折叠态卡片的 RepaintBoundary 缓存收益也就不受影响。
-    // 过渡态激活期间同步维持 AnimatedContainer 外壳，防止阶段二切换 isExpanded 时
-    // 根壳在 RepaintBoundary 与 AnimatedContainer 间互换导致整棵子树销毁重建、
-    // 丢失阶段一捕获的起始尺寸与 onEnd 完成回调。
-    final shouldAnimateCardShell =
-        widget.selectionMode || isExpanded || _isSizeTransitionActive;
-    final Widget card;
-    if (shouldAnimateCardShell) {
-      final animatedShell = AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
+    if (_pendingShellAnimation) {
+      _pendingShellAnimation = false;
+      final previousDecoration = _lastCardDecoration;
+      if ((previousDecoration != null &&
+              previousDecoration != cardDecoration) ||
+          _badgeVisibilityBegin != _badgeVisibilityEnd) {
+        _shellBeginDecoration = _currentEffectiveShellDecoration(
+          previousDecoration ?? cardDecoration,
+        );
+        _shellEndDecoration = cardDecoration;
+        final shellController = _ensureShellController();
+        shellController.forward(from: 0.0);
+      }
+    } else if (_shellController != null && _shellController!.isAnimating) {
+      _shellEndDecoration = cardDecoration;
+    }
+    _lastCardDecoration = cardDecoration;
+
+    // 根部恒定保持 RepaintBoundary -> _QuoteCardShell 拓扑，
+    // 消除展开/多选切换时的三态外壳无键替换，并在绘制层原位渲染多选勾选徽章。
+    return RepaintBoundary(
+      child: _QuoteCardShell(
         margin: cardMargin,
         decoration: cardDecoration,
-        child: RepaintBoundary(
-          child: cardChild,
-        ),
-      );
-      if (!widget.selectionMode) return animatedShell;
-      // 勾选徽章只在选择态挂载，跨在卡片右上圆角上：圆角区域本就留白，
-      // 不会压住头部的日期 / 位置 / 天气，也不改变卡片自身的尺寸与布局。
-      card = Stack(
-        clipBehavior: Clip.none,
-        children: [
-          animatedShell,
-          Positioned(
-            top: (cardMargin.top - _selectionBadgeOverhang)
-                .clamp(0.0, double.infinity),
-            right: cardMargin.right - _selectionBadgeOverhang,
-            child: _SelectionCheckBadge(
-              selected: widget.isSelected,
-              cardColor: cardColor,
-            ),
-          ),
-        ],
-      );
-    } else {
-      // 性能优化（第一步）：折叠态静态卡片用 RepaintBoundary 隔离绘制。
-      // 卡片阴影（BoxShadow 高斯模糊）与渐变属于静态像素，套重绘边界后
-      // 其栅格结果可被缓存，滚动时仅做位移合成，避免每帧重新栅格化阴影。
-      // 展开/选择态在 AnimatedContainer 的 child 处额外包裹 RepaintBoundary，
-      // 隔离外壳补间动画对内部复杂富文本/图片子树的重绘影响，
-      // 并避免在 AnimatedContainer 外层重复嵌套 RepaintBoundary 增加合成与显存开销。
-      card = RepaintBoundary(
-        child: Container(
-          margin: cardMargin,
-          decoration: cardDecoration,
-          child: cardChild,
-        ),
-      );
-    }
-
-    return card;
+        shellAnimation: _shellController,
+        shellBeginDecoration: _shellBeginDecoration,
+        shellEndDecoration: _shellEndDecoration,
+        badgeVisibilityBegin: _badgeVisibilityBegin,
+        badgeVisibilityEnd: _badgeVisibilityEnd,
+        badgeSelectedAnimation: _badgeController,
+        badgeScaleAnimation: _badgeScaleAnimation,
+        badgeOpacityAnimation: _badgeOpacityAnimation,
+        isSelected: widget.isSelected,
+        cardColor: cardColor,
+        primaryColor: theme.colorScheme.primary,
+        onPrimaryColor: theme.colorScheme.onPrimary,
+        outlineColor: theme.colorScheme.outline,
+        textDirection: Directionality.maybeOf(context) ?? TextDirection.ltr,
+        child: cardChild,
+      ),
+    );
   }
 }
 
 /// 勾选徽章探出卡片外缘的距离：徽章 22 中 6 落在外边距里，16 压在圆角留白上，
 /// 恰好不触及内容区（边框 2 + 内边距 12 + 头部 4）。
-const double _selectionBadgeOverhang = 6;
+const double _selectionBadgeOverhang = 6.0;
+const double _selectionBadgeSize = 22.0;
 
-/// 多选态卡片右上角的勾选徽章：已选为实心主色对勾，未选为轻描边空心圆。
-///
-/// 只在 `selectionMode == true` 时挂载，日常浏览态不贡献任何 element。
-class _SelectionCheckBadge extends StatelessWidget {
-  const _SelectionCheckBadge({
-    required this.selected,
+/// 常驻卡片外壳单子节点渲染代理：统一承载外边距、2px 边框内衬、装饰过渡与右上角多选徽章绘制。
+class _QuoteCardShell extends SingleChildRenderObjectWidget {
+  const _QuoteCardShell({
+    required this.margin,
+    required this.decoration,
+    required this.shellAnimation,
+    required this.shellBeginDecoration,
+    required this.shellEndDecoration,
+    required this.badgeVisibilityBegin,
+    required this.badgeVisibilityEnd,
+    required this.badgeSelectedAnimation,
+    required this.badgeScaleAnimation,
+    required this.badgeOpacityAnimation,
+    required this.isSelected,
     required this.cardColor,
+    required this.primaryColor,
+    required this.onPrimaryColor,
+    required this.outlineColor,
+    required this.textDirection,
+    required Widget super.child,
   });
 
-  static const double _size = 22;
-
-  final bool selected;
+  final EdgeInsets margin;
+  final BoxDecoration decoration;
+  final Animation<double>? shellAnimation;
+  final BoxDecoration? shellBeginDecoration;
+  final BoxDecoration? shellEndDecoration;
+  final double badgeVisibilityBegin;
+  final double badgeVisibilityEnd;
+  final Animation<double>? badgeSelectedAnimation;
+  final Animation<double>? badgeScaleAnimation;
+  final Animation<double>? badgeOpacityAnimation;
+  final bool isSelected;
   final Color cardColor;
+  final Color primaryColor;
+  final Color onPrimaryColor;
+  final Color outlineColor;
+  final TextDirection textDirection;
 
   @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return IgnorePointer(
-      child: ExcludeSemantics(
-        child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 180),
-          switchInCurve: Curves.easeOutBack,
-          switchOutCurve: Curves.easeIn,
-          transitionBuilder: (child, animation) => ScaleTransition(
-            scale: Tween<double>(begin: 0.6, end: 1).animate(animation),
-            child: FadeTransition(opacity: animation, child: child),
-          ),
-          child: selected
-              ? DecoratedBox(
-                  key: const ValueKey<bool>(true),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: colorScheme.primary,
-                    // 一圈卡片底色描边，把徽章从主色选中边框上「抠」出来。
-                    border: Border.all(color: cardColor, width: 2),
-                  ),
-                  child: SizedBox.square(
-                    dimension: _size,
-                    child: Icon(
-                      Icons.check_rounded,
-                      size: 14,
-                      color: colorScheme.onPrimary,
-                    ),
-                  ),
-                )
-              : DecoratedBox(
-                  key: const ValueKey<bool>(false),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: cardColor,
-                    border: Border.all(
-                      color: colorScheme.outline.withValues(alpha: 0.55),
-                      width: 1.5,
-                    ),
-                  ),
-                  child: const SizedBox.square(dimension: _size),
-                ),
-        ),
+  _RenderQuoteCardShell createRenderObject(BuildContext context) {
+    return _RenderQuoteCardShell(
+      margin: margin,
+      decoration: decoration,
+      shellAnimation: shellAnimation,
+      shellBeginDecoration: shellBeginDecoration,
+      shellEndDecoration: shellEndDecoration,
+      badgeVisibilityBegin: badgeVisibilityBegin,
+      badgeVisibilityEnd: badgeVisibilityEnd,
+      badgeSelectedAnimation: badgeSelectedAnimation,
+      badgeScaleAnimation: badgeScaleAnimation,
+      badgeOpacityAnimation: badgeOpacityAnimation,
+      isSelected: isSelected,
+      cardColor: cardColor,
+      primaryColor: primaryColor,
+      onPrimaryColor: onPrimaryColor,
+      outlineColor: outlineColor,
+      textDirection: textDirection,
+    );
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderQuoteCardShell renderObject,
+  ) {
+    renderObject
+      ..margin = margin
+      ..decoration = decoration
+      ..shellAnimation = shellAnimation
+      ..shellBeginDecoration = shellBeginDecoration
+      ..shellEndDecoration = shellEndDecoration
+      ..badgeVisibilityBegin = badgeVisibilityBegin
+      ..badgeVisibilityEnd = badgeVisibilityEnd
+      ..badgeSelectedAnimation = badgeSelectedAnimation
+      ..badgeScaleAnimation = badgeScaleAnimation
+      ..badgeOpacityAnimation = badgeOpacityAnimation
+      ..isSelected = isSelected
+      ..cardColor = cardColor
+      ..primaryColor = primaryColor
+      ..onPrimaryColor = onPrimaryColor
+      ..outlineColor = outlineColor
+      ..textDirection = textDirection;
+  }
+}
+
+class _RenderQuoteCardShell extends RenderProxyBox {
+  _RenderQuoteCardShell({
+    required EdgeInsets margin,
+    required BoxDecoration decoration,
+    required Animation<double>? shellAnimation,
+    required BoxDecoration? shellBeginDecoration,
+    required BoxDecoration? shellEndDecoration,
+    required double badgeVisibilityBegin,
+    required double badgeVisibilityEnd,
+    required Animation<double>? badgeSelectedAnimation,
+    required Animation<double>? badgeScaleAnimation,
+    required Animation<double>? badgeOpacityAnimation,
+    required bool isSelected,
+    required Color cardColor,
+    required Color primaryColor,
+    required Color onPrimaryColor,
+    required Color outlineColor,
+    required TextDirection textDirection,
+  })  : _margin = margin,
+        _decoration = decoration,
+        _shellAnimation = shellAnimation,
+        _shellBeginDecoration = shellBeginDecoration,
+        _shellEndDecoration = shellEndDecoration,
+        _badgeVisibilityBegin = badgeVisibilityBegin,
+        _badgeVisibilityEnd = badgeVisibilityEnd,
+        _badgeSelectedAnimation = badgeSelectedAnimation,
+        _badgeScaleAnimation = badgeScaleAnimation,
+        _badgeOpacityAnimation = badgeOpacityAnimation,
+        _isSelected = isSelected,
+        _cardColor = cardColor,
+        _primaryColor = primaryColor,
+        _onPrimaryColor = onPrimaryColor,
+        _outlineColor = outlineColor,
+        _textDirection = textDirection;
+
+  EdgeInsets _margin;
+  BoxDecoration _decoration;
+  Animation<double>? _shellAnimation;
+  BoxDecoration? _shellBeginDecoration;
+  BoxDecoration? _shellEndDecoration;
+  double _badgeVisibilityBegin;
+  double _badgeVisibilityEnd;
+  Animation<double>? _badgeSelectedAnimation;
+  Animation<double>? _badgeScaleAnimation;
+  Animation<double>? _badgeOpacityAnimation;
+  bool _isSelected;
+  Color _cardColor;
+  Color _primaryColor;
+  Color _onPrimaryColor;
+  Color _outlineColor;
+  TextDirection _textDirection;
+
+  BoxPainter? _staticPainter;
+  EdgeInsets? _cachedTotalInset;
+
+  EdgeInsets get _totalInset {
+    return _cachedTotalInset ??=
+        _margin + _decoration.padding.resolve(_textDirection);
+  }
+
+  void _invalidateTotalInset() {
+    _cachedTotalInset = null;
+  }
+
+  set margin(EdgeInsets value) {
+    if (_margin == value) return;
+    _margin = value;
+    _invalidateTotalInset();
+    markNeedsLayout();
+  }
+
+  set decoration(BoxDecoration value) {
+    if (_decoration == value) return;
+    final bool paddingChanged = _decoration.padding != value.padding;
+    _decoration = value;
+    _staticPainter?.dispose();
+    _staticPainter = null;
+    if (paddingChanged) {
+      _invalidateTotalInset();
+      markNeedsLayout();
+    } else {
+      markNeedsPaint();
+    }
+  }
+
+  set shellAnimation(Animation<double>? value) {
+    if (identical(_shellAnimation, value)) return;
+    if (attached) {
+      _shellAnimation?.removeListener(markNeedsPaint);
+    }
+    _shellAnimation = value;
+    if (attached) {
+      _shellAnimation?.addListener(markNeedsPaint);
+    }
+    markNeedsPaint();
+  }
+
+  set shellBeginDecoration(BoxDecoration? value) {
+    if (_shellBeginDecoration == value) return;
+    _shellBeginDecoration = value;
+    markNeedsPaint();
+  }
+
+  set shellEndDecoration(BoxDecoration? value) {
+    if (_shellEndDecoration == value) return;
+    _shellEndDecoration = value;
+    markNeedsPaint();
+  }
+
+  set badgeVisibilityBegin(double value) {
+    if (_badgeVisibilityBegin == value) return;
+    _badgeVisibilityBegin = value;
+    markNeedsPaint();
+  }
+
+  set badgeVisibilityEnd(double value) {
+    if (_badgeVisibilityEnd == value) return;
+    _badgeVisibilityEnd = value;
+    markNeedsPaint();
+  }
+
+  set badgeSelectedAnimation(Animation<double>? value) {
+    if (identical(_badgeSelectedAnimation, value)) return;
+    if (attached) {
+      _badgeSelectedAnimation?.removeListener(markNeedsPaint);
+    }
+    _badgeSelectedAnimation = value;
+    if (attached) {
+      _badgeSelectedAnimation?.addListener(markNeedsPaint);
+    }
+    markNeedsPaint();
+  }
+
+  set badgeScaleAnimation(Animation<double>? value) {
+    _badgeScaleAnimation = value;
+  }
+
+  set badgeOpacityAnimation(Animation<double>? value) {
+    _badgeOpacityAnimation = value;
+  }
+
+  set isSelected(bool value) {
+    if (_isSelected == value) return;
+    _isSelected = value;
+    markNeedsPaint();
+  }
+
+  set cardColor(Color value) {
+    if (_cardColor == value) return;
+    _cardColor = value;
+    markNeedsPaint();
+  }
+
+  set primaryColor(Color value) {
+    if (_primaryColor == value) return;
+    _primaryColor = value;
+    markNeedsPaint();
+  }
+
+  set onPrimaryColor(Color value) {
+    if (_onPrimaryColor == value) return;
+    _onPrimaryColor = value;
+    markNeedsPaint();
+  }
+
+  set outlineColor(Color value) {
+    if (_outlineColor == value) return;
+    _outlineColor = value;
+    markNeedsPaint();
+  }
+
+  set textDirection(TextDirection value) {
+    if (_textDirection == value) return;
+    _textDirection = value;
+    _invalidateTotalInset();
+    markNeedsLayout();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _shellAnimation?.addListener(markNeedsPaint);
+    _badgeSelectedAnimation?.addListener(markNeedsPaint);
+  }
+
+  @override
+  void detach() {
+    _shellAnimation?.removeListener(markNeedsPaint);
+    _badgeSelectedAnimation?.removeListener(markNeedsPaint);
+    super.detach();
+  }
+
+  @override
+  void dispose() {
+    _staticPainter?.dispose();
+    _staticPainter = null;
+    super.dispose();
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    final inset = _totalInset;
+    final child = this.child;
+    if (child == null) return inset.horizontal;
+    return child.getMinIntrinsicWidth(math.max(0.0, height - inset.vertical)) +
+        inset.horizontal;
+  }
+
+  @override
+  double computeMaxIntrinsicWidth(double height) {
+    final inset = _totalInset;
+    final child = this.child;
+    if (child == null) return inset.horizontal;
+    return child.getMaxIntrinsicWidth(math.max(0.0, height - inset.vertical)) +
+        inset.horizontal;
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) {
+    final inset = _totalInset;
+    final child = this.child;
+    if (child == null) return inset.vertical;
+    return child
+            .getMinIntrinsicHeight(math.max(0.0, width - inset.horizontal)) +
+        inset.vertical;
+  }
+
+  @override
+  double computeMaxIntrinsicHeight(double width) {
+    final inset = _totalInset;
+    final child = this.child;
+    if (child == null) return inset.vertical;
+    return child
+            .getMaxIntrinsicHeight(math.max(0.0, width - inset.horizontal)) +
+        inset.vertical;
+  }
+
+  @override
+  void performLayout() {
+    final inset = _totalInset;
+    final RenderBox? child = this.child;
+    if (child == null) {
+      size = constraints.constrain(Size(inset.horizontal, inset.vertical));
+      return;
+    }
+    child.layout(constraints.deflate(inset), parentUsesSize: true);
+    size = constraints.constrain(
+      Size(
+        inset.horizontal + child.size.width,
+        inset.vertical + child.size.height,
       ),
     );
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    final inset = _totalInset;
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return constraints.constrain(Size(inset.horizontal, inset.vertical));
+    }
+    final Size childSize = child.getDryLayout(constraints.deflate(inset));
+    return constraints.constrain(
+      Size(
+        inset.horizontal + childSize.width,
+        inset.vertical + childSize.height,
+      ),
+    );
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    final RenderBox? child = this.child;
+    if (child == null) return false;
+    final inset = _totalInset;
+    return result.addWithPaintOffset(
+      offset: Offset(inset.left, inset.top),
+      position: position,
+      hitTest: (BoxHitTestResult result, Offset transformed) {
+        return child.hitTest(result, position: transformed);
+      },
+    );
+  }
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    final inset = _totalInset;
+    transform.translateByDouble(inset.left, inset.top, 0.0, 1.0);
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final double cardWidth = math.max(0.0, size.width - _margin.horizontal);
+    final double cardHeight = math.max(0.0, size.height - _margin.vertical);
+    final Offset cardTopLeft =
+        Offset(offset.dx + _margin.left, offset.dy + _margin.top);
+    final ImageConfiguration config = ImageConfiguration(
+      size: Size(cardWidth, cardHeight),
+      textDirection: _textDirection,
+    );
+
+    final Animation<double>? shellAnim = _shellAnimation;
+    final bool isShellAnimating = shellAnim != null &&
+        shellAnim.isAnimating &&
+        _shellBeginDecoration != null &&
+        _shellEndDecoration != null;
+
+    if (isShellAnimating) {
+      final BoxDecoration activeDecoration = BoxDecoration.lerp(
+            _shellBeginDecoration,
+            _shellEndDecoration,
+            shellAnim.value,
+          ) ??
+          _decoration;
+      final BoxPainter transientPainter = activeDecoration.createBoxPainter();
+      try {
+        transientPainter.paint(context.canvas, cardTopLeft, config);
+      } finally {
+        transientPainter.dispose();
+      }
+    } else {
+      final BoxPainter painter =
+          _staticPainter ??= _decoration.createBoxPainter(markNeedsPaint);
+      painter.paint(context.canvas, cardTopLeft, config);
+    }
+
+    final RenderBox? child = this.child;
+    if (child != null) {
+      final inset = _totalInset;
+      context.paintChild(
+        child,
+        Offset(offset.dx + inset.left, offset.dy + inset.top),
+      );
+    }
+
+    _paintSelectionBadge(context.canvas, offset);
+  }
+
+  void _paintSelectionBadge(Canvas canvas, Offset offset) {
+    final Animation<double>? shellAnim = _shellAnimation;
+    final double visibility = (shellAnim != null && shellAnim.isAnimating)
+        ? (ui.lerpDouble(
+              _badgeVisibilityBegin,
+              _badgeVisibilityEnd,
+              shellAnim.value,
+            ) ??
+            _badgeVisibilityEnd)
+        : _badgeVisibilityEnd;
+
+    if (visibility <= 0.001) return;
+
+    final double top = math.max(0.0, _margin.top - _selectionBadgeOverhang);
+    final double right = _margin.right - _selectionBadgeOverhang;
+    final double left = size.width - right - _selectionBadgeSize;
+    final Offset center = Offset(
+      offset.dx + left + _selectionBadgeSize / 2.0,
+      offset.dy + top + _selectionBadgeSize / 2.0,
+    );
+    const double outerRadius = _selectionBadgeSize / 2.0;
+
+    final Animation<double>? selectedAnim = _badgeSelectedAnimation;
+    final double selectedOpacity = selectedAnim != null
+        ? (_badgeOpacityAnimation?.value ?? selectedAnim.value).clamp(0.0, 1.0)
+        : (_isSelected ? 1.0 : 0.0);
+    final double selectedScale =
+        selectedAnim != null ? (_badgeScaleAnimation?.value ?? 1.0) : 1.0;
+
+    // 1. 未选态空心圆底色与轻描边
+    final double unselectedAlpha =
+        ((1.0 - selectedOpacity) * visibility).clamp(0.0, 1.0);
+    if (unselectedAlpha > 0.001) {
+      final Paint fillPaint = Paint()
+        ..color = _cardColor.withValues(alpha: _cardColor.a * unselectedAlpha)
+        ..style = PaintingStyle.fill;
+      canvas.drawCircle(center, outerRadius, fillPaint);
+
+      final Paint borderPaint = Paint()
+        ..color = _outlineColor.withValues(alpha: 0.55 * unselectedAlpha)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5;
+      canvas.drawCircle(center, outerRadius - 0.75, borderPaint);
+    }
+
+    // 2. 选中态实心主色圆 + 卡片底色描边 + 圆角对勾矢量路径
+    final double checkedAlpha = (selectedOpacity * visibility).clamp(0.0, 1.0);
+    if (checkedAlpha > 0.001) {
+      canvas.save();
+      canvas.translate(center.dx, center.dy);
+      if ((selectedScale - 1.0).abs() > 1e-4) {
+        canvas.scale(selectedScale, selectedScale);
+      }
+
+      final Paint primaryFill = Paint()
+        ..color =
+            _primaryColor.withValues(alpha: _primaryColor.a * checkedAlpha)
+        ..style = PaintingStyle.fill;
+      canvas.drawCircle(Offset.zero, outerRadius, primaryFill);
+
+      final Paint ringStroke = Paint()
+        ..color = _cardColor.withValues(alpha: _cardColor.a * checkedAlpha)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0;
+      canvas.drawCircle(Offset.zero, outerRadius - 1.0, ringStroke);
+
+      final Path checkPath = Path()
+        ..moveTo(-4.0, 0.2)
+        ..lineTo(-1.2, 3.0)
+        ..lineTo(4.2, -2.8);
+      final Paint checkPaint = Paint()
+        ..color =
+            _onPrimaryColor.withValues(alpha: _onPrimaryColor.a * checkedAlpha)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+      canvas.drawPath(checkPath, checkPaint);
+
+      canvas.restore();
+    }
+  }
+}
+
+/// 常驻正文动效单子节点渲染代理：统一替代 AnimatedSize 与双击反馈包装切换。
+///
+/// 静止态下执行纯透传布局与绘制（零 ClipRectLayer、零 TransformLayer、零常驻 Ticker）；
+/// 展开/收起期间按保宽裁高原则插值高度；双击期间施加左上角锚点缩放与半透明高亮。
+class _QuoteContentMotion extends SingleChildRenderObjectWidget {
+  const _QuoteContentMotion({
+    required this.heightAnimation,
+    required this.doubleTapListenable,
+    required this.scaleAnimation,
+    required this.highlightProgress,
+    required this.highlightBaseColor,
+    required this.highlightStrength,
+    required this.onNoOpHeightTween,
+    required this.onRenderObjectChanged,
+    required Widget super.child,
+  });
+
+  final Animation<double>? heightAnimation;
+  final Listenable? doubleTapListenable;
+  final Animation<double>? scaleAnimation;
+  final Animation<double>? highlightProgress;
+  final Color highlightBaseColor;
+  final double highlightStrength;
+  final VoidCallback onNoOpHeightTween;
+  final ValueChanged<_RenderQuoteContentMotion?> onRenderObjectChanged;
+
+  @override
+  _RenderQuoteContentMotion createRenderObject(BuildContext context) {
+    final renderObject = _RenderQuoteContentMotion(
+      heightAnimation: heightAnimation,
+      doubleTapListenable: doubleTapListenable,
+      scaleAnimation: scaleAnimation,
+      highlightProgress: highlightProgress,
+      highlightBaseColor: highlightBaseColor,
+      highlightStrength: highlightStrength,
+      onNoOpHeightTween: onNoOpHeightTween,
+    );
+    onRenderObjectChanged(renderObject);
+    return renderObject;
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderQuoteContentMotion renderObject,
+  ) {
+    onRenderObjectChanged(renderObject);
+    renderObject
+      ..heightAnimation = heightAnimation
+      ..updateDoubleTapAnimations(
+        listenable: doubleTapListenable,
+        scaleAnimation: scaleAnimation,
+        highlightProgress: highlightProgress,
+      )
+      ..highlightBaseColor = highlightBaseColor
+      ..highlightStrength = highlightStrength
+      ..onNoOpHeightTween = onNoOpHeightTween;
+  }
+
+  @override
+  void didUnmountRenderObject(_RenderQuoteContentMotion renderObject) {
+    onRenderObjectChanged(null);
+  }
+}
+
+class _RenderQuoteContentMotion extends RenderProxyBox {
+  _RenderQuoteContentMotion({
+    required Animation<double>? heightAnimation,
+    required Listenable? doubleTapListenable,
+    required Animation<double>? scaleAnimation,
+    required Animation<double>? highlightProgress,
+    required Color highlightBaseColor,
+    required double highlightStrength,
+    required VoidCallback onNoOpHeightTween,
+  })  : _heightAnimation = heightAnimation,
+        _doubleTapListenable = doubleTapListenable,
+        _scaleAnimation = scaleAnimation,
+        _highlightProgress = highlightProgress,
+        _highlightBaseColor = highlightBaseColor,
+        _highlightStrength = highlightStrength,
+        _onNoOpHeightTween = onNoOpHeightTween;
+
+  Animation<double>? _heightAnimation;
+  Listenable? _doubleTapListenable;
+  Animation<double>? _scaleAnimation;
+  Animation<double>? _highlightProgress;
+  Color _highlightBaseColor;
+  double _highlightStrength;
+  VoidCallback _onNoOpHeightTween;
+
+  bool _isHeightTweenActive = false;
+  double? _tweenFromHeight;
+  bool _notifiedNoOpForCurrentTween = false;
+
+  final LayerHandle<ClipRectLayer> _clipLayer = LayerHandle<ClipRectLayer>();
+  final LayerHandle<TransformLayer> _transformLayer =
+      LayerHandle<TransformLayer>();
+
+  set heightAnimation(Animation<double>? value) {
+    if (identical(_heightAnimation, value)) return;
+    if (attached) {
+      _heightAnimation?.removeListener(_handleHeightTick);
+    }
+    _heightAnimation = value;
+    if (attached) {
+      _heightAnimation?.addListener(_handleHeightTick);
+    }
+  }
+
+  void updateDoubleTapAnimations({
+    required Listenable? listenable,
+    required Animation<double>? scaleAnimation,
+    required Animation<double>? highlightProgress,
+  }) {
+    if (!identical(_doubleTapListenable, listenable)) {
+      if (attached) {
+        _doubleTapListenable?.removeListener(markNeedsPaint);
+      }
+      _doubleTapListenable = listenable;
+      if (attached) {
+        _doubleTapListenable?.addListener(markNeedsPaint);
+      }
+    }
+    _scaleAnimation = scaleAnimation;
+    _highlightProgress = highlightProgress;
+    if (_doubleTapListenable != null) {
+      markNeedsPaint();
+    }
+  }
+
+  set highlightBaseColor(Color value) {
+    if (_highlightBaseColor == value) return;
+    _highlightBaseColor = value;
+    if (_currentHighlightAlpha > 0.0) {
+      markNeedsPaint();
+    }
+  }
+
+  set highlightStrength(double value) {
+    if (_highlightStrength == value) return;
+    _highlightStrength = value;
+    if (_currentHighlightAlpha > 0.0) {
+      markNeedsPaint();
+    }
+  }
+
+  set onNoOpHeightTween(VoidCallback value) {
+    _onNoOpHeightTween = value;
+  }
+
+  void beginHeightTween(double fromHeight) {
+    _tweenFromHeight = fromHeight;
+    _isHeightTweenActive = true;
+    _notifiedNoOpForCurrentTween = false;
+    markNeedsLayout();
+  }
+
+  void endHeightTween() {
+    if (!_isHeightTweenActive && _tweenFromHeight == null) return;
+    _isHeightTweenActive = false;
+    _tweenFromHeight = null;
+    _notifiedNoOpForCurrentTween = false;
+    markNeedsLayout();
+    markNeedsPaint();
+  }
+
+  void _handleHeightTick() {
+    if (_isHeightTweenActive) {
+      markNeedsLayout();
+    }
+  }
+
+  double get _currentScale => _scaleAnimation?.value ?? 1.0;
+
+  double get _currentHighlightAlpha =>
+      ((_highlightProgress?.value ?? 0.0) * _highlightStrength).clamp(0.0, 1.0);
+
+  bool get _hasScaleTransform => (_currentScale - 1.0).abs() > 1e-6;
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _heightAnimation?.addListener(_handleHeightTick);
+    _doubleTapListenable?.addListener(markNeedsPaint);
+  }
+
+  @override
+  void detach() {
+    _heightAnimation?.removeListener(_handleHeightTick);
+    _doubleTapListenable?.removeListener(markNeedsPaint);
+    super.detach();
+  }
+
+  @override
+  void dispose() {
+    _clipLayer.layer = null;
+    _transformLayer.layer = null;
+    super.dispose();
+  }
+
+  @override
+  void performLayout() {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      size = computeSizeForNoChild(constraints);
+      return;
+    }
+
+    // 关键约束：宽度约束原样透传，仅在高度补间激活时插值输出高度。
+    child.layout(constraints, parentUsesSize: true);
+    if (!_isHeightTweenActive ||
+        _tweenFromHeight == null ||
+        _heightAnimation == null) {
+      size = child.size;
+      return;
+    }
+
+    final double fromHeight = _tweenFromHeight!;
+    final double targetHeight = child.size.height;
+    if ((targetHeight - fromHeight).abs() < 0.5) {
+      size = child.size;
+      if (!_notifiedNoOpForCurrentTween) {
+        _notifiedNoOpForCurrentTween = true;
+        _onNoOpHeightTween();
+      }
+      return;
+    }
+
+    final double t = _heightAnimation!.value.clamp(0.0, 1.0);
+    final double currentHeight =
+        ui.lerpDouble(fromHeight, targetHeight, t) ?? targetHeight;
+    size = constraints.constrain(Size(child.size.width, currentHeight));
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    final RenderBox? child = this.child;
+    if (child == null) return computeSizeForNoChild(constraints);
+    final Size childSize = child.getDryLayout(constraints);
+    if (!_isHeightTweenActive ||
+        _tweenFromHeight == null ||
+        _heightAnimation == null) {
+      return childSize;
+    }
+    final double fromHeight = _tweenFromHeight!;
+    final double targetHeight = childSize.height;
+    if ((targetHeight - fromHeight).abs() < 0.5) return childSize;
+    final double t = _heightAnimation!.value.clamp(0.0, 1.0);
+    final double currentHeight =
+        ui.lerpDouble(fromHeight, targetHeight, t) ?? targetHeight;
+    return constraints.constrain(Size(childSize.width, currentHeight));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      _clipLayer.layer = null;
+      _transformLayer.layer = null;
+      return;
+    }
+
+    final double scale = _currentScale;
+    final double highlightAlpha = _currentHighlightAlpha;
+
+    void paintChildAndHighlight(PaintingContext context, Offset offset) {
+      context.paintChild(child, offset);
+      if (highlightAlpha > 0.001) {
+        final Paint highlightPaint = Paint()
+          ..color = _highlightBaseColor.withValues(alpha: highlightAlpha);
+        context.canvas.drawRect(offset & size, highlightPaint);
+      }
+    }
+
+    void paintTransformed(PaintingContext context, Offset offset) {
+      if (!_hasScaleTransform) {
+        _transformLayer.layer = null;
+        paintChildAndHighlight(context, offset);
+        return;
+      }
+      final Matrix4 transform = Matrix4.diagonal3Values(scale, scale, 1.0);
+      _transformLayer.layer = context.pushTransform(
+        needsCompositing,
+        offset,
+        transform,
+        paintChildAndHighlight,
+        oldLayer: _transformLayer.layer,
+      );
+    }
+
+    if (!_isHeightTweenActive) {
+      _clipLayer.layer = null;
+      paintTransformed(context, offset);
+      return;
+    }
+
+    if (size.isEmpty) {
+      _clipLayer.layer = null;
+      _transformLayer.layer = null;
+      return;
+    }
+
+    _clipLayer.layer = context.pushClipRect(
+      needsCompositing,
+      offset,
+      Offset.zero & size,
+      paintTransformed,
+      oldLayer: _clipLayer.layer,
+    );
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    final RenderBox? child = this.child;
+    if (child == null) return false;
+    if (!_hasScaleTransform) {
+      return child.hitTest(result, position: position);
+    }
+    final double scale = _currentScale;
+    final Matrix4 transform = Matrix4.diagonal3Values(scale, scale, 1.0);
+    return result.addWithPaintTransform(
+      transform: transform,
+      position: position,
+      hitTest: (BoxHitTestResult result, Offset transformed) {
+        return child.hitTest(result, position: transformed);
+      },
+    );
+  }
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    if (_hasScaleTransform) {
+      final double scale = _currentScale;
+      transform.multiply(Matrix4.diagonal3Values(scale, scale, 1.0));
+    }
+  }
+}
+
+/// 供 AnimatedSwitcher 使用的叠放容器：在不改变淡出旧子项父级类型的前提下，
+/// 以最后一个子项（currentChild）的尺寸作为自身布局尺寸，确保收起首帧即刻给出目标高度。
+class _CurrentChildSizedStack extends MultiChildRenderObjectWidget {
+  const _CurrentChildSizedStack({required super.children});
+
+  @override
+  _RenderCurrentChildSizedStack createRenderObject(BuildContext context) {
+    return _RenderCurrentChildSizedStack();
+  }
+}
+
+class _CurrentChildSizedStackParentData
+    extends ContainerBoxParentData<RenderBox> {}
+
+class _RenderCurrentChildSizedStack extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox,
+            _CurrentChildSizedStackParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox,
+            _CurrentChildSizedStackParentData> {
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _CurrentChildSizedStackParentData) {
+      child.parentData = _CurrentChildSizedStackParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final RenderBox? current = lastChild;
+    if (current == null) {
+      size = constraints.smallest;
+      return;
+    }
+    final BoxConstraints childConstraints = constraints.loosen();
+    RenderBox? child = firstChild;
+    while (child != null) {
+      child.layout(childConstraints, parentUsesSize: true);
+      final parentData = child.parentData! as _CurrentChildSizedStackParentData;
+      parentData.offset = Offset.zero;
+      child = parentData.nextSibling;
+    }
+    size = constraints.constrain(current.size);
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    final RenderBox? current = lastChild;
+    if (current == null) return constraints.smallest;
+    return constraints.constrain(current.getDryLayout(constraints.loosen()));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    defaultPaint(context, offset);
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    return defaultHitTestChildren(result, position: position);
   }
 }
 

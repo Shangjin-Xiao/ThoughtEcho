@@ -1,7 +1,16 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../models/note_tag.dart';
 import '../theme/theme_style.dart';
 import '../utils/icon_utils.dart';
+
+/// 卡片长按进入多选仅响应触控/手写笔，避免在桌面端与鼠标拖拽滚动抢占手势竞技场。
+const Set<PointerDeviceKind> quoteCardTouchLongPressDevices = {
+  PointerDeviceKind.touch,
+  PointerDeviceKind.stylus,
+  PointerDeviceKind.invertedStylus,
+  PointerDeviceKind.unknown,
+};
 
 class QuoteCardColors {
   final Color cardColor;

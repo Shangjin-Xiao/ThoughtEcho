@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_quill/flutter_quill.dart' as quill;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:thoughtecho/controllers/home_page_controller.dart';
@@ -16,6 +18,7 @@ import 'package:thoughtecho/theme/app_semantic_colors.dart';
 import 'package:thoughtecho/theme/theme_style.dart';
 import 'package:thoughtecho/widgets/note_list/note_item_motion.dart';
 import 'package:thoughtecho/widgets/note_list_view.dart';
+import 'package:thoughtecho/widgets/quote_content_widget.dart';
 import 'package:thoughtecho/widgets/quote_item_widget.dart';
 
 class _FakeSettingsService extends ChangeNotifier implements SettingsService {
@@ -543,6 +546,199 @@ void main() {
           isTrue,
         );
         expect(selectionBuildCounts, isEmpty);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 2));
+        await db.disposeStream();
+      },
+    );
+
+    testWidgets(
+      '40+ 卡片进出多选及单卡勾选全程保持 QuoteItemWidget、LayoutBuilder、QuoteContent 与已展开 QuillEditor 的 Element 恒等',
+      (tester) async {
+        tester.view.physicalSize = const Size(800, 1800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final db = _StreamingFakeDatabaseService();
+        final settings = _FakeSettingsService();
+
+        const longChunk =
+            '这是一段用于验证列表长富文本卡片在多选切换过程中保持子树 Element 恒等的测试正文内容，包含足够字数以触发折叠与展开。';
+        final richQuote = Quote(
+          id: 'q0',
+          content: List.filled(8, longChunk).join('\n'),
+          deltaContent: jsonEncode([
+            for (var i = 0; i < 8; i++) {'insert': '$longChunk\n'},
+          ]),
+          date: DateTime(2026, 12, 11, 9, 0).toIso8601String(),
+          editSource: 'fullscreen',
+          dayPeriod: 'morning',
+        );
+        final quotes = <Quote>[
+          richQuote,
+          for (var i = 1; i <= 44; i++) _makeQuote('q$i'),
+        ];
+
+        await tester.pumpWidget(
+          _TestApp(
+            databaseService: db,
+            settingsService: settings,
+            tags: const [],
+          ),
+        );
+        await tester.pump();
+        db.emit(quotes, hasMore: false);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // 展开首张富文本长卡，确保 QuillEditor 已挂载
+        final q0DoubleTapRegion = find.descendant(
+          of: find.byKey(const ValueKey<String>('note-list-row-q0')),
+          matching: find.byKey(const ValueKey('quote_item.double_tap_region')),
+        );
+        expect(q0DoubleTapRegion, findsOneWidget);
+        await tester.tap(q0DoubleTapRegion);
+        await tester.pump(const Duration(milliseconds: 40));
+        await tester.tap(q0DoubleTapRegion);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(quill.QuillEditor), findsOneWidget);
+        final quillElementBefore =
+            tester.element(find.byType(quill.QuillEditor));
+
+        // 记录当前视口内所有已挂载卡片的 QuoteItemWidget / LayoutBuilder / QuoteContent Element
+        final mountedCardElements = <String,
+            ({
+          Element card,
+          Element layoutBuilder,
+          Element content,
+        })>{};
+        for (final cardEl in tester.elementList(find.byType(QuoteItemWidget))) {
+          final quoteId = (cardEl.widget as QuoteItemWidget).quote.id!;
+          final cardFinder =
+              find.byElementPredicate((e) => identical(e, cardEl));
+          final lbEl = tester
+              .elementList(
+                find.descendant(
+                  of: cardFinder,
+                  matching: find.byType(LayoutBuilder),
+                ),
+              )
+              .first;
+          final contentEl = tester.element(
+            find.descendant(
+              of: cardFinder,
+              matching: find.byType(QuoteContent),
+            ),
+          );
+          mountedCardElements[quoteId] = (
+            card: cardEl,
+            layoutBuilder: lbEl,
+            content: contentEl,
+          );
+        }
+        expect(mountedCardElements.length, greaterThanOrEqualTo(3));
+
+        void expectMountedElementsIdentical(String stage) {
+          expect(
+            identical(
+              tester.element(find.byType(quill.QuillEditor)),
+              quillElementBefore,
+            ),
+            isTrue,
+            reason: '$stage 阶段已展开的 QuillEditor 不应重建或重挂载',
+          );
+          for (final entry in mountedCardElements.entries) {
+            final rowFinder =
+                find.byKey(ValueKey<String>('note-list-row-${entry.key}'));
+            if (rowFinder.evaluate().isEmpty) continue;
+            final cardFinder = find.descendant(
+              of: rowFinder,
+              matching: find.byType(QuoteItemWidget),
+            );
+            final currentCard = tester.element(cardFinder);
+            final currentLb = tester
+                .elementList(
+                  find.descendant(
+                    of: cardFinder,
+                    matching: find.byType(LayoutBuilder),
+                  ),
+                )
+                .first;
+            final currentContent = tester.element(
+              find.descendant(
+                of: cardFinder,
+                matching: find.byType(QuoteContent),
+              ),
+            );
+            expect(
+              identical(currentCard, entry.value.card),
+              isTrue,
+              reason:
+                  '$stage 阶段卡片 ${entry.key} 的 QuoteItemWidget Element 应保持恒等',
+            );
+            expect(
+              identical(currentLb, entry.value.layoutBuilder),
+              isTrue,
+              reason: '$stage 阶段卡片 ${entry.key} 的根 LayoutBuilder Element 应保持恒等',
+            );
+            expect(
+              identical(currentContent, entry.value.content),
+              isTrue,
+              reason: '$stage 阶段卡片 ${entry.key} 的 QuoteContent Element 应保持恒等',
+            );
+          }
+        }
+
+        final state =
+            tester.state<NoteListViewState>(find.byType(NoteListView));
+
+        // 1. 长按 q1 进入多选模式：所有已挂载卡片 Element 恒等，未选中卡不启动 badge 控制器
+        await tester.longPress(find.text('测试笔记 q1 正文内容'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expectMountedElementsIdentical('进入多选');
+
+        final q2CardFinder = find.descendant(
+          of: find.byKey(const ValueKey<String>('note-list-row-q2')),
+          matching: find.byType(QuoteItemWidget),
+        );
+        if (q2CardFinder.evaluate().isNotEmpty) {
+          final q2Motion = QuoteItemWidget.debugMotionStateOf(
+            tester.state(q2CardFinder),
+          );
+          expect(
+            q2Motion.isBadgeAnimating,
+            isFalse,
+            reason: '进入多选时未选中的卡片不应启动选中角标补间控制器',
+          );
+
+          // 2. 单卡勾选 q2 与取消勾选 q2：仅 q2 响应，所有卡片 Element 恒等
+          await tester
+              .tap(find.byKey(const ValueKey<String>('note-list-row-q2')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+          expect(
+            QuoteItemWidget.debugMotionStateOf(tester.state(q2CardFinder))
+                .isBadgeAnimating,
+            isTrue,
+          );
+          expectMountedElementsIdentical('勾选单卡');
+
+          await tester.pumpAndSettle();
+          await tester
+              .tap(find.byKey(const ValueKey<String>('note-list-row-q2')));
+          await tester.pumpAndSettle();
+          expectMountedElementsIdentical('取消勾选单卡');
+        }
+
+        // 3. 退出多选模式：所有已挂载卡片及 QuillEditor 仍保持 Element 恒等
+        state.exitSelectionMode();
+        await tester.pumpAndSettle();
+        expectMountedElementsIdentical('退出多选');
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(seconds: 2));

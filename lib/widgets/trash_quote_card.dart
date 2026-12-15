@@ -4,6 +4,7 @@ import '../gen_l10n/app_localizations.dart';
 import '../models/note_tag.dart';
 import '../models/quote_model.dart';
 import '../theme/theme_style.dart';
+import 'quote_card_helpers.dart';
 import 'quote_item_widget.dart';
 
 enum TrashQuoteCardAction { restore, permanentlyDelete }
@@ -78,43 +79,41 @@ class _TrashQuoteCardState extends State<TrashQuoteCard> {
       },
     );
 
-    if (widget.selectionMode) {
-      return Semantics(
-        selected: widget.isSelected,
-        hint: widget.isSelected
-            ? l10n.selectionCardSelectedSemantic
-            : l10n.selectionCardUnselectedSemantic,
+    // 保持外层与 Stack/item 槽位在普通态与多选态完全同构，
+    // 避免进出多选模式时卸载重建 QuoteItemWidget（丢失展开态等内部状态）。
+    return Semantics(
+      selected: widget.selectionMode ? widget.isSelected : null,
+      value: widget.selectionMode
+          ? (widget.isSelected
+              ? l10n.selectionCardSelectedSemantic
+              : l10n.selectionCardUnselectedSemantic)
+          : null,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        supportedDevices: quoteCardTouchLongPressDevices,
+        onLongPress: widget.selectionMode ? null : widget.onLongPress,
         child: Stack(
           children: [
             item,
-            Positioned.fill(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: QuoteItemWidget.defaultCardMarginVertical,
-                ),
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: InkWell(
-                    onTap: widget.onToggleSelection,
-                    borderRadius: BorderRadius.circular(shape.cardRadius),
+            if (widget.selectionMode)
+              Positioned.fill(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: QuoteItemWidget.defaultCardMarginVertical,
+                  ),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(
+                      onTap: widget.onToggleSelection,
+                      borderRadius: BorderRadius.circular(shape.cardRadius),
+                    ),
                   ),
                 ),
               ),
-            ),
           ],
         ),
-      );
-    }
-
-    if (widget.onLongPress == null) {
-      return item;
-    }
-
-    return GestureDetector(
-      behavior: HitTestBehavior.translucent,
-      onLongPress: widget.onLongPress,
-      child: item,
+      ),
     );
   }
 }

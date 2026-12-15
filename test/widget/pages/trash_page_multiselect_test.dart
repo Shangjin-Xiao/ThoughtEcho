@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,7 @@ import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/pages/trash_page.dart';
 import 'package:thoughtecho/services/database_service.dart';
 import 'package:thoughtecho/services/settings_service.dart';
+import 'package:thoughtecho/widgets/quote_item_widget.dart';
 
 import '../../test_harness.dart';
 
@@ -262,5 +264,144 @@ void main() {
     expect(find.text('回收站笔记一'), findsNothing);
     expect(find.text('回收站笔记二'), findsOneWidget);
     expect(find.text('已永久删除 0 条笔记'), findsOneWidget);
+  });
+
+  testWidgets(
+      '回收站展开长卡后进出多选模式全程保持 QuoteItemWidget 与 LayoutBuilder Element 恒等且展开态不丢失',
+      (tester) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    const longChunk =
+        '回收站长内容测试段落，用于验证进入和退出多选模式时 QuoteItemWidget 子树保持恒等且展开状态不会意外重置。';
+    final db = _FakeBatchTrashDb([
+      Quote(
+        id: 'q-long',
+        content: List.filled(6, longChunk).join('\n'),
+        date: now,
+        isDeleted: true,
+        deletedAt: now,
+      ),
+      Quote(
+        id: 'q-short',
+        content: '回收站短笔记',
+        date: now,
+        isDeleted: true,
+        deletedAt: now,
+      ),
+    ]);
+    final settings = _FakeSettingsService();
+
+    await tester.pumpWidget(_wrapTrashPage(db: db, settings: settings));
+    await tester.pumpAndSettle();
+
+    // 双击长卡展开
+    final firstCardFinder = find.byType(QuoteItemWidget).first;
+    final doubleTapRegion = find.descendant(
+      of: firstCardFinder,
+      matching: find.byKey(const ValueKey('quote_item.double_tap_region')),
+    );
+    expect(doubleTapRegion, findsOneWidget);
+    await tester.tap(doubleTapRegion);
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tap(doubleTapRegion);
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<QuoteItemWidget>(firstCardFinder).isExpanded, isTrue);
+
+    final cardElementBefore = tester.element(firstCardFinder);
+    final layoutBuilderBefore = tester
+        .elementList(
+          find.descendant(
+            of: firstCardFinder,
+            matching: find.byType(LayoutBuilder),
+          ),
+        )
+        .first;
+
+    // 1. 进入多选模式
+    await tester.tap(find.byKey(const ValueKey('trash_select_mode_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 0 项'), findsOneWidget);
+
+    expect(
+      identical(tester.element(firstCardFinder), cardElementBefore),
+      isTrue,
+      reason: '回收站进入多选时 QuoteItemWidget Element 不应卸载重建',
+    );
+    expect(
+      identical(
+        tester
+            .elementList(
+              find.descendant(
+                of: firstCardFinder,
+                matching: find.byType(LayoutBuilder),
+              ),
+            )
+            .first,
+        layoutBuilderBefore,
+      ),
+      isTrue,
+      reason: '回收站进入多选时根 LayoutBuilder Element 不应重建',
+    );
+    expect(
+      tester.widget<QuoteItemWidget>(firstCardFinder).isExpanded,
+      isTrue,
+      reason: '回收站进入多选后长卡展开态应保留',
+    );
+
+    // 2. 退出多选模式
+    await tester
+        .tap(find.byKey(const ValueKey('trash_selection_cancel_button')));
+    await tester.pumpAndSettle();
+    expect(
+        find.byKey(const ValueKey('trash_selection_count_text')), findsNothing);
+
+    expect(
+      identical(tester.element(firstCardFinder), cardElementBefore),
+      isTrue,
+      reason: '回收站退出多选时 QuoteItemWidget Element 应保持恒等',
+    );
+    expect(
+      identical(
+        tester
+            .elementList(
+              find.descendant(
+                of: firstCardFinder,
+                matching: find.byType(LayoutBuilder),
+              ),
+            )
+            .first,
+        layoutBuilderBefore,
+      ),
+      isTrue,
+      reason: '回收站退出多选时根 LayoutBuilder Element 应保持恒等',
+    );
+    expect(
+      tester.widget<QuoteItemWidget>(firstCardFinder).isExpanded,
+      isTrue,
+      reason: '回收站退出多选后长卡展开态应保留',
+    );
+  });
+
+  testWidgets('桌面鼠标长按回收站卡片不会触发多选模式', (tester) async {
+    final db = _FakeBatchTrashDb(sampleQuotes());
+    final settings = _FakeSettingsService();
+
+    await tester.pumpWidget(_wrapTrashPage(db: db, settings: settings));
+    await tester.pumpAndSettle();
+
+    final targetCenter = tester.getCenter(find.text('回收站笔记一'));
+    final gesture = await tester.startGesture(
+      targetCenter,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 100));
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('trash_selection_count_text')),
+      findsNothing,
+      reason: '桌面端鼠标按压拖拽不应被长按多选手势抢占',
+    );
   });
 }

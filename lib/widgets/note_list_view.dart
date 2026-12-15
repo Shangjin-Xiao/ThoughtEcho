@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:ui' show FrameTiming, PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -25,6 +24,7 @@ import '../utils/note_list_load_more_profile.dart';
 import '../utils/quote_text_extractor.dart';
 import '../utils/spread_from_anchor_cursor.dart';
 import '../utils/jank_detector.dart';
+import '../widgets/quote_card_helpers.dart';
 import '../widgets/quote_item_widget.dart';
 import 'note_list/collapsed_media_banner.dart';
 import 'note_list/collapsed_rich_text.dart';
@@ -187,6 +187,9 @@ class NoteListViewState extends State<NoteListView>
   /// 正在等待折叠动画播完的删除请求（key = 笔记 ID）。
   final Map<String, Timer> _deleteSafetyTimers = {};
   final Map<String, Quote> _pendingDeleteQuotes = {};
+
+  /// 卡片收起滚动对齐的超时兜底定时器（正常路径由 QuoteItemWidget.onCollapseCompleted 驱动）。
+  final Map<String, Timer> _collapseAlignmentFallbackTimers = {};
 
   static String _normalizeSearchQuery(String query) {
     return query.trim();
@@ -1287,6 +1290,10 @@ class NoteListViewState extends State<NoteListView>
       timer.cancel();
     }
     _deleteSafetyTimers.clear();
+    for (final timer in _collapseAlignmentFallbackTimers.values) {
+      timer.cancel();
+    }
+    _collapseAlignmentFallbackTimers.clear();
     if (_pendingDeleteQuotes.isNotEmpty) {
       final pendingDeletes = _pendingDeleteQuotes.values.toList();
       _pendingDeleteQuotes.clear();
@@ -1626,6 +1633,13 @@ class NoteListViewState extends State<NoteListView>
     // 记忆化的卡片与行根组件跟着 `_quotes` 走：笔记不在列表里了就没人再问它，留着只占内存。
     _quoteItemMemos.removeWhere((id, _) => !activeIds.contains(id));
     _noteListRowMemos.removeWhere((id, _) => !activeIds.contains(id));
+    _collapseAlignmentFallbackTimers.removeWhere((id, timer) {
+      if (!activeIds.contains(id)) {
+        timer.cancel();
+        return true;
+      }
+      return false;
+    });
   }
 
   @override

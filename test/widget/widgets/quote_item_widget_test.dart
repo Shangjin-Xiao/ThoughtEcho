@@ -284,30 +284,39 @@ void main() {
               supportedLocales: AppLocalizations.supportedLocales,
               locale: const Locale('zh'),
               home: Material(
-                child: QuoteItemWidget(
-                  quote: quote,
-                  tagMap: const {},
-                  isExpanded: false,
-                  onToggleExpanded: (_) {},
-                  onEdit: () {},
-                  onDelete: () {},
-                  onAskAI: () {},
-                  topMarginOverride: topMarginOverride,
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: QuoteItemWidget(
+                    quote: quote,
+                    tagMap: const {},
+                    isExpanded: false,
+                    onToggleExpanded: (_) {},
+                    onEdit: () {},
+                    onDelete: () {},
+                    onAskAI: () {},
+                    topMarginOverride: topMarginOverride,
+                  ),
                 ),
               ),
             ),
           ),
         );
 
-        final container = tester.widget<Container>(
-          find
-              .descendant(
-                of: find.byType(RepaintBoundary),
-                matching: find.byType(Container),
-              )
-              .first,
+        final cardRect = tester.getRect(find.byType(QuoteItemWidget));
+        final innerRect = tester.getRect(
+          find.descendant(
+            of: find.byType(QuoteItemWidget),
+            matching: find.byType(LayoutBuilder),
+          ),
         );
-        return container.margin! as EdgeInsets;
+        // 卡片内层包含 2px 边框内衬与 12px cardChild 内边距，扣除后即精确还原外边距。
+        const double innerInset = 2.0 + 12.0;
+        return EdgeInsets.fromLTRB(
+          innerRect.left - cardRect.left - innerInset,
+          innerRect.top - cardRect.top - innerInset,
+          cardRect.right - innerRect.right - innerInset,
+          cardRect.bottom - innerRect.bottom - innerInset,
+        );
       }
 
       final defaultMargin = await pumpAndReadMargin(null);
@@ -337,7 +346,7 @@ void main() {
       expect(firstItemMargin.isNonNegative, isTrue);
     });
 
-    testWidgets('展开卡片保留动画外壳', (tester) async {
+    testWidgets('展开卡片保持常驻外壳且不挂载隐式动画机件', (tester) async {
       final quote = _buildQuote(
         content: List.filled(6, _longContentChunk).join('\n'),
         editSource: 'inline',
@@ -370,27 +379,25 @@ void main() {
         ),
       );
 
-      expect(find.byType(AnimatedContainer), findsOneWidget);
-      final animatedContainerWidget =
-          tester.widget<AnimatedContainer>(find.byType(AnimatedContainer));
-      // AnimatedContainer 内部包含 RepaintBoundary 隔离内容，外层不再多余包裹 RepaintBoundary
-      expect(animatedContainerWidget.child, isA<RepaintBoundary>());
+      expect(find.byType(AnimatedContainer), findsNothing);
+      expect(find.byType(AnimatedSize), findsNothing);
 
-      final cardShellBoundary = find.descendant(
+      final rootBoundary = find.descendant(
         of: find.byType(QuoteItemWidget),
         matching: find.ancestor(
-          of: find.byType(AnimatedContainer),
+          of: find.byType(LayoutBuilder),
           matching: find.byType(RepaintBoundary),
         ),
       );
-      expect(cardShellBoundary, findsNothing);
+      expect(rootBoundary, findsOneWidget);
 
-      // 静态展开卡片直出 RepaintBoundary，不常驻挂载 AnimatedSize 动画机件
-      expect(find.byType(AnimatedSize), findsNothing);
+      final motionState = QuoteItemWidget.debugMotionStateOf(
+        tester.state(find.byType(QuoteItemWidget)),
+      );
+      expect(motionState.hasAnyController, isFalse);
     });
 
-    testWidgets('选择态卡片在 AnimatedContainer 中包含 RepaintBoundary 隔离外壳且避免外层重复嵌套',
-        (tester) async {
+    testWidgets('选择态卡片保持单一常驻外壳重绘边界且不产生隐式动画控制器', (tester) async {
       final quote = _buildQuote(
         content: '选择态笔记内容',
         editSource: 'inline',
@@ -425,20 +432,22 @@ void main() {
         ),
       );
 
-      expect(find.byType(AnimatedContainer), findsOneWidget);
-      final containerWidget =
-          tester.widget<AnimatedContainer>(find.byType(AnimatedContainer));
-      // AnimatedContainer 内部包含 RepaintBoundary 隔离内容，外层不再多余包裹 RepaintBoundary
-      expect(containerWidget.child, isA<RepaintBoundary>());
+      expect(find.byType(AnimatedContainer), findsNothing);
+      expect(find.byType(AnimatedSize), findsNothing);
 
-      final cardShellBoundary = find.descendant(
+      final rootBoundary = find.descendant(
         of: find.byType(QuoteItemWidget),
         matching: find.ancestor(
-          of: find.byType(AnimatedContainer),
+          of: find.byType(LayoutBuilder),
           matching: find.byType(RepaintBoundary),
         ),
       );
-      expect(cardShellBoundary, findsNothing);
+      expect(rootBoundary, findsOneWidget);
+
+      final motionState = QuoteItemWidget.debugMotionStateOf(
+        tester.state(find.byType(QuoteItemWidget)),
+      );
+      expect(motionState.hasAnyController, isFalse);
     });
 
     testWidgets('默认状态下展示截断内容并显示提示', (tester) async {
@@ -1009,7 +1018,7 @@ void main() {
 
       expect(QuoteItemWidget.needsExpansionFor(quote), isTrue);
 
-      // 静态展示时未激活尺寸过渡，不挂载 AnimatedSize
+      // 静态展示时不挂载 AnimatedSize
       expect(find.byType(AnimatedSize), findsNothing);
 
       final contentGesture = find.byKey(
@@ -1019,31 +1028,22 @@ void main() {
       await tester.tap(contentGesture);
       await tester.pump(const Duration(milliseconds: 40));
       await tester.tap(contentGesture);
-      await tester.pump();
 
-      // 双击第一阶段：激活过渡守卫，挂载 AnimatedSize 捕获起始尺寸
-      final animatedSizeDuringToggle =
-          tester.widget<AnimatedSize>(find.byType(AnimatedSize));
-      expect(animatedSizeDuringToggle.clipBehavior, equals(Clip.none));
-      expect(animatedSizeDuringToggle.child, isA<RepaintBoundary>());
-
-      // 进入下一帧回调，通知展开
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-
+      // 常驻代理层零帧启动延迟：双击当帧即刻触发回调
       expect(toggled, isTrue);
 
-      // 过渡结束后自动卸载 AnimatedSize
+      await tester.pumpAndSettle();
       expect(find.byType(AnimatedSize), findsNothing);
+      expect(find.byType(AnimatedContainer), findsNothing);
     });
 
-    testWidgets('静态折叠与展开卡片不挂载 AnimatedSize，双击过渡期执行补间并在完成后自动卸载', (tester) async {
+    testWidgets('常驻动效代理层支持零帧启动双击展开收起与中途反转，且全程保持子树 Element 恒等', (tester) async {
       final quote = _buildQuote(
         content: List.filled(6, _longContentChunk).join('\n'),
         editSource: 'inline',
       );
 
-      // 1. 验证静态折叠与展开态均直出 RepaintBoundary，不常驻 AnimatedSize
+      // 1. 验证静态折叠与展开态均零 AnimatedSize / AnimatedContainer / 常驻控制器
       for (final isExpanded in [false, true]) {
         await tester.pumpWidget(
           ChangeNotifierProvider<SettingsService>.value(
@@ -1059,6 +1059,7 @@ void main() {
               locale: const Locale('zh'),
               home: Material(
                 child: QuoteItemWidget(
+                  key: ValueKey('static-quote-$isExpanded'),
                   quote: quote,
                   tagMap: const {},
                   isExpanded: isExpanded,
@@ -1073,35 +1074,17 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // 静态卡片不挂载 AnimatedSize
         expect(find.byType(AnimatedSize), findsNothing);
-
-        if (isExpanded) {
-          final animatedContainer =
-              tester.widget<AnimatedContainer>(find.byType(AnimatedContainer));
-          expect(animatedContainer.child, isA<RepaintBoundary>());
-          final outerShellBoundary = find.descendant(
-            of: find.byType(QuoteItemWidget),
-            matching: find.ancestor(
-              of: find.byType(AnimatedContainer),
-              matching: find.byType(RepaintBoundary),
-            ),
-          );
-          expect(outerShellBoundary, findsNothing);
-        } else {
-          final cardShellBoundary = find.descendant(
-            of: find.byType(QuoteItemWidget),
-            matching: find.ancestor(
-              of: find.byType(Container),
-              matching: find.byType(RepaintBoundary),
-            ),
-          );
-          expect(cardShellBoundary, findsWidgets);
-        }
+        expect(find.byType(AnimatedContainer), findsNothing);
+        final motionState = QuoteItemWidget.debugMotionStateOf(
+          tester.state(find.byType(QuoteItemWidget)),
+        );
+        expect(motionState.hasAnyController, isFalse);
       }
 
-      // 2. 真实双击展开与收起交互：两阶段调度、尺寸过渡补间与 onEnd 自动卸载
+      // 2. 真实双击展开与收起交互：零帧启动、平滑高度补间、子树 Element 100% 恒等
       bool currentExpanded = false;
+      int collapseCompletedCount = 0;
       await tester.pumpWidget(
         ChangeNotifierProvider<SettingsService>.value(
           value: _FakeSettingsService(),
@@ -1127,6 +1110,9 @@ void main() {
                           currentExpanded = val;
                         });
                       },
+                      onCollapseCompleted: () {
+                        collapseCompletedCount++;
+                      },
                       onEdit: () {},
                       onDelete: () {},
                       onAskAI: () {},
@@ -1140,100 +1126,161 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byType(AnimatedSize), findsNothing);
       final initialHeight = tester.getSize(find.byType(QuoteItemWidget)).height;
+      final rootLayoutBuilderElement = tester.element(
+        find.descendant(
+          of: find.byType(QuoteItemWidget),
+          matching: find.byType(LayoutBuilder),
+        ),
+      );
+      final contentStackElement = tester.element(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey('quote_item.double_tap_region')),
+              matching: find.byType(Stack),
+            )
+            .first,
+      );
 
       final contentGesture = find.byKey(
         const ValueKey('quote_item.double_tap_region'),
       );
 
-      // 第一阶段：双击后挂载 AnimatedSize 并捕获起始尺寸（采用 16ms 真实帧步进）
+      // 双击展开：当帧即刻切换目标态并启动高度补间
       await tester.tap(contentGesture);
       await tester.pump(const Duration(milliseconds: 40));
       await tester.tap(contentGesture);
-      await tester.pump(const Duration(milliseconds: 16));
+      expect(currentExpanded, isTrue);
 
-      expect(find.byType(AnimatedSize), findsOneWidget);
-      final animatedSize =
-          tester.widget<AnimatedSize>(find.byType(AnimatedSize));
-      expect(animatedSize.clipBehavior, equals(Clip.none));
-      expect(animatedSize.child, isA<RepaintBoundary>());
-      final expandRenderObjectPhase1 =
-          tester.renderObject(find.byType(AnimatedSize));
-
-      // 第二阶段：展开状态生效，同一 RenderAnimatedSize 实例保持挂载并产生中间补间高度
-      await tester.pump(const Duration(milliseconds: 16));
-      expect(
-        tester.renderObject(find.byType(AnimatedSize)),
-        same(expandRenderObjectPhase1),
-      );
-      await tester.pump(const Duration(milliseconds: 40));
-      expect(find.byType(AnimatedSize), findsOneWidget);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 85));
       final midExpandHeight =
           tester.getSize(find.byType(QuoteItemWidget)).height;
       expect(midExpandHeight, greaterThan(initialHeight));
+      expect(
+        identical(
+          tester.element(
+            find.descendant(
+              of: find.byType(QuoteItemWidget),
+              matching: find.byType(LayoutBuilder),
+            ),
+          ),
+          rootLayoutBuilderElement,
+        ),
+        isTrue,
+      );
+      expect(
+        identical(
+          tester.element(
+            find
+                .descendant(
+                  of: find
+                      .byKey(const ValueKey('quote_item.double_tap_region')),
+                  matching: find.byType(Stack),
+                )
+                .first,
+          ),
+          contentStackElement,
+        ),
+        isTrue,
+      );
 
-      // 动画完成后通过 onEnd 回调自动卸载 AnimatedSize，并保留展开态 AnimatedContainer 外壳
       await tester.pumpAndSettle();
-      expect(currentExpanded, isTrue);
-      expect(find.byType(AnimatedSize), findsNothing);
-      expect(find.byType(AnimatedContainer), findsOneWidget);
       final expandedHeight =
           tester.getSize(find.byType(QuoteItemWidget)).height;
       expect(expandedHeight, greaterThan(midExpandHeight));
+      expect(collapseCompletedCount, 0);
 
-      // 3. 正常双击收起交互：保持同一 RenderAnimatedSize 实例、产生中间高度并在完成后回归静态外壳
+      // 3. 正常双击收起：170ms 高度补间完成触发 onCollapseCompleted，200ms 外壳与 240ms 双击反馈互不截断
       await tester.tap(contentGesture);
       await tester.pump(const Duration(milliseconds: 40));
       await tester.tap(contentGesture);
-      await tester.pump(const Duration(milliseconds: 16));
-      final collapseRenderObjectPhase1 =
-          tester.renderObject(find.byType(AnimatedSize));
+      expect(currentExpanded, isFalse);
 
-      await tester.pump(const Duration(milliseconds: 16));
-      expect(
-        tester.renderObject(find.byType(AnimatedSize)),
-        same(collapseRenderObjectPhase1),
-      );
-      // 推进至 170ms 收起尺寸补间中段（约 64ms）验证中间高度
-      for (int i = 0; i < 4; i++) {
-        await tester.pump(const Duration(milliseconds: 16));
-      }
-      expect(find.byType(AnimatedSize), findsOneWidget);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 85));
       final midCollapseHeight =
           tester.getSize(find.byType(QuoteItemWidget)).height;
       expect(midCollapseHeight, lessThan(expandedHeight));
       expect(midCollapseHeight, greaterThan(initialHeight));
 
+      // 推进至 185ms：170ms 高度补间已完成并触发回调，200ms 外壳阴影与 240ms 双击反馈仍在独立播放
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(collapseCompletedCount, 1);
+      final at185ms = QuoteItemWidget.debugMotionStateOf(
+        tester.state(find.byType(QuoteItemWidget)),
+      );
+      expect(at185ms.isHeightAnimating, isFalse);
+      expect(at185ms.isShellAnimating, isTrue);
+      expect(at185ms.isDoubleTapAnimating, isTrue);
+
+      // 推进至 220ms：200ms 外壳动画已播完，240ms 双击反馈仍在播放
+      await tester.pump(const Duration(milliseconds: 35));
+      final at220ms = QuoteItemWidget.debugMotionStateOf(
+        tester.state(find.byType(QuoteItemWidget)),
+      );
+      expect(at220ms.isShellAnimating, isFalse);
+      expect(at220ms.isDoubleTapAnimating, isTrue);
+
       await tester.pumpAndSettle();
-      expect(currentExpanded, isFalse);
-      expect(find.byType(AnimatedSize), findsNothing);
-      expect(find.byType(AnimatedContainer), findsNothing);
       expect(
         tester.getSize(find.byType(QuoteItemWidget)).height,
         closeTo(initialHeight, 0.5),
       );
+      expect(
+        identical(
+          tester.element(
+            find.descendant(
+              of: find.byType(QuoteItemWidget),
+              matching: find.byType(LayoutBuilder),
+            ),
+          ),
+          rootLayoutBuilderElement,
+        ),
+        isTrue,
+      );
+      expect(
+        identical(
+          tester.element(
+            find
+                .descendant(
+                  of: find
+                      .byKey(const ValueKey('quote_item.double_tap_region')),
+                  matching: find.byType(Stack),
+                )
+                .first,
+          ),
+          contentStackElement,
+        ),
+        isTrue,
+      );
 
-      // 4. 快速连续双击边缘场景：过渡中反向折叠平滑过渡并在稳定后卸载
+      // 4. 快速连续双击边缘场景：过渡中反向折叠平滑折返并在稳定后收敛
       await tester.tap(contentGesture);
       await tester.pump(const Duration(milliseconds: 40));
       await tester.tap(contentGesture);
-      await tester.pump(const Duration(milliseconds: 16));
-      expect(find.byType(AnimatedSize), findsOneWidget);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
 
-      await tester.pump(const Duration(milliseconds: 16));
-      await tester.pump(const Duration(milliseconds: 40));
-      // 动画中途再次双击反向收回
       await tester.tap(contentGesture);
       await tester.pump(const Duration(milliseconds: 40));
       await tester.tap(contentGesture);
-      await tester.pump(const Duration(milliseconds: 16));
-
       await tester.pumpAndSettle();
-      expect(find.byType(AnimatedSize), findsNothing);
+
+      expect(currentExpanded, isFalse);
+      expect(
+        tester.getSize(find.byType(QuoteItemWidget)).height,
+        closeTo(initialHeight, 0.5),
+      );
+      final settled = QuoteItemWidget.debugMotionStateOf(
+        tester.state(find.byType(QuoteItemWidget)),
+      );
+      expect(settled.isHeightAnimating, isFalse);
+      expect(settled.isShellAnimating, isFalse);
+      expect(settled.isDoubleTapAnimating, isFalse);
     });
 
-    testWidgets('带出处长文本卡片收起与连续帧状态翻转无 onEnd 时过渡守卫均能安全复位', (tester) async {
+    testWidgets('带出处长文本卡片收起与连续帧状态翻转均能平滑补间并稳定收敛', (tester) async {
       final quoteWithSource = _buildQuote(
         content: List.filled(6, _longContentChunk).join('\n'),
         editSource: 'inline',
@@ -1288,34 +1335,29 @@ void main() {
         const ValueKey('quote_item.double_tap_region'),
       );
 
-      // 1. 带出处卡片收起过渡中段产生中间高度，并在完成后自动卸载 AnimatedSize
+      // 1. 带出处卡片收起过渡中段产生中间高度
       await tester.tap(contentGesture);
       await tester.pump(const Duration(milliseconds: 40));
       await tester.tap(contentGesture);
-      for (int i = 0; i < 6; i++) {
-        await tester.pump(const Duration(milliseconds: 16));
-      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
 
       final midHeight = tester.getSize(find.byType(QuoteItemWidget)).height;
-      expect(find.byType(AnimatedSize), findsOneWidget);
       expect(midHeight, lessThan(expandedHeight));
 
       await tester.pumpAndSettle();
       expect(currentExpanded, isFalse);
-      expect(find.byType(AnimatedSize), findsNothing);
       final collapsedHeight =
           tester.getSize(find.byType(QuoteItemWidget)).height;
       expect(collapsedHeight, lessThan(midHeight));
 
-      // 2. 连续帧翻转状态使 RenderAnimatedSize 进入 unstable 提前停止（不触发 onEnd），兜底仍能清理守卫
+      // 2. 连续帧翻转状态后仍稳定收敛回折叠高度且无残留活跃动画
       await tester.tap(contentGesture);
       await tester.pump(const Duration(milliseconds: 40));
       await tester.tap(contentGesture);
-      await tester.pump(const Duration(milliseconds: 16)); // 阶段一挂载
-      await tester.pump(const Duration(milliseconds: 16)); // 阶段二切为展开 (changed)
+      await tester.pump(const Duration(milliseconds: 16));
       expect(currentExpanded, isTrue);
 
-      // 紧接着下一帧立即由外部切回折叠，连续两帧尺寸变化触发 unstable 并在稳定后 stop 而不回调 onEnd
       parentSetState(() {
         currentExpanded = false;
       });
@@ -1323,11 +1365,20 @@ void main() {
 
       await tester.pumpAndSettle();
       expect(currentExpanded, isFalse);
-      expect(find.byType(AnimatedSize), findsNothing);
-      expect(find.byType(AnimatedContainer), findsNothing);
+      expect(
+        tester.getSize(find.byType(QuoteItemWidget)).height,
+        closeTo(collapsedHeight, 0.5),
+      );
+      final settled = QuoteItemWidget.debugMotionStateOf(
+        tester.state(find.byType(QuoteItemWidget)),
+      );
+      expect(settled.isHeightAnimating, isFalse);
+      expect(settled.isShellAnimating, isFalse);
+      expect(settled.isDoubleTapAnimating, isFalse);
     });
 
-    testWidgets('外部直接变更 isExpanded 时短时激活过渡守卫并在下一帧安全卸载', (tester) async {
+    testWidgets('外部直接变更 isExpanded 时产生 170ms 平滑高度补间且全程保持子树 Element 恒等',
+        (tester) async {
       final quote = _buildQuote(
         content: List.filled(6, _longContentChunk).join('\n'),
         editSource: 'inline',
@@ -1349,19 +1400,21 @@ void main() {
             supportedLocales: AppLocalizations.supportedLocales,
             locale: const Locale('zh'),
             home: Material(
-              child: StatefulBuilder(
-                builder: (context, setState) {
-                  parentSetState = setState;
-                  return QuoteItemWidget(
-                    quote: quote,
-                    tagMap: const {},
-                    isExpanded: expanded,
-                    onToggleExpanded: (_) {},
-                    onEdit: () {},
-                    onDelete: () {},
-                    onAskAI: () {},
-                  );
-                },
+              child: SingleChildScrollView(
+                child: StatefulBuilder(
+                  builder: (context, setState) {
+                    parentSetState = setState;
+                    return QuoteItemWidget(
+                      quote: quote,
+                      tagMap: const {},
+                      isExpanded: expanded,
+                      onToggleExpanded: (_) {},
+                      onEdit: () {},
+                      onDelete: () {},
+                      onAskAI: () {},
+                    );
+                  },
+                ),
               ),
             ),
           ),
@@ -1370,20 +1423,56 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(AnimatedSize), findsNothing);
 
-      // 外部更新 isExpanded
+      final collapsedHeight =
+          tester.getSize(find.byType(QuoteItemWidget)).height;
+      final rootLayoutBuilderElement = tester.element(
+        find.descendant(
+          of: find.byType(QuoteItemWidget),
+          matching: find.byType(LayoutBuilder),
+        ),
+      );
+
+      // 外部直接将 isExpanded 翻转为 true
       parentSetState(() {
         expanded = true;
       });
       await tester.pump();
-      // 在当帧短时激活过渡守卫
-      expect(find.byType(AnimatedSize), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 85));
 
-      // 下一帧 postFrameCallback 之后安全卸载
+      final midHeight = tester.getSize(find.byType(QuoteItemWidget)).height;
+      expect(midHeight, greaterThan(collapsedHeight));
+      expect(
+        identical(
+          tester.element(
+            find.descendant(
+              of: find.byType(QuoteItemWidget),
+              matching: find.byType(LayoutBuilder),
+            ),
+          ),
+          rootLayoutBuilderElement,
+        ),
+        isTrue,
+      );
+
       await tester.pumpAndSettle();
-      expect(find.byType(AnimatedSize), findsNothing);
+      final expandedHeight =
+          tester.getSize(find.byType(QuoteItemWidget)).height;
+      expect(expandedHeight, greaterThan(midHeight));
+      expect(
+        identical(
+          tester.element(
+            find.descendant(
+              of: find.byType(QuoteItemWidget),
+              matching: find.byType(LayoutBuilder),
+            ),
+          ),
+          rootLayoutBuilderElement,
+        ),
+        isTrue,
+      );
     });
 
-    testWidgets('双击时显示高亮反馈', (tester) async {
+    testWidgets('双击时在正文动效代理层驱动缩放与高亮反馈并在 240ms 后归零', (tester) async {
       final quote = _buildQuote(
         content: List.filled(6, _longContentChunk).join('\n'),
         editSource: 'inline',
@@ -1429,18 +1518,112 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 80));
 
-      expect(
-        find.byKey(const ValueKey('quote_item.double_tap_overlay')),
-        findsOneWidget,
+      final midState = QuoteItemWidget.debugMotionStateOf(
+        tester.state(find.byType(QuoteItemWidget)),
+      );
+      expect(midState.isDoubleTapAnimating, isTrue);
+      expect(midState.doubleTapHighlightOpacity, greaterThan(0.0));
+      expect(midState.doubleTapScale, lessThan(1.0));
+
+      await tester.pumpAndSettle();
+      final endState = QuoteItemWidget.debugMotionStateOf(
+        tester.state(find.byType(QuoteItemWidget)),
+      );
+      expect(endState.isDoubleTapAnimating, isFalse);
+      expect(endState.doubleTapHighlightOpacity, closeTo(0.0, 1e-6));
+      expect(endState.doubleTapScale, closeTo(1.0, 1e-6));
+    });
+
+    testWidgets('可展开富文本卡片展开过程中 QuillEditor 仅挂载一次且 170ms 结束不二次重挂载',
+        (tester) async {
+      final richQuote = _buildQuote(
+        content: List.filled(8, _longContentChunk).join('\n'),
+        deltaContent: jsonEncode([
+          for (var i = 0; i < 8; i++) {'insert': '$_longContentChunk\n'},
+        ]),
+        editSource: 'fullscreen',
       );
 
-      final transformFinder = find.byType(Transform);
-      expect(transformFinder, findsWidgets);
-      final repaintInTransform = find.descendant(
-        of: transformFinder,
-        matching: find.byType(RepaintBoundary),
+      bool currentExpanded = false;
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _FakeSettingsService(),
+          child: MaterialApp(
+            localizationsDelegates: const [
+              AppLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+            ],
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: const Locale('zh'),
+            home: Material(
+              child: SingleChildScrollView(
+                child: StatefulBuilder(
+                  builder: (context, setState) {
+                    return QuoteItemWidget(
+                      quote: richQuote,
+                      tagMap: const {},
+                      isExpanded: currentExpanded,
+                      onToggleExpanded: (val) {
+                        setState(() {
+                          currentExpanded = val;
+                        });
+                      },
+                      onEdit: () {},
+                      onDelete: () {},
+                      onAskAI: () {},
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
       );
-      expect(repaintInTransform, findsWidgets);
+      await tester.pumpAndSettle();
+
+      final rootLayoutBuilderElement = tester.element(
+        find.descendant(
+          of: find.byType(QuoteItemWidget),
+          matching: find.byType(LayoutBuilder),
+        ),
+      );
+      final contentGesture = find.byKey(
+        const ValueKey('quote_item.double_tap_region'),
+      );
+
+      await tester.tap(contentGesture);
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.tap(contentGesture);
+      await tester.pump();
+
+      final quillFinder = find.byWidgetPredicate(
+        (w) => w.runtimeType.toString().contains('QuillEditor'),
+      );
+      expect(quillFinder, findsOneWidget);
+      final quillElementAt0ms = tester.element(quillFinder);
+
+      for (final step in const [85, 85, 30, 60]) {
+        await tester.pump(Duration(milliseconds: step));
+        expect(
+          identical(
+            tester.element(
+              find.descendant(
+                of: find.byType(QuoteItemWidget),
+                matching: find.byType(LayoutBuilder),
+              ),
+            ),
+            rootLayoutBuilderElement,
+          ),
+          isTrue,
+        );
+        expect(
+          identical(tester.element(quillFinder), quillElementAt0ms),
+          isTrue,
+          reason: '展开全程及 170ms 高度补间结束后 QuillEditor 不应发生二次卸载重挂载',
+        );
+      }
     });
 
     testWidgets('富文本默认显示 deltaContent', (tester) async {
