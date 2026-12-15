@@ -170,6 +170,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
   set _aiSummary(String? value) => _aiSummaryNotifier.value = value;
 
   Quote? _fullInitialQuote;
+  Future<void>? _fullQuoteFetchFuture;
   final ValueNotifier<bool> _isLoadingFullQuoteNotifier =
       ValueNotifier<bool>(false);
   bool get _isLoadingFullQuote => _isLoadingFullQuoteNotifier.value;
@@ -627,7 +628,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
 
       // 异步获取完整的 Quote 信息（防止列表页传递的是不完整的对象）
       _isLoadingFullQuote = true;
-      _fetchFullQuote().whenComplete(() {
+      _fullQuoteFetchFuture = _fetchFullQuote().whenComplete(() {
         if (mounted) {
           _recordDialogPerfStateChange('fullQuoteLoadingDone');
           _isLoadingFullQuote = false;
@@ -849,6 +850,22 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       }
     } catch (e) {
       logDebug('获取完整笔记详情失败: $e');
+    }
+  }
+
+  /// 等待编辑模式下的 `getQuoteById` 补全完成（带短超时兜底），
+  /// 防止快速触发保存或切换全屏时把数据库中未投影的 `ext_attributes`、`ai_analysis` 与 `summary` 覆盖为空。
+  Future<void> _awaitFullQuoteHydration({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    final pending = _fullQuoteFetchFuture;
+    if (pending == null || _fullInitialQuote != null) return;
+    try {
+      await pending.timeout(timeout);
+    } on TimeoutException {
+      logDebug('等待完整笔记详情超时，回退使用初始笔记对象');
+    } catch (_) {
+      // _fetchFullQuote 内部已兜底记录异常
     }
   }
 
@@ -1881,6 +1898,14 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     final navigator = Navigator.of(context);
 
     try {
+      if (widget.initialQuote?.id != null) {
+        await _awaitFullQuoteHydration();
+        if (!mounted) {
+          _isSaving = false;
+          return null;
+        }
+      }
+
       // 获取当前时间段
       final String currentDayPeriodKey = TimeUtils.getCurrentDayPeriodKey();
 
@@ -2260,6 +2285,13 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                                                       .currentPosition
                                                       ?.longitude;
 
+                                      if (widget.initialQuote?.id != null) {
+                                        await _awaitFullQuoteHydration();
+                                        if (!context.mounted) return;
+                                      }
+                                      final hydratedQuote = _fullInitialQuote ??
+                                          widget.initialQuote;
+
                                       final tempQuote = Quote(
                                         id: widget.initialQuote
                                             ?.id, // 保持原有ID（如果是编辑模式）
@@ -2291,23 +2323,20 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                                             : null,
                                         weather: currentWeather,
                                         temperature: currentTemperature,
-                                        aiAnalysis:
-                                            widget.initialQuote?.aiAnalysis,
-                                        sentiment:
-                                            widget.initialQuote?.sentiment,
-                                        keywords: widget.initialQuote?.keywords,
-                                        summary: widget.initialQuote?.summary,
-                                        categoryId:
-                                            widget.initialQuote?.categoryId,
+                                        aiAnalysis: _aiSummary ??
+                                            hydratedQuote?.aiAnalysis,
+                                        sentiment: hydratedQuote?.sentiment,
+                                        keywords: hydratedQuote?.keywords,
+                                        summary: hydratedQuote?.summary,
+                                        categoryId: hydratedQuote?.categoryId,
                                         editSource:
                                             widget.initialQuote?.editSource,
                                         deltaContent:
                                             widget.initialQuote?.deltaContent,
                                         dayPeriod:
                                             widget.initialQuote?.dayPeriod,
-                                        extAttributes: (_fullInitialQuote ??
-                                                widget.initialQuote)
-                                            ?.extAttributes,
+                                        extAttributes:
+                                            hydratedQuote?.extAttributes,
                                       );
 
                                       if (!context.mounted) return;

@@ -997,6 +997,7 @@ class _LifecycleAwareRealPaginationDbService extends DatabaseService {
     String? dateStart,
     String? dateEnd,
     bool includeDeleted = false,
+    bool includeExtAttributes = false,
   }) async {
     final gate = queryGate;
     if (gate != null) {

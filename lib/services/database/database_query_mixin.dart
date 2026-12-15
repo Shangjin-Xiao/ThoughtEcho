@@ -2,6 +2,35 @@ part of '../database_service.dart';
 
 /// Mixin providing core query operations for DatabaseService.
 mixin _DatabaseQueryMixin on _DatabaseServiceBase {
+  static const List<String> _listQueryColumns = <String>[
+    'q.id',
+    'q.content',
+    'q.date',
+    'q.source',
+    'q.source_author',
+    'q.source_work',
+    'q.category_id',
+    'q.color_hex',
+    'q.location',
+    'q.poi_name',
+    'q.latitude',
+    'q.longitude',
+    'q.weather',
+    'q.temperature',
+    'q.edit_source',
+    'q.delta_content',
+    'q.day_period',
+    'q.last_modified',
+    'q.favorite_count',
+    'q.is_deleted',
+    'q.deleted_at',
+  ];
+
+  static const List<String> _listQueryColumnsWithExt = <String>[
+    ..._listQueryColumns,
+    'q.ext_attributes',
+  ];
+
   String _buildQuoteQuerySignature({
     required List<String>? tagIds,
     required String? categoryId,
@@ -16,6 +45,7 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
     required String? dateEnd,
     required bool includeDeleted,
     required bool enforceForegroundLifecycle,
+    required bool includeExtAttributes,
   }) {
     final normalizedTags = tagIds == null || tagIds.isEmpty
         ? const <String>[]
@@ -51,7 +81,8 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
         '|hide:$shouldExcludeHidden'
         '|ds:$normalizedDateStart|de:$normalizedDateEnd'
         '|del:$includeDeleted'
-        '|fg:$enforceForegroundLifecycle';
+        '|fg:$enforceForegroundLifecycle'
+        '|ext:$includeExtAttributes';
   }
 
   Future<List<Quote>> _coalesceInFlightQuoteQuery({
@@ -118,6 +149,7 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
     String? dateStart,
     String? dateEnd,
     bool includeDeleted = false,
+    bool includeExtAttributes = false,
     bool Function()? isCancelled,
     bool enforceForegroundLifecycle = false,
   }) async {
@@ -273,6 +305,7 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
           dateStart: dateStart,
           dateEnd: dateEnd,
           includeDeleted: includeDeleted,
+          includeExtAttributes: includeExtAttributes,
           shouldAbortAttempt: shouldAbortAttempt,
           enforceForegroundLifecycle: enforceForegroundLifecycle,
         );
@@ -301,6 +334,7 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
     String? dateStart,
     String? dateEnd,
     bool includeDeleted = false,
+    bool includeExtAttributes = false,
   }) async {
     final paginationContext = Zone.current[_paginationThrowingQueryZoneKey]
         as _PaginationQueryZoneContext?;
@@ -318,6 +352,7 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
         dateStart: dateStart,
         dateEnd: dateEnd,
         includeDeleted: includeDeleted,
+        includeExtAttributes: includeExtAttributes,
         isCancelled: paginationContext.isCancelled,
         enforceForegroundLifecycle:
             paginationContext.enforceForegroundLifecycle,
@@ -338,6 +373,7 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
       dateEnd: dateEnd,
       includeDeleted: includeDeleted,
       enforceForegroundLifecycle: false,
+      includeExtAttributes: includeExtAttributes,
     );
 
     try {
@@ -357,6 +393,7 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
           dateStart: dateStart,
           dateEnd: dateEnd,
           includeDeleted: includeDeleted,
+          includeExtAttributes: includeExtAttributes,
           isCancelled: () => _isDisposed || flight.areAllWaitersCancelled,
           enforceForegroundLifecycle: false,
         ),
@@ -488,6 +525,7 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
     String? dateStart,
     String? dateEnd,
     bool includeDeleted = false,
+    bool includeExtAttributes = false,
     bool Function()? shouldAbortAttempt,
     bool enforceForegroundLifecycle = false,
   }) async {
@@ -614,30 +652,8 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
     final stopwatch = Stopwatch()..start();
     final maps = await db.query(
       'quotes q',
-      columns: [
-        'q.id',
-        'q.content',
-        'q.date',
-        'q.source',
-        'q.source_author',
-        'q.source_work',
-        'q.category_id',
-        'q.color_hex',
-        'q.location',
-        'q.poi_name',
-        'q.latitude',
-        'q.longitude',
-        'q.weather',
-        'q.temperature',
-        'q.edit_source',
-        'q.delta_content',
-        'q.day_period',
-        'q.last_modified',
-        'q.favorite_count',
-        'q.is_deleted',
-        'q.deleted_at',
-        'q.ext_attributes',
-      ],
+      columns:
+          includeExtAttributes ? _listQueryColumnsWithExt : _listQueryColumns,
       where: whereStr,
       whereArgs: args.isNotEmpty ? args : null,
       orderBy: correctedOrderBy,

@@ -49,7 +49,7 @@ extension _NoteEditorAIFeatures on _NoteFullEditorPageState {
   Future<void> _openAiAssistant(String? initialQuestion) async {
     if (_mediaState.isSaving) return;
     if (_editorState.isLoadingFullQuote && widget.initialQuote?.id != null) {
-      await _fetchFullQuote();
+      await _awaitFullQuoteHydration();
       if (!mounted) return;
     }
 

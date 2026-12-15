@@ -3,8 +3,20 @@ part of '../note_full_editor_page.dart';
 /// Document initialization, content processing, and memory-safe content
 /// retrieval for the rich text editor.
 extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
-  /// 异步获取完整笔记数据
-  Future<void> _fetchFullQuote() async {
+  /// 异步获取完整笔记数据（去重保存 Future，供快速保存与 AI 入口等待补全）
+  Future<void> _fetchFullQuote() {
+    final existing = _editorState.fullQuoteFetchFuture;
+    if (existing != null) return existing;
+    if (!mounted || widget.initialQuote?.id == null) {
+      return Future<void>.value();
+    }
+
+    final future = _runFetchFullQuote();
+    _editorState.fullQuoteFetchFuture = future;
+    return future;
+  }
+
+  Future<void> _runFetchFullQuote() async {
     if (!mounted || widget.initialQuote?.id == null) return;
 
     try {
@@ -26,6 +38,23 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
           _editorState.isLoadingFullQuote = false;
         });
       }
+    }
+  }
+
+  /// 等待编辑模式下的 `getQuoteById` 补全完成（带短超时兜底），
+  /// 防止快速保存覆盖数据库中的 `ext_attributes`、`ai_analysis` 与 `summary`。
+  Future<void> _awaitFullQuoteHydration({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    if (widget.initialQuote?.id == null || !_editorState.isLoadingFullQuote) {
+      return;
+    }
+    try {
+      await _fetchFullQuote().timeout(timeout);
+    } on TimeoutException {
+      logDebug('等待完整笔记数据超时，回退使用初始笔记对象');
+    } catch (_) {
+      // _runFetchFullQuote 内部已兜底记录异常
     }
   }
 

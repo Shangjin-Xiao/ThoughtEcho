@@ -312,6 +312,7 @@ class BackupService {
           limit: pageSize,
           excludeHiddenNotes: false, // 备份包含隐藏笔记
           includeDeleted: true,
+          includeExtAttributes: true,
         );
 
         if (quotes.isEmpty) break;
