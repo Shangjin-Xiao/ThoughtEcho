@@ -1,5 +1,6 @@
 import 'dart:collection';
 import 'dart:math' as math;
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderAnimatedSize;
@@ -46,6 +47,7 @@ class QuoteItemWidget extends StatefulWidget {
   final Map<String, NoteTag> tagMap;
   final bool isExpanded;
   final Function(bool) onToggleExpanded;
+  final VoidCallback? onCollapseCompleted;
   final Function() onEdit;
   final Function() onDelete;
   final Function() onAskAI;
@@ -81,6 +83,14 @@ class QuoteItemWidget extends StatefulWidget {
   /// ListView 传负 padding 会命中 RenderSliverPadding 的 assert(isNonNegative)。
   final double? topMarginOverride;
 
+  /// 卡片长按进入多选仅响应触控/手写笔，避免在桌面端与鼠标拖拽滚动抢占手势竞技场。
+  static const Set<PointerDeviceKind> touchLongPressDevices = {
+    PointerDeviceKind.touch,
+    PointerDeviceKind.stylus,
+    PointerDeviceKind.invertedStylus,
+    PointerDeviceKind.unknown,
+  };
+
   /// 卡片默认的上下外边距。
   static const double defaultCardMarginVertical = 6.0;
 
@@ -103,6 +113,7 @@ class QuoteItemWidget extends StatefulWidget {
     required this.tagMap,
     required this.isExpanded,
     required this.onToggleExpanded,
+    this.onCollapseCompleted,
     required this.onEdit,
     required this.onDelete,
     required this.onAskAI,
@@ -592,12 +603,33 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
   /// 正文尺寸折叠/展开过渡态守卫。
   ///
   /// 遵循 `lib/widgets/AGENTS.md` 规范：静态卡片一律不挂动画机件。
-  /// 仅在双击或外部驱动展开/收起过渡期间挂载 [AnimatedSize]（并同步维持动画外壳以防
-  /// 根壳类型切换销毁 [RenderAnimatedSize]），动画完成触发 [onEnd] 或无补间兜底后
-  /// 复位并卸载，消除静态展示与列表滑动时的持续布局与 Ticker 开销。
+  /// 仅在双击或外部驱动展开/收起过渡期间挂载 [AnimatedSize]（并同步维持动画外壳），
+  /// 等待 170ms 尺寸补间、200ms 外壳装饰补间与 240ms 双击反馈三路动画全部完成后
+  /// 统一复位并卸载，消除静态展示与列表滑动时的持续布局与 Ticker 开销。
   bool _isSizeTransitionActive = false;
   int _sizeTransitionToken = 0;
   GlobalKey? _animatedSizeKey;
+
+  /// 实例级私有 GlobalKey，用于在根壳三态切换（RepaintBoundary / AnimatedContainer /
+  /// 多选 Stack）、正文过渡壳（RepaintBoundary / AnimatedSize）与正文 Stack / 提示 Column
+  /// 之间同帧嫁接保活子树（含根部唯一 LayoutBuilder 与已展开 QuillEditor），零静态 Element 净增。
+  final GlobalKey _cardContentKey = GlobalKey();
+  final GlobalKey _contentBodyKey = GlobalKey();
+  final GlobalKey _quoteContentStackKey = GlobalKey();
+
+  /// 外部直接变更 [QuoteItemWidget.isExpanded] 时的单帧滞后态：
+  /// 首帧维持旧展开值供 [AnimatedSize] 捕获起始高度，帧后提交新值以产生平滑补间。
+  bool? _deferredExpanded;
+  bool get _effectiveExpanded => _deferredExpanded ?? widget.isExpanded;
+
+  /// 根壳 [AnimatedContainer] 是否正在播放 200ms 装饰/阴影过渡。
+  bool _isShellDecorationAnimating = false;
+  BoxDecoration? _lastShellDecoration;
+  EdgeInsetsGeometry? _lastShellMargin;
+  bool? _lastShellInSelectionStack;
+
+  /// 标记当前过渡是否为展开态收起，在尺寸补间结束时触发 [QuoteItemWidget.onCollapseCompleted]。
+  bool _notifyCollapseOnSizeEnd = false;
 
   bool get _isAnimatedSizeAnimating {
     final renderObject = _animatedSizeKey?.currentContext?.findRenderObject();
@@ -652,22 +684,56 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
 
   void _handleDoubleTapStatusChanged(AnimationStatus status) {
     if (status != AnimationStatus.completed) return;
-    // 双击反馈时长（240ms）晚于 AnimatedSwitcher 淡出时长（130ms）：
-    // 若此时并未启动或维持任何尺寸补间（例如展开前后高度一致或连续重排提前终止），
-    // 则在帧后安全回收过渡守卫，避免仅依赖 onEnd 导致 AnimatedSize 常驻。
-    _schedulePostFrameIdleCleanup(_sizeTransitionToken);
+    // 双击反馈时长（240ms）晚于 AnimatedSize（170ms）与 AnimatedContainer（200ms）：
+    // 若过渡守卫仍激活则汇聚至统一守卫检查；若守卫已因无状态变化提前复位，则刷新一次
+    // 树以卸载已归零的双击反馈包装层。
+    if (_isSizeTransitionActive) {
+      _tryFinishTransitionGuard(_sizeTransitionToken);
+    } else if (mounted) {
+      setState(() {});
+    }
   }
 
-  void _schedulePostFrameIdleCleanup(int token) {
+  void _handleShellDecorationEnd() {
+    _isShellDecorationAnimating = false;
+    if (!mounted || !_isSizeTransitionActive) return;
+    _tryFinishTransitionGuard(_sizeTransitionToken);
+  }
+
+  void _notifyCollapseIfNeeded() {
+    if (_notifyCollapseOnSizeEnd && !_effectiveExpanded) {
+      _notifyCollapseOnSizeEnd = false;
+      widget.onCollapseCompleted?.call();
+    }
+  }
+
+  void _tryFinishTransitionGuard(int token) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
           !_isSizeTransitionActive ||
           _sizeTransitionToken != token) {
         return;
       }
-      if (!_isAnimatedSizeAnimating && !_isDoubleTapAnimating) {
+      if (!_isAnimatedSizeAnimating &&
+          !_isDoubleTapAnimating &&
+          !_isShellDecorationAnimating) {
+        _notifyCollapseIfNeeded();
         setState(() {
           _isSizeTransitionActive = false;
+          _deferredExpanded = null;
+        });
+      } else if (!_isDoubleTapAnimating &&
+          !_isShellDecorationAnimating &&
+          _isAnimatedSizeAnimating) {
+        // 当双击反馈与外壳阴影均已播完但 RenderAnimatedSize 仍处于 unstable 状态
+        //（稳定后直接 stop 且不触发 onEnd）时，在下一帧复检一次以防守卫悬空。
+        WidgetsBinding.instance.scheduleFrameCallback((_) {
+          if (!mounted ||
+              !_isSizeTransitionActive ||
+              _sizeTransitionToken != token) {
+            return;
+          }
+          _tryFinishTransitionGuard(token);
         });
       }
     });
@@ -683,7 +749,11 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
           _sizeTransitionToken != token) {
         return;
       }
-      if (widget.isExpanded == previousExpanded && !_isAnimatedSizeAnimating) {
+      if (widget.isExpanded == previousExpanded &&
+          !_isAnimatedSizeAnimating &&
+          !_isShellDecorationAnimating) {
+        // 外部未响应展开状态变更：卸载未使用的 AnimatedSize，
+        // 240ms 双击反馈层通过 _contentBodyKey 保活继续播完至结束。
         setState(() {
           _isSizeTransitionActive = false;
         });
@@ -695,12 +765,28 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
   void didUpdateWidget(QuoteItemWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isExpanded != widget.isExpanded) {
+      final bool collapsing = oldWidget.isExpanded && !widget.isExpanded;
+      _notifyCollapseOnSizeEnd = collapsing;
       if (!_isSizeTransitionActive) {
+        // 外部直接变更 isExpanded：先维持旧值一帧挂载 AnimatedSize 捕获起始高度，
+        // 帧后再切至最新 widget.isExpanded，避免 0ms 硬切跳变。
         final token = ++_sizeTransitionToken;
         _isSizeTransitionActive = true;
-        _schedulePostFrameIdleCleanup(token);
+        _deferredExpanded = oldWidget.isExpanded;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted ||
+              !_isSizeTransitionActive ||
+              _sizeTransitionToken != token) {
+            return;
+          }
+          setState(() {
+            _deferredExpanded = null;
+          });
+          _tryFinishTransitionGuard(token);
+        });
       } else {
-        _schedulePostFrameIdleCleanup(_sizeTransitionToken);
+        _deferredExpanded = null;
+        _tryFinishTransitionGuard(_sizeTransitionToken);
       }
     }
   }
@@ -709,6 +795,12 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
   void dispose() {
     _doubleTapController?.dispose();
     _isSizeTransitionActive = false;
+    _isShellDecorationAnimating = false;
+    _deferredExpanded = null;
+    _notifyCollapseOnSizeEnd = false;
+    _lastShellDecoration = null;
+    _lastShellMargin = null;
+    _lastShellInSelectionStack = null;
     super.dispose();
   }
 
@@ -1036,6 +1128,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     // 切换，`AnimatedSwitcher` 那套动画机件（一个 `AnimationController` 加一层
     // `FadeTransition`）对它一次都用不上，却要在每次首建时挂满整棵子树。
     final Widget content = Stack(
+      key: _quoteContentStackKey,
       clipBehavior: Clip.none,
       children: [
         // 撑满可用宽度：纯文本正文在宽松约束下只有最长行那么宽（手动换行的
@@ -1050,9 +1143,16 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
             switchInCurve: Curves.easeOut,
             switchOutCurve: Curves.easeIn,
             layoutBuilder: (currentChild, previousChildren) => Stack(
-              clipBehavior: Clip.none,
+              clipBehavior:
+                  previousChildren.isEmpty ? Clip.none : Clip.hardEdge,
               children: [
-                ...previousChildren,
+                for (final previous in previousChildren)
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: IgnorePointer(child: previous),
+                  ),
                 if (currentChild != null) currentChild,
               ],
             ),
@@ -1104,7 +1204,9 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     required bool canToggle,
   }) {
     final controller = _doubleTapController;
-    final Widget content = controller == null
+    final bool showDoubleTapFeedback = controller != null &&
+        (_isDoubleTapAnimating || _isSizeTransitionActive);
+    final Widget content = !showDoubleTapFeedback
         ? child
         : _buildDoubleTapFeedback(
             innerTheme: innerTheme,
@@ -1123,14 +1225,16 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
               _sizeTransitionToken != token) {
             return;
           }
+          _notifyCollapseIfNeeded();
           setState(() {
             _isSizeTransitionActive = false;
+            _deferredExpanded = null;
           });
         });
       }
       // 未处于过渡态或不可展开的卡片直接返回静态 RepaintBoundary 隔离内容；
-      // 避免静态卡片与列表滑动时底层 RenderAnimatedSize 常驻导致的持续尺寸对比与 Ticker 开销。
-      return RepaintBoundary(child: content);
+      // 绑定 _contentBodyKey 以在 RepaintBoundary 与 AnimatedSize 之间同帧嫁接保活子树。
+      return RepaintBoundary(key: _contentBodyKey, child: content);
     }
 
     return AnimatedSize(
@@ -1140,7 +1244,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
       alignment: Alignment.topLeft,
       clipBehavior: Clip.none,
       onEnd: _handleSizeTransitionEnd,
-      child: RepaintBoundary(child: content),
+      child: RepaintBoundary(key: _contentBodyKey, child: content),
     );
   }
 
@@ -1157,9 +1261,8 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
         return;
       }
       if (_isAnimatedSizeAnimating) return;
-      setState(() {
-        _isSizeTransitionActive = false;
-      });
+      _notifyCollapseIfNeeded();
+      _tryFinishTransitionGuard(token);
     });
   }
 
@@ -1183,34 +1286,33 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
         return Transform.scale(
           scale: scaleAnimation.value,
           alignment: Alignment.topLeft,
-          child: highlightOpacity > 0
-              ? Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    child!,
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: ExcludeSemantics(
-                          child: DecoratedBox(
-                            key: const ValueKey(
-                              'quote_item.double_tap_overlay',
-                            ),
-                            decoration: BoxDecoration(
-                              color: (brightness == Brightness.dark
-                                      ? innerTheme.colorScheme.onSurface
-                                      : innerTheme
-                                          .colorScheme.surfaceContainerLowest)
-                                  .withValues(
-                                alpha: overlayStrength * highlightOpacity,
-                              ),
-                            ),
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              child!,
+              if (highlightOpacity > 0)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: ExcludeSemantics(
+                      child: DecoratedBox(
+                        key: const ValueKey(
+                          'quote_item.double_tap_overlay',
+                        ),
+                        decoration: BoxDecoration(
+                          color: (brightness == Brightness.dark
+                                  ? innerTheme.colorScheme.onSurface
+                                  : innerTheme
+                                      .colorScheme.surfaceContainerLowest)
+                              .withValues(
+                            alpha: overlayStrength * highlightOpacity,
                           ),
                         ),
                       ),
                     ),
-                  ],
-                )
-              : child!,
+                  ),
+                ),
+            ],
+          ),
         );
       },
     );
@@ -1842,7 +1944,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     final theme = Theme.of(context);
     final l10n = AppLocalizations.of(context);
     final quote = widget.quote;
-    final isExpanded = widget.isExpanded;
+    final isExpanded = _effectiveExpanded;
 
     final colors = QuoteCardColors.fromHex(quote.colorHex, theme.colorScheme);
     final Color cardColor = colors.cardColor;
@@ -1950,6 +2052,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
           : null,
     );
     final cardChild = Padding(
+      key: _cardContentKey,
       padding: const EdgeInsets.all(12), // 减少内边距从16到12
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -2154,10 +2257,24 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
         widget.selectionMode || isExpanded || _isSizeTransitionActive;
     final Widget card;
     if (shouldAnimateCardShell) {
+      final bool shellUpdatedInPlace =
+          _lastShellInSelectionStack == widget.selectionMode;
+      if (!shellUpdatedInPlace) {
+        // AnimatedContainer 本帧全新挂载（从未挂载或跨 Stack 槽位切换），不会触发隐式补间与 onEnd。
+        _isShellDecorationAnimating = false;
+      } else if (_lastShellDecoration != cardDecoration ||
+          _lastShellMargin != cardMargin) {
+        _isShellDecorationAnimating = true;
+      }
+      _lastShellDecoration = cardDecoration;
+      _lastShellMargin = cardMargin;
+      _lastShellInSelectionStack = widget.selectionMode;
+
       final animatedShell = AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         margin: cardMargin,
         decoration: cardDecoration,
+        onEnd: _handleShellDecorationEnd,
         child: RepaintBoundary(
           child: cardChild,
         ),
@@ -2181,6 +2298,10 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
         ],
       );
     } else {
+      _isShellDecorationAnimating = false;
+      _lastShellDecoration = null;
+      _lastShellMargin = null;
+      _lastShellInSelectionStack = null;
       // 性能优化（第一步）：折叠态静态卡片用 RepaintBoundary 隔离绘制。
       // 卡片阴影（BoxShadow 高斯模糊）与渐变属于静态像素，套重绘边界后
       // 其栅格结果可被缓存，滚动时仅做位移合成，避免每帧重新栅格化阴影。
@@ -2207,7 +2328,9 @@ const double _selectionBadgeOverhang = 6;
 /// 多选态卡片右上角的勾选徽章：已选为实心主色对勾，未选为轻描边空心圆。
 ///
 /// 只在 `selectionMode == true` 时挂载，日常浏览态不贡献任何 element。
-class _SelectionCheckBadge extends StatelessWidget {
+/// 首次进入多选态时直接渲染静态徽章，仅当单卡选中态实际翻转时才启用 180ms
+/// [AnimatedSwitcher]，避免进入多选首帧为保活窗口内大量未勾选卡片批量创建动画控制器。
+class _SelectionCheckBadge extends StatefulWidget {
   const _SelectionCheckBadge({
     required this.selected,
     required this.cardColor,
@@ -2219,49 +2342,86 @@ class _SelectionCheckBadge extends StatelessWidget {
   final Color cardColor;
 
   @override
+  State<_SelectionCheckBadge> createState() => _SelectionCheckBadgeState();
+}
+
+class _SelectionCheckBadgeState extends State<_SelectionCheckBadge> {
+  bool _enableSwitcher = false;
+  bool? _deferredSelected;
+
+  @override
+  void didUpdateWidget(_SelectionCheckBadge oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selected != widget.selected) {
+      if (!_enableSwitcher) {
+        _enableSwitcher = true;
+        _deferredSelected = oldWidget.selected;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _deferredSelected == null) return;
+          setState(() {
+            _deferredSelected = null;
+          });
+        });
+      } else {
+        _deferredSelected = null;
+      }
+    }
+  }
+
+  Widget _buildBadge(ColorScheme colorScheme, bool isSelected) {
+    return isSelected
+        ? DecoratedBox(
+            key: const ValueKey<bool>(true),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: colorScheme.primary,
+              // 一圈卡片底色描边，把徽章从主色选中边框上「抠」出来。
+              border: Border.all(color: widget.cardColor, width: 2),
+            ),
+            child: SizedBox.square(
+              dimension: _SelectionCheckBadge._size,
+              child: Icon(
+                Icons.check_rounded,
+                size: 14,
+                color: colorScheme.onPrimary,
+              ),
+            ),
+          )
+        : DecoratedBox(
+            key: const ValueKey<bool>(false),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: widget.cardColor,
+              border: Border.all(
+                color: colorScheme.outline.withValues(alpha: 0.55),
+                width: 1.5,
+              ),
+            ),
+            child: const SizedBox.square(dimension: _SelectionCheckBadge._size),
+          );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final badge = _buildBadge(
+      colorScheme,
+      _deferredSelected ?? widget.selected,
+    );
     return IgnorePointer(
       child: ExcludeSemantics(
-        child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 180),
-          switchInCurve: Curves.easeOutBack,
-          switchOutCurve: Curves.easeIn,
-          transitionBuilder: (child, animation) => ScaleTransition(
-            scale: Tween<double>(begin: 0.6, end: 1).animate(animation),
-            child: FadeTransition(opacity: animation, child: child),
-          ),
-          child: selected
-              ? DecoratedBox(
-                  key: const ValueKey<bool>(true),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: colorScheme.primary,
-                    // 一圈卡片底色描边，把徽章从主色选中边框上「抠」出来。
-                    border: Border.all(color: cardColor, width: 2),
-                  ),
-                  child: SizedBox.square(
-                    dimension: _size,
-                    child: Icon(
-                      Icons.check_rounded,
-                      size: 14,
-                      color: colorScheme.onPrimary,
-                    ),
-                  ),
-                )
-              : DecoratedBox(
-                  key: const ValueKey<bool>(false),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: cardColor,
-                    border: Border.all(
-                      color: colorScheme.outline.withValues(alpha: 0.55),
-                      width: 1.5,
-                    ),
-                  ),
-                  child: const SizedBox.square(dimension: _size),
+        child: _enableSwitcher
+            ? AnimatedSwitcher(
+                duration: const Duration(milliseconds: 180),
+                switchInCurve: Curves.easeOutBack,
+                switchOutCurve: Curves.easeIn,
+                transitionBuilder: (child, animation) => ScaleTransition(
+                  scale: Tween<double>(begin: 0.6, end: 1).animate(animation),
+                  child: FadeTransition(opacity: animation, child: child),
                 ),
-        ),
+                child: badge,
+              )
+            : badge,
       ),
     );
   }
