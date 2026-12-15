@@ -19,5 +19,40 @@ void main() {
       DatabasePlatformInit.initialize();
       expect(DatabasePlatformInit.isInitialized, isTrue);
     });
+
+    test('shouldUseBundledFfi returns true for Windows, Android, and iOS', () {
+      expect(
+        DatabasePlatformInit.shouldUseBundledFfi(
+          isWindows: true,
+          isAndroid: false,
+          isIOS: false,
+        ),
+        isTrue,
+      );
+      expect(
+        DatabasePlatformInit.shouldUseBundledFfi(
+          isWindows: false,
+          isAndroid: true,
+          isIOS: false,
+        ),
+        isTrue,
+      );
+      expect(
+        DatabasePlatformInit.shouldUseBundledFfi(
+          isWindows: false,
+          isAndroid: false,
+          isIOS: true,
+        ),
+        isTrue,
+      );
+      expect(
+        DatabasePlatformInit.shouldUseBundledFfi(
+          isWindows: false,
+          isAndroid: false,
+          isIOS: false,
+        ),
+        isFalse,
+      );
+    });
   });
 }

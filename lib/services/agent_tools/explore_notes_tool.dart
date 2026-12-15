@@ -157,29 +157,55 @@ class ExploreNotesTool extends AgentTool {
       final offset = call.getInt('offset', defaultValue: 0);
       final limit = call.getInt('limit', defaultValue: 10).clamp(1, 20).toInt();
 
-      final quotes = await _db.getUserQuotes(
-        searchQuery: query.isEmpty ? null : query,
+      final normalizedQuery = query.isEmpty ? null : query;
+      final normalizedCategoryId = categoryId.isEmpty ? null : categoryId;
+      final normalizedDateStart = dateStart.isEmpty ? null : dateStart;
+      final normalizedDateEnd = dateEnd.isEmpty ? null : dateEnd;
+
+      final quotesFuture = _db.getUserQuotes(
+        searchQuery: normalizedQuery,
         tagIds: tagIds,
-        categoryId: categoryId.isEmpty ? null : categoryId,
-        dateStart: dateStart.isEmpty ? null : dateStart,
-        dateEnd: dateEnd.isEmpty ? null : dateEnd,
+        categoryId: normalizedCategoryId,
+        dateStart: normalizedDateStart,
+        dateEnd: normalizedDateEnd,
         selectedWeathers: weathers,
         selectedDayPeriods: dayPeriods,
         offset: offset,
         limit: limit,
       );
+      final categoriesFuture = _db.getTags();
 
-      final total = await _db.getQuotesCount(
-        searchQuery: query.isEmpty ? null : query,
-        tagIds: tagIds,
-        categoryId: categoryId.isEmpty ? null : categoryId,
-        dateStart: dateStart.isEmpty ? null : dateStart,
-        dateEnd: dateEnd.isEmpty ? null : dateEnd,
-        selectedWeathers: weathers,
-        selectedDayPeriods: dayPeriods,
-      );
+      final (quotes, total, categories) = offset == 0
+          ? await () async {
+              final (fetchedQuotes, fetchedCategories) =
+                  await (quotesFuture, categoriesFuture).wait;
+              final fetchedTotal = fetchedQuotes.length < limit
+                  ? fetchedQuotes.length
+                  : await _db.getQuotesCount(
+                      searchQuery: normalizedQuery,
+                      tagIds: tagIds,
+                      categoryId: normalizedCategoryId,
+                      dateStart: normalizedDateStart,
+                      dateEnd: normalizedDateEnd,
+                      selectedWeathers: weathers,
+                      selectedDayPeriods: dayPeriods,
+                    );
+              return (fetchedQuotes, fetchedTotal, fetchedCategories);
+            }()
+          : await (
+              quotesFuture,
+              _db.getQuotesCount(
+                searchQuery: normalizedQuery,
+                tagIds: tagIds,
+                categoryId: normalizedCategoryId,
+                dateStart: normalizedDateStart,
+                dateEnd: normalizedDateEnd,
+                selectedWeathers: weathers,
+                selectedDayPeriods: dayPeriods,
+              ),
+              categoriesFuture,
+            ).wait;
 
-      final categories = await _db.getTags();
       final tagNameMap = <String, String>{
         for (final category in categories) category.id: category.name,
       };

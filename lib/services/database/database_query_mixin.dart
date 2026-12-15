@@ -547,8 +547,8 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
       }
     }
 
-    // 优化：搜索查询使用FTS（全文搜索）如果可用，否则使用优化的LIKE查询
-    _applySearchQuery(searchQuery, conditions, args);
+    // 搜索查询：>= 3 字符字面量优先走 FTS5 trigram 预筛并叠加 LIKE 精确复核，短词自动回退 LIKE
+    await _applySearchQueryForDb(db, searchQuery, conditions, args);
 
     // 天气筛选
     if (selectedWeathers != null && selectedWeathers.isNotEmpty) {

@@ -786,6 +786,21 @@ class DatabaseHealthService {
       // 3. 重建索引
       await db.execute('REINDEX');
 
+      // 4. VACUUM 可能重排无 INTEGER PRIMARY KEY 表的隐式 rowid，
+      //    同步重建并优化外部内容 FTS5 虚拟表以确保倒排索引一致性。
+      final ftsTables = await db.rawQuery(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'quotes_fts' LIMIT 1",
+      );
+      if (ftsTables.isNotEmpty) {
+        logDebug('开始数据库维护：重建并优化 quotes_fts 全文索引');
+        await db.execute(
+          "INSERT INTO quotes_fts(quotes_fts) VALUES('rebuild')",
+        );
+        await db.execute(
+          "INSERT INTO quotes_fts(quotes_fts) VALUES('optimize')",
+        );
+      }
+
       // 记录维护后的文件大小
       if (await dbFile.exists()) {
         final sizeAfter = await dbFile.length();

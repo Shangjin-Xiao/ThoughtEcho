@@ -1155,7 +1155,6 @@ void main() {
 
       const expectedIndexes = <String>{
         'idx_chat_sessions_last_active',
-        'idx_chat_messages_content',
         'idx_chat_messages_session_created',
         'idx_chat_sessions_pinned_active',
         'idx_chat_sessions_type_active',
@@ -1165,6 +1164,7 @@ void main() {
         'idx_chat_sessions_note_id',
         'idx_chat_sessions_type',
         'idx_chat_messages_session_id',
+        'idx_chat_messages_content',
       };
 
       Future<Set<String>> readCustomIndexNames(Database db) async {
@@ -1177,7 +1177,7 @@ void main() {
       }
 
       try {
-        expect(ChatSessionService.schemaVersion, equals(4));
+        expect(ChatSessionService.schemaVersion, equals(5));
 
         // 1. 验证新库初始化直接落盘 Schema v4 索引集合
         freshService = ChatSessionService(databasePath: freshPath);
@@ -1328,7 +1328,7 @@ void main() {
         expect(v4Meta, hasLength(1));
         final decodedV4 =
             jsonDecode(v4Meta.first['value'] as String) as Map<String, dynamic>;
-        expect(decodedV4['v'], equals(4));
+        expect(decodedV4['v'], equals(ChatSessionService.schemaVersion));
         expect(decodedV4['sMax'], equals(1));
         expect(decodedV4['mMax'], equals(1));
         expect(decodedV4['tMax'], equals(1));
@@ -1706,6 +1706,258 @@ void main() {
         }
         await deleteDatabase(utcDbPath);
         await deleteDatabase(mixedDbPath);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+
+    test('Schema v5 存量升级、FTS5 触发器同步（含批量级联删除）与 searchSessions 单次聚合查询计划验证',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('chat_v5_fts5_test_');
+      final legacyV4Path = path.join(tempDir.path, 'legacy_v4.db');
+      Database? rawDb;
+      Database? verifyDb;
+      ChatSessionService? service;
+
+      try {
+        // 1. 构造真实 Schema v4 存量库（含 idx_chat_messages_content，无 FTS5 表）
+        rawDb = await openDatabase(
+          legacyV4Path,
+          version: 4,
+          singleInstance: false,
+          onCreate: (db, _) async {
+            await db.execute('''
+              CREATE TABLE chat_sessions(
+                id TEXT PRIMARY KEY,
+                session_type TEXT NOT NULL DEFAULT 'note',
+                note_id TEXT,
+                title TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                last_active_at TEXT NOT NULL,
+                updated_at TEXT,
+                is_pinned INTEGER NOT NULL DEFAULT 0
+              )
+            ''');
+            await db.execute('''
+              CREATE TABLE chat_messages(
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user',
+                content TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT,
+                included_in_context INTEGER NOT NULL DEFAULT 1,
+                meta_json TEXT,
+                content_format TEXT,
+                delta_json TEXT,
+                FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE
+              )
+            ''');
+            await db.execute('''
+              CREATE TABLE chat_metadata(
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+              )
+            ''');
+            await db.execute('''
+              CREATE TABLE chat_tombstones(
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                deleted_at TEXT NOT NULL,
+                session_id TEXT,
+                PRIMARY KEY(entity_type, entity_id)
+              )
+            ''');
+            await db.execute(
+              'CREATE INDEX idx_chat_sessions_last_active ON chat_sessions(last_active_at DESC)',
+            );
+            await db.execute(
+              'CREATE INDEX idx_chat_messages_content ON chat_messages(content)',
+            );
+            await db.execute(
+              'CREATE INDEX idx_chat_messages_session_created ON chat_messages(session_id, created_at ASC)',
+            );
+            await db.execute(
+              'CREATE INDEX idx_chat_sessions_pinned_active ON chat_sessions(is_pinned DESC, last_active_at DESC)',
+            );
+            await db.execute(
+              'CREATE INDEX idx_chat_sessions_type_active ON chat_sessions(session_type, last_active_at DESC)',
+            );
+            await db.execute(
+              'CREATE INDEX idx_chat_sessions_note_active ON chat_sessions(note_id, last_active_at DESC)',
+            );
+
+            await db.insert('chat_sessions', <String, Object?>{
+              'id': 'v4-s1',
+              'session_type': 'free',
+              'title': '量子计算入门讨论',
+              'created_at': '2026-04-01T10:00:00.000000Z',
+              'last_active_at': '2026-04-01T12:00:00.000000Z',
+              'updated_at': '2026-04-01T12:00:00.000000Z',
+              'is_pinned': 0,
+            });
+            await db.insert('chat_sessions', <String, Object?>{
+              'id': 'v4-s2',
+              'session_type': 'free',
+              'title': '普通日常对话',
+              'created_at': '2026-04-02T10:00:00.000000Z',
+              'last_active_at': '2026-04-02T12:00:00.000000Z',
+              'updated_at': '2026-04-02T12:00:00.000000Z',
+              'is_pinned': 0,
+            });
+            await db.insert('chat_messages', <String, Object?>{
+              'id': 'v4-m1',
+              'session_id': 'v4-s2',
+              'role': 'user',
+              'content': '最早包含 "alpha_100%" 关键字的对话消息',
+              'created_at': '2026-04-02T10:05:00.000000Z',
+              'updated_at': '2026-04-02T10:05:00.000000Z',
+              'included_in_context': 1,
+            });
+            await db.insert('chat_messages', <String, Object?>{
+              'id': 'v4-m2',
+              'session_id': 'v4-s2',
+              'role': 'assistant',
+              'content': '较晚再次提到 "alpha_100%" 关键字的回复',
+              'created_at': '2026-04-02T10:10:00.000000Z',
+              'updated_at': '2026-04-02T10:10:00.000000Z',
+              'included_in_context': 1,
+            });
+            await db.insert('chat_metadata', <String, Object?>{
+              'key': 'chat_schema_v4_state',
+              'value': jsonEncode(<String, Object>{
+                'v': 4,
+                'sMax': 2,
+                'mMax': 2,
+                'tMax': 0,
+                'sTail': 'v4-s2\x1f2026-04-02T10:00:00.000000Z',
+                'mTail': 'v4-m2\x1f2026-04-02T10:10:00.000000Z',
+                'tTail': '',
+                'sOff': 0,
+                'mOff': 0,
+              }),
+            });
+          },
+        );
+        await rawDb.close();
+        rawDb = null;
+
+        // 2. 打开 v4 存量库触发 v4 -> v5 升级并验证存量可检索
+        service = ChatSessionService(databasePath: legacyV4Path);
+        await service.init();
+        expect(await service.tryFastVerifySchemaForTest(), isTrue);
+
+        // 标题命中（>=3 字）
+        final titleHits = await service.searchSessions('量子计算');
+        expect(titleHits.map((r) => r.session.id), equals(<String>['v4-s1']));
+        expect(titleHits.first.snippet, contains('量子计算'));
+
+        // 消息正文命中（特殊字符 "、_、% 且提取最早匹配消息片段）
+        final msgHits = await service.searchSessions('"alpha_100%"');
+        expect(msgHits.map((r) => r.session.id), equals(<String>['v4-s2']));
+        expect(msgHits.first.snippet, contains('最早包含'));
+
+        // 1-2 字短词自动回退
+        final shortHits = await service.searchSessions('量子');
+        expect(shortHits.map((r) => r.session.id), equals(<String>['v4-s1']));
+
+        // 3. 写入新消息、修改标题与批量删除会话后触发器同步
+        await service.updateSessionTitle('v4-s1', '新标题：星际航行日志');
+        expect(await service.searchSessions('量子计算'), isEmpty);
+        expect(
+          (await service.searchSessions('星际航行')).map((r) => r.session.id),
+          equals(<String>['v4-s1']),
+        );
+
+        await service.deleteSessions(<String>['v4-s2']);
+        expect(await service.searchSessions('"alpha_100%"'), isEmpty);
+        await service.close();
+        service = null;
+
+        // 4. 直接校验底层 FTS5 完整性、旧索引已移除与 EXPLAIN QUERY PLAN
+        verifyDb = await openDatabase(legacyV4Path);
+        final indexes = await verifyDb.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_chat_messages_content'",
+        );
+        expect(indexes, isEmpty);
+
+        await verifyDb.execute(
+          "INSERT INTO chat_sessions_fts(chat_sessions_fts) VALUES('integrity-check')",
+        );
+        await verifyDb.execute(
+          "INSERT INTO chat_messages_fts(chat_messages_fts) VALUES('integrity-check')",
+        );
+
+        final planRows = await verifyDb.rawQuery(
+          '''
+          EXPLAIN QUERY PLAN
+          WITH matched_messages AS (
+            SELECT m.session_id, m.content, m.created_at, m.rowid AS msg_rowid
+            FROM chat_messages m
+            WHERE m.rowid IN (SELECT rowid FROM chat_messages_fts WHERE chat_messages_fts MATCH ?)
+              AND m.content LIKE ?
+          ),
+          earliest_messages AS (
+            SELECT session_id, content AS matched_content
+            FROM (
+              SELECT session_id, content,
+                ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY created_at ASC, msg_rowid ASC) AS rn
+              FROM matched_messages
+            )
+            WHERE rn = 1
+          ),
+          candidate_sessions AS (
+            SELECT s.id FROM chat_sessions s
+            WHERE s.rowid IN (SELECT rowid FROM chat_sessions_fts WHERE chat_sessions_fts MATCH ?)
+              AND s.title LIKE ?
+            UNION
+            SELECT session_id AS id FROM earliest_messages
+          )
+          SELECT s.id, em.matched_content
+          FROM candidate_sessions cs
+          INNER JOIN chat_sessions s ON s.id = cs.id
+          LEFT JOIN earliest_messages em ON em.session_id = s.id
+          ORDER BY s.last_active_at DESC
+          LIMIT 20
+          ''',
+          <Object?>['"星际航行"', '%星际航行%', '"星际航行"', '%星际航行%'],
+        );
+        final planDetails =
+            planRows.map((r) => r['detail'].toString()).toList(growable: false);
+        expect(
+          planDetails.any(
+            (d) =>
+                d.contains('chat_messages_fts') &&
+                d.contains('VIRTUAL TABLE INDEX'),
+          ),
+          isTrue,
+          reason: '消息检索应命中 chat_messages_fts 虚拟表索引，实际计划: $planDetails',
+        );
+        expect(
+          planDetails.any(
+            (d) =>
+                d.contains('chat_sessions_fts') &&
+                d.contains('VIRTUAL TABLE INDEX'),
+          ),
+          isTrue,
+          reason: '标题检索应命中 chat_sessions_fts 虚拟表索引，实际计划: $planDetails',
+        );
+        expect(
+          planDetails.any((d) => d.contains('CORRELATED SCALAR SUBQUERY')),
+          isFalse,
+          reason: '不应再存在相关标量子查询，实际计划: $planDetails',
+        );
+      } finally {
+        await service?.close();
+        if (rawDb != null && rawDb.isOpen) {
+          await rawDb.close();
+        }
+        if (verifyDb != null && verifyDb.isOpen) {
+          await verifyDb.close();
+        }
+        await deleteDatabase(legacyV4Path);
         if (await tempDir.exists()) {
           await tempDir.delete(recursive: true);
         }

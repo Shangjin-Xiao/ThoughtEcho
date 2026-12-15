@@ -210,6 +210,11 @@ class SchemaVersionAdapters {
       description: 'replace idx_quotes_is_deleted with partial trash index',
       apply: _upgradeToV24,
     ),
+    SchemaVersionAdapter(
+      version: 25,
+      description: 'replace idx_quotes_content_fts with FTS5 trigram index',
+      apply: _upgradeToV25,
+    ),
   ];
 
   Future<void> _upgradeToV2(Transaction transaction) => transaction.execute(
@@ -486,6 +491,24 @@ class SchemaVersionAdapters {
     await transaction.execute(
       DatabaseSchemaDefinitions.trashDeletedAtIndexSql,
     );
+  }
+
+  Future<void> _upgradeToV25(Transaction transaction) async {
+    await transaction.execute('DROP INDEX IF EXISTS idx_quotes_content_fts');
+    if (!await _hasColumn(transaction, 'quotes', 'source')) {
+      await transaction.execute('ALTER TABLE quotes ADD COLUMN source TEXT');
+    }
+    if (!await _hasColumn(transaction, 'quotes', 'source_author')) {
+      await transaction.execute(
+        'ALTER TABLE quotes ADD COLUMN source_author TEXT',
+      );
+    }
+    if (!await _hasColumn(transaction, 'quotes', 'source_work')) {
+      await transaction.execute(
+        'ALTER TABLE quotes ADD COLUMN source_work TEXT',
+      );
+    }
+    await _definitions.ensureQuotesFts(transaction, rebuild: true);
   }
 
   Future<bool> _hasColumn(

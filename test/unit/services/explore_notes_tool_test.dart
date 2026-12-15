@@ -13,6 +13,7 @@ class _TestDatabaseService extends DatabaseService {
   _TestDatabaseService(this._quotes) : super.forTesting();
 
   final List<Quote> _quotes;
+  int getQuotesCountCalls = 0;
 
   List<Quote> _filteredAndSorted({String? searchQuery}) {
     var rows = List<Quote>.from(_quotes);
@@ -36,6 +37,7 @@ class _TestDatabaseService extends DatabaseService {
     String? dateEnd,
     bool includeDeleted = false,
   }) async {
+    getQuotesCountCalls++;
     return _filteredAndSorted(searchQuery: searchQuery).length;
   }
 
@@ -280,6 +282,76 @@ void main() {
       expect(note['content_preview'], isNot(contains('important keyword')));
       expect(note['is_truncated'], isTrue);
       expect(note['match_start'], prefix.length + 1);
+    });
+
+    test('offset 为 0 且首屏返回不足 limit 时直接推导 total，免除重复 getQuotesCount 查询',
+        () async {
+      final db = _TestDatabaseService(quotes.take(3).toList());
+      final localTool = ExploreNotesTool(db);
+
+      final result = await localTool.execute(
+        ToolCall(
+          id: 'call_short_first_page',
+          name: 'explore_notes',
+          arguments: const {
+            'query': 'keyword',
+            'offset': 0,
+            'limit': 10,
+          },
+        ),
+      );
+
+      expect(result.isError, isFalse);
+      final data = jsonDecode(result.content) as Map<String, dynamic>;
+      final pagination = data['pagination'] as Map<String, dynamic>;
+      expect(pagination['total_count'], equals(3));
+      expect((data['notes'] as List).length, equals(3));
+      expect(db.getQuotesCountCalls, equals(0));
+    });
+
+    test('首屏满页或 offset > 0 时正常调用 getQuotesCount 获取准确总数', () async {
+      final db = _TestDatabaseService(quotes);
+      final localTool = ExploreNotesTool(db);
+
+      final fullFirstPage = await localTool.execute(
+        ToolCall(
+          id: 'call_full_first_page',
+          name: 'explore_notes',
+          arguments: const {
+            'query': 'keyword',
+            'offset': 0,
+            'limit': 5,
+          },
+        ),
+      );
+      expect(fullFirstPage.isError, isFalse);
+      final fullFirstData =
+          jsonDecode(fullFirstPage.content) as Map<String, dynamic>;
+      expect(
+        (fullFirstData['pagination'] as Map<String, dynamic>)['total_count'],
+        equals(30),
+      );
+      expect(db.getQuotesCountCalls, equals(1));
+
+      final secondPage = await localTool.execute(
+        ToolCall(
+          id: 'call_second_page',
+          name: 'explore_notes',
+          arguments: const {
+            'query': 'keyword',
+            'offset': 28,
+            'limit': 5,
+          },
+        ),
+      );
+      expect(secondPage.isError, isFalse);
+      final secondData = jsonDecode(secondPage.content) as Map<String, dynamic>;
+      expect(
+        (secondData['pagination'] as Map<String, dynamic>)['total_count'],
+        equals(30),
+      );
+      expect((secondData['notes'] as List).length, equals(2));
+      expect(db.getQuotesCountCalls, equals(2));
     });
   });
 }

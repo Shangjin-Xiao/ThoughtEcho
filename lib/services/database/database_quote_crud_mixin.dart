@@ -955,15 +955,32 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
     }
 
     final db = await safeDatabase;
+    final conditions = <String>[];
+    final whereArgs = <Object?>[];
+    final ftsMatch =
+        Fts5SearchQuery.buildMatchExpression(query, column: 'content');
+    if (ftsMatch != null &&
+        await Fts5SearchQuery.hasFtsTable(
+          db,
+          DatabaseSchemaDefinitions.quotesFtsTableName,
+        )) {
+      conditions.add(
+        'rowid IN (SELECT rowid FROM ${DatabaseSchemaDefinitions.quotesFtsTableName} '
+        'WHERE ${DatabaseSchemaDefinitions.quotesFtsTableName} MATCH ?)',
+      );
+      whereArgs.add(ftsMatch);
+    }
     // delta_content 是 Quill Delta JSON，content 已是提取的纯文本，搜索 delta_content 是冗余且慢
-    final where = includeDeleted
-        ? 'content LIKE ?'
-        : '(content LIKE ?) AND (is_deleted = 0 OR is_deleted IS NULL)';
+    conditions.add('content LIKE ?');
+    whereArgs.add('%$query%');
+    if (!includeDeleted) {
+      conditions.add('(is_deleted = 0 OR is_deleted IS NULL)');
+    }
     final List<Map<String, dynamic>> results = await db.query(
       'quotes',
       columns: queryColumns,
-      where: where,
-      whereArgs: ['%$query%'],
+      where: conditions.join(' AND '),
+      whereArgs: whereArgs,
       orderBy: 'date DESC, id DESC',
       limit: limit,
       offset: offset,
@@ -995,14 +1012,31 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
     }
 
     final db = await safeDatabase;
-    final where = includeDeleted
-        ? 'content LIKE ?'
-        : '(content LIKE ?) AND (is_deleted = 0 OR is_deleted IS NULL)';
+    final conditions = <String>[];
+    final whereArgs = <Object?>[];
+    final ftsMatch =
+        Fts5SearchQuery.buildMatchExpression(query, column: 'content');
+    if (ftsMatch != null &&
+        await Fts5SearchQuery.hasFtsTable(
+          db,
+          DatabaseSchemaDefinitions.quotesFtsTableName,
+        )) {
+      conditions.add(
+        'rowid IN (SELECT rowid FROM ${DatabaseSchemaDefinitions.quotesFtsTableName} '
+        'WHERE ${DatabaseSchemaDefinitions.quotesFtsTableName} MATCH ?)',
+      );
+      whereArgs.add(ftsMatch);
+    }
+    conditions.add('content LIKE ?');
+    whereArgs.add('%$query%');
+    if (!includeDeleted) {
+      conditions.add('(is_deleted = 0 OR is_deleted IS NULL)');
+    }
     final List<Map<String, dynamic>> results = await db.query(
       'quotes',
       columns: ['id'],
-      where: where,
-      whereArgs: ['%$query%'],
+      where: conditions.join(' AND '),
+      whereArgs: whereArgs,
       orderBy: 'date DESC, id DESC',
       limit: limit,
       offset: offset,

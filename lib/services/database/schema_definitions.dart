@@ -2,10 +2,55 @@ part of '../database_schema_manager.dart';
 
 /// The authoritative SQL definitions for the current main notes schema.
 class DatabaseSchemaDefinitions {
-  static const int schemaVersion = 24;
+  static const int schemaVersion = 25;
 
   static const String poiNameColumn = 'poi_name';
   static const String extAttributesColumn = 'ext_attributes';
+  static const String quotesFtsTableName = 'quotes_fts';
+  static const String quotesFtsTableSql = '''
+    CREATE VIRTUAL TABLE IF NOT EXISTS quotes_fts USING fts5(
+      content,
+      source,
+      source_author,
+      source_work,
+      content='quotes',
+      content_rowid='rowid',
+      tokenize='trigram'
+    )
+  ''';
+  static const List<String> quotesFtsTriggerStatements = <String>[
+    '''
+      CREATE TRIGGER IF NOT EXISTS quotes_fts_ai
+      AFTER INSERT ON quotes
+      BEGIN
+        INSERT INTO quotes_fts(rowid, content, source, source_author, source_work)
+        VALUES (new.rowid, new.content, new.source, new.source_author, new.source_work);
+      END
+    ''',
+    '''
+      CREATE TRIGGER IF NOT EXISTS quotes_fts_ad
+      AFTER DELETE ON quotes
+      BEGIN
+        INSERT INTO quotes_fts(quotes_fts, rowid, content, source, source_author, source_work)
+        VALUES ('delete', old.rowid, old.content, old.source, old.source_author, old.source_work);
+      END
+    ''',
+    '''
+      CREATE TRIGGER IF NOT EXISTS quotes_fts_au
+      AFTER UPDATE OF content, source, source_author, source_work ON quotes
+      BEGIN
+        INSERT INTO quotes_fts(quotes_fts, rowid, content, source, source_author, source_work)
+        VALUES ('delete', old.rowid, old.content, old.source, old.source_author, old.source_work);
+        INSERT INTO quotes_fts(rowid, content, source, source_author, source_work)
+        VALUES (new.rowid, new.content, new.source, new.source_author, new.source_work);
+      END
+    ''',
+  ];
+  static const List<String> requiredTriggerNames = <String>[
+    'quotes_fts_ai',
+    'quotes_fts_ad',
+    'quotes_fts_au',
+  ];
   static const String sentimentNonEmptyIndexSql =
       'CREATE INDEX IF NOT EXISTS idx_quotes_sentiment_nonempty '
       "ON quotes(sentiment) WHERE sentiment IS NOT NULL AND sentiment != ''";
@@ -19,6 +64,7 @@ class DatabaseSchemaDefinitions {
     'quote_tags',
     'quote_tombstones',
     'media_references',
+    quotesFtsTableName,
   };
 
   static const Map<String, String> repairableQuoteColumns = <String, String>{
@@ -56,7 +102,6 @@ class DatabaseSchemaDefinitions {
     'CREATE INDEX IF NOT EXISTS idx_quotes_date ON quotes(date)',
     'CREATE INDEX IF NOT EXISTS idx_quotes_date_category ON quotes(date DESC, category_id)',
     'CREATE INDEX IF NOT EXISTS idx_quotes_category_date ON quotes(category_id, date DESC)',
-    'CREATE INDEX IF NOT EXISTS idx_quotes_content_fts ON quotes(content)',
     'CREATE INDEX IF NOT EXISTS idx_quotes_weather ON quotes(weather)',
     'CREATE INDEX IF NOT EXISTS idx_quotes_day_period ON quotes(day_period)',
     'CREATE INDEX IF NOT EXISTS idx_quotes_last_modified ON quotes(last_modified)',
@@ -73,7 +118,6 @@ class DatabaseSchemaDefinitions {
     'idx_quotes_date',
     'idx_quotes_date_category',
     'idx_quotes_category_date',
-    'idx_quotes_content_fts',
     'idx_quotes_weather',
     'idx_quotes_day_period',
     'idx_quotes_last_modified',
@@ -93,6 +137,7 @@ class DatabaseSchemaDefinitions {
 
   static const List<String> retiredIndexNames = <String>[
     'idx_quotes_is_deleted',
+    'idx_quotes_content_fts',
   ];
 
   static const List<String> categoryIndexStatements = <String>[
@@ -156,9 +201,27 @@ class DatabaseSchemaDefinitions {
     await database.execute(categoriesTableSql);
     await database.execute(quotesTableSql('quotes'));
     await ensureCurrentIndexes(database);
+    await ensureQuotesFts(database);
     await ensureQuoteTagsTable(database);
     await ensureQuoteTombstonesTable(database);
     await ensureMediaReferencesTable(database);
+  }
+
+  Future<void> ensureQuotesFts(
+    DatabaseExecutor executor, {
+    bool rebuild = false,
+  }) async {
+    await executor.execute(quotesFtsTableSql);
+    await _executeAll(executor, quotesFtsTriggerStatements);
+    if (rebuild) {
+      await rebuildQuotesFts(executor);
+    }
+  }
+
+  Future<void> rebuildQuotesFts(DatabaseExecutor executor) async {
+    await executor.execute(
+      "INSERT INTO $quotesFtsTableName($quotesFtsTableName) VALUES('rebuild')",
+    );
   }
 
   Future<void> ensureCurrentIndexes(DatabaseExecutor executor) async {
@@ -252,6 +315,13 @@ class DatabaseSchemaDefinitions {
       "SELECT name FROM sqlite_master WHERE type = 'table'",
     );
     return tables.map((table) => table['name'] as String).toSet();
+  }
+
+  Future<Set<String>> triggerNames(DatabaseExecutor executor) async {
+    final triggers = await executor.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'trigger'",
+    );
+    return triggers.map((trigger) => trigger['name'] as String).toSet();
   }
 
   Future<Set<String>> columnNames(

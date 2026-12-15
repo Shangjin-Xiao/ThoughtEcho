@@ -14,6 +14,7 @@ import '../utils/app_logger.dart';
 import '../utils/lww_utils.dart';
 import '../utils/sqlite_type_utils.dart';
 import 'data_directory_service.dart';
+import 'database/fts5_search_query.dart';
 import 'large_file_manager.dart' show CancelToken;
 
 part 'chat_session_sync.dart';
@@ -42,12 +43,15 @@ class ChatSessionService extends ChangeNotifier {
   bool _hasOffsetlessMessageTimestamps = false;
   bool _offsetlessFlagInitialized = false;
 
-  static const int _schemaVersion = 4;
+  static const int _schemaVersion = 5;
   static const int schemaVersion = _schemaVersion;
   static const String _legacyMainDbMigrationKey =
       'legacy_main_db_chat_migration_complete';
   static const String _chatSchemaV3StateKey = 'chat_schema_v3_state';
-  static const String _chatSchemaStateKey = 'chat_schema_v4_state';
+  static const String _chatSchemaV4StateKey = 'chat_schema_v4_state';
+  static const String _chatSchemaStateKey = 'chat_schema_v5_state';
+  static const String _chatSessionsFtsTable = 'chat_sessions_fts';
+  static const String _chatMessagesFtsTable = 'chat_messages_fts';
   static const Duration _emptySessionCleanupInterval = Duration(minutes: 1);
   static final Expando<bool> _schemaVerifiedConnections =
       Expando<bool>('ChatSchemaVerified');
@@ -389,8 +393,9 @@ class ChatSessionService extends ChangeNotifier {
           await _ensureChatSchema(db);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
-          if (oldVersion == 3 && newVersion == _schemaVersion) {
-            await _upgradeChatSchemaV3ToV4(db);
+          if ((oldVersion == 3 || oldVersion == 4) &&
+              newVersion == _schemaVersion) {
+            await _upgradeChatSchemaToV5(db, fromVersion: oldVersion);
           } else {
             await _ensureChatSchema(db, forceFullCheck: true);
           }
@@ -452,17 +457,28 @@ class ChatSessionService extends ChangeNotifier {
     'table:chat_messages',
     'table:chat_metadata',
     'table:chat_tombstones',
+    'table:$_chatSessionsFtsTable',
+    'table:$_chatMessagesFtsTable',
     'index:idx_chat_sessions_last_active',
-    'index:idx_chat_messages_content',
     'index:idx_chat_messages_session_created',
     'index:idx_chat_sessions_pinned_active',
     'index:idx_chat_sessions_type_active',
     'index:idx_chat_sessions_note_active',
+    'trigger:chat_sessions_fts_ai',
+    'trigger:chat_sessions_fts_ad',
+    'trigger:chat_sessions_fts_au',
+    'trigger:chat_messages_fts_ai',
+    'trigger:chat_messages_fts_ad',
+    'trigger:chat_messages_fts_au',
   };
 
-  /// v3 存量库增量升级至 v4：仅补建复合索引、移除被最左前缀覆盖的冗余单列索引，
-  /// 并复用既有 rowid 锚点刷新快速校验状态，避免触发全表扫描。
-  Future<void> _upgradeChatSchemaV3ToV4(Database db) async {
+  /// v3/v4 存量库增量升级至 v5：移除整列普通索引 `idx_chat_messages_content`，
+  /// 建立会话标题与消息正文外部内容 FTS5 `trigram` 虚拟表及触发器并一次性构建存量索引，
+  /// 复用既有 rowid 锚点刷新快速校验状态，避免触发全表时间戳重扫。
+  Future<void> _upgradeChatSchemaToV5(
+    Database db, {
+    required int fromVersion,
+  }) async {
     final tables = await db.rawQuery('''
       SELECT name
       FROM sqlite_master
@@ -470,10 +486,13 @@ class ChatSessionService extends ChangeNotifier {
         AND name IN ('chat_sessions', 'chat_messages', 'chat_metadata', 'chat_tombstones')
     ''');
     if (tables.length == 4) {
-      await _ensureChatIndexesV4(db);
+      await _ensureChatIndexesV5(db);
+      await _ensureChatFtsV5(db, rebuild: true);
+      final previousStateKey =
+          fromVersion == 4 ? _chatSchemaV4StateKey : _chatSchemaV3StateKey;
       if (await _tryFastVerifyOrIncrementalChatSchema(
         db,
-        stateKey: _chatSchemaV3StateKey,
+        stateKey: previousStateKey,
       )) {
         _schemaVerifiedConnections[db] = true;
         return;
@@ -482,13 +501,10 @@ class ChatSessionService extends ChangeNotifier {
     await _ensureChatSchema(db, forceFullCheck: true);
   }
 
-  /// 幂等创建 Schema v4 复合索引与保留索引，并移除已被最左前缀完全覆盖的冗余单列索引。
-  Future<void> _ensureChatIndexesV4(DatabaseExecutor db) async {
+  /// 幂等创建 Schema v5 复合索引与保留索引，并移除冗余单列索引及整列正文普通索引。
+  Future<void> _ensureChatIndexesV5(DatabaseExecutor db) async {
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_chat_sessions_last_active ON chat_sessions(last_active_at DESC)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_chat_messages_content ON chat_messages(content)',
     );
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_chat_messages_session_created ON chat_messages(session_id, created_at ASC)',
@@ -503,10 +519,97 @@ class ChatSessionService extends ChangeNotifier {
       'CREATE INDEX IF NOT EXISTS idx_chat_sessions_note_active ON chat_sessions(note_id, last_active_at DESC)',
     );
 
-    // 移除已被上述复合索引最左前缀完全覆盖的冗余单列索引，降低写入维护成本
+    // 移除已被复合索引最左前缀覆盖的冗余单列索引，以及由 FTS5 替代的整列普通索引
     await db.execute('DROP INDEX IF EXISTS idx_chat_sessions_note_id');
     await db.execute('DROP INDEX IF EXISTS idx_chat_sessions_type');
     await db.execute('DROP INDEX IF EXISTS idx_chat_messages_session_id');
+    await db.execute('DROP INDEX IF EXISTS idx_chat_messages_content');
+  }
+
+  /// 幂等创建会话标题与消息正文的外部内容 FTS5 `trigram` 虚拟表及增删改触发器。
+  Future<void> _ensureChatFtsV5(
+    DatabaseExecutor db, {
+    bool rebuild = false,
+  }) async {
+    await db.execute('''
+      CREATE VIRTUAL TABLE IF NOT EXISTS $_chatSessionsFtsTable USING fts5(
+        title,
+        content='chat_sessions',
+        content_rowid='rowid',
+        tokenize='trigram'
+      )
+    ''');
+    await db.execute('''
+      CREATE VIRTUAL TABLE IF NOT EXISTS $_chatMessagesFtsTable USING fts5(
+        content,
+        content='chat_messages',
+        content_rowid='rowid',
+        tokenize='trigram'
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TRIGGER IF NOT EXISTS chat_sessions_fts_ai
+      AFTER INSERT ON chat_sessions
+      BEGIN
+        INSERT INTO $_chatSessionsFtsTable(rowid, title)
+        VALUES (new.rowid, new.title);
+      END
+    ''');
+    await db.execute('''
+      CREATE TRIGGER IF NOT EXISTS chat_sessions_fts_ad
+      AFTER DELETE ON chat_sessions
+      BEGIN
+        INSERT INTO $_chatSessionsFtsTable($_chatSessionsFtsTable, rowid, title)
+        VALUES ('delete', old.rowid, old.title);
+      END
+    ''');
+    await db.execute('''
+      CREATE TRIGGER IF NOT EXISTS chat_sessions_fts_au
+      AFTER UPDATE OF title ON chat_sessions
+      BEGIN
+        INSERT INTO $_chatSessionsFtsTable($_chatSessionsFtsTable, rowid, title)
+        VALUES ('delete', old.rowid, old.title);
+        INSERT INTO $_chatSessionsFtsTable(rowid, title)
+        VALUES (new.rowid, new.title);
+      END
+    ''');
+
+    await db.execute('''
+      CREATE TRIGGER IF NOT EXISTS chat_messages_fts_ai
+      AFTER INSERT ON chat_messages
+      BEGIN
+        INSERT INTO $_chatMessagesFtsTable(rowid, content)
+        VALUES (new.rowid, new.content);
+      END
+    ''');
+    await db.execute('''
+      CREATE TRIGGER IF NOT EXISTS chat_messages_fts_ad
+      AFTER DELETE ON chat_messages
+      BEGIN
+        INSERT INTO $_chatMessagesFtsTable($_chatMessagesFtsTable, rowid, content)
+        VALUES ('delete', old.rowid, old.content);
+      END
+    ''');
+    await db.execute('''
+      CREATE TRIGGER IF NOT EXISTS chat_messages_fts_au
+      AFTER UPDATE OF content ON chat_messages
+      BEGIN
+        INSERT INTO $_chatMessagesFtsTable($_chatMessagesFtsTable, rowid, content)
+        VALUES ('delete', old.rowid, old.content);
+        INSERT INTO $_chatMessagesFtsTable(rowid, content)
+        VALUES (new.rowid, new.content);
+      END
+    ''');
+
+    if (rebuild) {
+      await db.execute(
+        "INSERT INTO $_chatSessionsFtsTable($_chatSessionsFtsTable) VALUES('rebuild')",
+      );
+      await db.execute(
+        "INSERT INTO $_chatMessagesFtsTable($_chatMessagesFtsTable) VALUES('rebuild')",
+      );
+    }
   }
 
   @visibleForTesting
@@ -524,22 +627,37 @@ class ChatSessionService extends ChangeNotifier {
       final objects = await db.rawQuery('''
         SELECT type, name
         FROM sqlite_master
-        WHERE (type = 'table' AND name IN ('chat_sessions', 'chat_messages', 'chat_metadata', 'chat_tombstones'))
+        WHERE (type = 'table' AND name IN (
+              'chat_sessions',
+              'chat_messages',
+              'chat_metadata',
+              'chat_tombstones',
+              '$_chatSessionsFtsTable',
+              '$_chatMessagesFtsTable'
+            ))
            OR (type = 'index' AND name IN (
-             'idx_chat_sessions_last_active',
-             'idx_chat_messages_content',
-             'idx_chat_messages_session_created',
-             'idx_chat_sessions_pinned_active',
-             'idx_chat_sessions_type_active',
-             'idx_chat_sessions_note_active'
-           ))
+              'idx_chat_sessions_last_active',
+              'idx_chat_messages_content',
+              'idx_chat_messages_session_created',
+              'idx_chat_sessions_pinned_active',
+              'idx_chat_sessions_type_active',
+              'idx_chat_sessions_note_active'
+            ))
+           OR (type = 'trigger' AND name IN (
+              'chat_sessions_fts_ai',
+              'chat_sessions_fts_ad',
+              'chat_sessions_fts_au',
+              'chat_messages_fts_ai',
+              'chat_messages_fts_ad',
+              'chat_messages_fts_au'
+            ))
       ''');
-      if (objects.length < _expectedChatObjects.length) {
-        return false;
-      }
       final found = <String>{
         for (final row in objects) '${row['type']}:${row['name']}',
       };
+      if (found.contains('index:idx_chat_messages_content')) {
+        return false;
+      }
       if (!found.containsAll(_expectedChatObjects)) {
         return false;
       }
@@ -567,8 +685,9 @@ class ChatSessionService extends ChangeNotifier {
       if (decoded is! Map) return false;
 
       final savedVersion = safeParseInt(decoded['v'], 0);
-      final expectedVersion =
-          effectiveStateKey == _chatSchemaV3StateKey ? 3 : _schemaVersion;
+      final expectedVersion = effectiveStateKey == _chatSchemaV3StateKey
+          ? 3
+          : (effectiveStateKey == _chatSchemaV4StateKey ? 4 : _schemaVersion);
       if (savedVersion != expectedVersion) return false;
 
       final savedSMax = safeParseInt(decoded['sMax'], -1);
@@ -935,7 +1054,13 @@ class ChatSessionService extends ChangeNotifier {
       WHERE updated_at IS NULL OR updated_at = ''
     ''');
 
-    await _ensureChatIndexesV4(db);
+    final existingFtsTables = await db.rawQuery('''
+      SELECT name FROM sqlite_master
+      WHERE type = 'table' AND name IN ('$_chatSessionsFtsTable', '$_chatMessagesFtsTable')
+    ''');
+    final hadBothFts = existingFtsTables.length == 2;
+    await _ensureChatIndexesV5(db);
+    await _ensureChatFtsV5(db, rebuild: !hadBothFts);
 
     await _refreshOffsetlessTimestampFlag(db);
     await _persistChatSchemaState(db);
@@ -1805,17 +1930,76 @@ WHERE s.id IN ($placeholders)
     try {
       await _ensureOffsetlessTimestampFlagsLoaded(db);
       final like = '%$normalizedQuery%';
+      final ftsMatch = Fts5SearchQuery.buildMatchExpression(normalizedQuery);
+      final useFts = ftsMatch != null &&
+          await Fts5SearchQuery.hasFtsTable(db, _chatSessionsFtsTable) &&
+          await Fts5SearchQuery.hasFtsTable(db, _chatMessagesFtsTable);
       if (_hasOffsetlessTimestamps || _hasOffsetlessMessageTimestamps) {
         return await _searchSessionsWithMixedTimestamps(
           db,
           normalizedQuery,
           like,
           limit,
+          ftsMatch: useFts ? ftsMatch : null,
         );
       }
 
+      final messageWhere = useFts
+          ? 'm.rowid IN (SELECT rowid FROM $_chatMessagesFtsTable WHERE $_chatMessagesFtsTable MATCH ?) AND m.content LIKE ?'
+          : 'm.content LIKE ?';
+      final sessionWhere = useFts
+          ? 's.rowid IN (SELECT rowid FROM $_chatSessionsFtsTable WHERE $_chatSessionsFtsTable MATCH ?) AND s.title LIKE ?'
+          : 's.title LIKE ?';
+      final queryArgs = <Object?>[
+        if (useFts) ftsMatch,
+        like,
+        if (useFts) ftsMatch,
+        like,
+        limit,
+      ];
+
       final rows = await db.rawQuery(
         '''
+        WITH matched_messages AS (
+          SELECT
+            m.session_id,
+            m.content,
+            m.created_at,
+            m.rowid AS msg_rowid
+          FROM chat_messages m
+          WHERE $messageWhere
+        ),
+        earliest_messages AS (
+          SELECT
+            session_id,
+            content AS matched_content,
+            has_non_canonical_match
+          FROM (
+            SELECT
+              session_id,
+              content,
+              ROW_NUMBER() OVER (
+                PARTITION BY session_id
+                ORDER BY created_at ASC, msg_rowid ASC
+              ) AS rn,
+              MAX(
+                CASE
+                  WHEN created_at NOT GLOB '${LWWUtils.canonicalFixedUtcGlob}' THEN 1
+                  ELSE 0
+                END
+              ) OVER (PARTITION BY session_id) AS has_non_canonical_match
+            FROM matched_messages
+          )
+          WHERE rn = 1
+        ),
+        candidate_sessions AS (
+          SELECT s.id
+          FROM chat_sessions s
+          WHERE $sessionWhere
+          UNION
+          SELECT session_id AS id
+          FROM earliest_messages
+        )
         SELECT
           s.id,
           s.session_type,
@@ -1824,33 +2008,15 @@ WHERE s.id IN ($placeholders)
           s.created_at,
           s.last_active_at,
           s.is_pinned,
-          (
-            SELECT m.content
-            FROM chat_messages m
-            WHERE m.session_id = s.id
-              AND m.content LIKE ?
-            ORDER BY m.created_at ASC
-            LIMIT 1
-          ) AS matched_content,
-          EXISTS (
-            SELECT 1
-            FROM chat_messages m2
-            WHERE m2.session_id = s.id
-              AND m2.content LIKE ?
-              AND m2.created_at NOT GLOB '${LWWUtils.canonicalFixedUtcGlob}'
-          ) AS has_non_canonical_match
-        FROM chat_sessions s
-        WHERE s.title LIKE ?
-          OR EXISTS (
-            SELECT 1
-            FROM chat_messages m
-            WHERE m.session_id = s.id
-              AND m.content LIKE ?
-          )
+          em.matched_content,
+          COALESCE(em.has_non_canonical_match, 0) AS has_non_canonical_match
+        FROM candidate_sessions cs
+        INNER JOIN chat_sessions s ON s.id = cs.id
+        LEFT JOIN earliest_messages em ON em.session_id = s.id
         ORDER BY s.last_active_at DESC
         LIMIT ?
         ''',
-        [like, like, like, like, limit],
+        queryArgs,
       );
 
       final detectedNonCanonicalInRows = rows.any(
@@ -1865,6 +2031,7 @@ WHERE s.id IN ($placeholders)
           normalizedQuery,
           like,
           limit,
+          ftsMatch: useFts ? ftsMatch : null,
         );
       }
 
@@ -1903,10 +2070,28 @@ WHERE s.id IN ($placeholders)
     Database db,
     String normalizedQuery,
     String like,
-    int limit,
-  ) async {
+    int limit, {
+    String? ftsMatch,
+  }) async {
+    final useFts = ftsMatch != null;
+    final sessionWhere = useFts
+        ? 's.rowid IN (SELECT rowid FROM $_chatSessionsFtsTable WHERE $_chatSessionsFtsTable MATCH ?) AND s.title LIKE ?'
+        : 's.title LIKE ?';
+    final messageWhere = useFts
+        ? 'm.rowid IN (SELECT rowid FROM $_chatMessagesFtsTable WHERE $_chatMessagesFtsTable MATCH ?) AND m.content LIKE ?'
+        : 'm.content LIKE ?';
+
     final sessionRows = await db.rawQuery(
       '''
+      WITH candidate_sessions AS (
+        SELECT s.id
+        FROM chat_sessions s
+        WHERE $sessionWhere
+        UNION
+        SELECT DISTINCT m.session_id AS id
+        FROM chat_messages m
+        WHERE $messageWhere
+      )
       SELECT
         s.id,
         s.session_type,
@@ -1916,16 +2101,15 @@ WHERE s.id IN ($placeholders)
         s.last_active_at,
         s.updated_at,
         s.is_pinned
-      FROM chat_sessions s
-      WHERE s.title LIKE ?
-        OR EXISTS (
-          SELECT 1
-          FROM chat_messages m
-          WHERE m.session_id = s.id
-            AND m.content LIKE ?
-        )
+      FROM candidate_sessions cs
+      INNER JOIN chat_sessions s ON s.id = cs.id
       ''',
-      [like, like],
+      <Object?>[
+        if (useFts) ftsMatch,
+        like,
+        if (useFts) ftsMatch,
+        like,
+      ],
     );
     if (sessionRows.isEmpty) return const [];
 
@@ -1951,15 +2135,18 @@ WHERE s.id IN ($placeholders)
       final chunkIds =
           topSessions.sublist(i, end).map((s) => s.id).toList(growable: false);
       final placeholders = List.filled(chunkIds.length, '?').join(',');
+      final msgFilter = useFts
+          ? 'rowid IN (SELECT rowid FROM $_chatMessagesFtsTable WHERE $_chatMessagesFtsTable MATCH ?) AND content LIKE ?'
+          : 'content LIKE ?';
       final msgRows = await db.rawQuery(
         '''
         SELECT session_id, content, created_at
         FROM chat_messages
         WHERE session_id IN ($placeholders)
-          AND content LIKE ?
+          AND $msgFilter
         ORDER BY created_at ASC
         ''',
-        <Object?>[...chunkIds, like],
+        <Object?>[...chunkIds, if (useFts) ftsMatch, like],
       );
       final earliestBySession = <String, ({DateTime tsUtc, String content})>{};
       for (final mRow in msgRows) {

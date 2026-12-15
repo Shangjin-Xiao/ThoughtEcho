@@ -32,6 +32,7 @@ import 'unified_log_service.dart';
 import 'location_service.dart';
 import '../models/import_cleanup_stats.dart';
 import '../models/merge_report.dart';
+import 'database/fts5_search_query.dart';
 import 'database_schema_manager.dart';
 import 'database_backup_service.dart';
 import 'database_health_service.dart';
@@ -539,7 +540,34 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
   void _refreshQuotesStream();
   Future<void> _updateTagsStream();
 
-  /// 应用搜索查询条件
+  /// 应用搜索查询条件（满足 >= 3 码点字面量片段且存在 quotes_fts 时优先走 FTS5 预筛，再由 LIKE 精确复核）
+  Future<void> _applySearchQueryForDb(
+    Database db,
+    String? searchQuery,
+    List<String> conditions,
+    List<dynamic> args,
+  ) async {
+    if (searchQuery == null || searchQuery.isEmpty) {
+      return;
+    }
+
+    final ftsMatch = Fts5SearchQuery.buildMatchExpression(searchQuery);
+    if (ftsMatch != null &&
+        await Fts5SearchQuery.hasFtsTable(
+          db,
+          DatabaseSchemaDefinitions.quotesFtsTableName,
+        )) {
+      conditions.add(
+        'q.rowid IN (SELECT rowid FROM ${DatabaseSchemaDefinitions.quotesFtsTableName} '
+        'WHERE ${DatabaseSchemaDefinitions.quotesFtsTableName} MATCH ?)',
+      );
+      args.add(ftsMatch);
+    }
+
+    _applySearchQuery(searchQuery, conditions, args);
+  }
+
+  /// 应用搜索查询条件（纯 LIKE 条件，用于精确语义复核与短词回退）
   void _applySearchQuery(
     String? searchQuery,
     List<String> conditions,

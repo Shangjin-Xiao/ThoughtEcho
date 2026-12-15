@@ -70,6 +70,14 @@ class SchemaValidationAdapter {
       throw StateError('数据库包含已退役索引: $retiredIndexes');
     }
 
+    final triggers = await _definitions.triggerNames(executor);
+    final missingTriggers = DatabaseSchemaDefinitions.requiredTriggerNames
+        .toSet()
+        .difference(triggers);
+    if (missingTriggers.isNotEmpty) {
+      throw StateError('数据库结构不完整，缺少触发器: $missingTriggers');
+    }
+
     logDebug('数据库schema验证通过');
   }
 }
@@ -115,10 +123,11 @@ class SchemaRepairAdapter {
     Database database,
   ) async {
     final masterRows = await database.rawQuery(
-      "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index')",
+      "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index', 'trigger')",
     );
     final tables = <String>{};
     final indexes = <String>{};
+    final triggers = <String>{};
     for (final row in masterRows) {
       final type = row['type'] as String?;
       final name = row['name'] as String?;
@@ -127,6 +136,8 @@ class SchemaRepairAdapter {
         tables.add(name);
       } else if (type == 'index') {
         indexes.add(name);
+      } else if (type == 'trigger') {
+        triggers.add(name);
       }
     }
 
@@ -137,6 +148,10 @@ class SchemaRepairAdapter {
       return null;
     }
     if (DatabaseSchemaDefinitions.retiredIndexNames.any(indexes.contains)) {
+      return null;
+    }
+    if (!DatabaseSchemaDefinitions.requiredTriggerNames
+        .every(triggers.contains)) {
       return null;
     }
 
@@ -235,8 +250,11 @@ class SchemaRepairAdapter {
       );
     }
 
+    final hadQuotesFts =
+        tables.contains(DatabaseSchemaDefinitions.quotesFtsTableName);
     await _definitions.dropRetiredIndexes(executor);
     await _definitions.ensureCurrentIndexes(executor);
+    await _definitions.ensureQuotesFts(executor, rebuild: !hadQuotesFts);
     await _definitions.ensureQuoteTagsTable(executor);
     await _definitions.ensureQuoteTombstonesTable(executor);
     await _definitions.ensureMediaReferencesTable(executor);
@@ -856,6 +874,7 @@ class SchemaLegacyTagAdapter {
     await transaction.execute('DROP TABLE quotes');
     await transaction.execute('ALTER TABLE quotes_new RENAME TO quotes');
     await _definitions.ensureQuoteIndexes(transaction);
+    await _definitions.ensureQuotesFts(transaction, rebuild: true);
   }
 }
 

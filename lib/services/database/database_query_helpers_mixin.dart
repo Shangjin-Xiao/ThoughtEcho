@@ -348,8 +348,8 @@ mixin _DatabaseQueryHelpersMixin on _DatabaseServiceBase {
         args.add(categoryId);
       }
 
-      // 搜索查询
-      _applySearchQuery(searchQuery, conditions, args);
+      // 搜索查询（与分页列表复用同一 FTS5 预筛 + LIKE 精确复核网关）
+      await _applySearchQueryForDb(db, searchQuery, conditions, args);
 
       // 日期范围筛选
       if (dateStart != null && dateStart.isNotEmpty) {
