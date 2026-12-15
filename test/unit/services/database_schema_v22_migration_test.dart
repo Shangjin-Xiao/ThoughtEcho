@@ -73,7 +73,11 @@ void main() {
       });
 
       final manager = DatabaseSchemaManager();
-      await manager.upgradeDatabase(db, 21, 22);
+      await manager.upgradeDatabase(
+        db,
+        21,
+        DatabaseSchemaManager.schemaVersion,
+      );
 
       final columns =
           await DatabaseSchemaDefinitions().columnNames(db, 'quotes');

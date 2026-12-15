@@ -107,6 +107,14 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
 
         final changedIds = report.changedQuoteIds.toList(growable: false);
         final changedQuotes = <Quote>[];
+        final legacyWeatherLabels =
+            WeatherService.legacyWeatherKeyToLabel.values.toSet();
+        final legacyDayPeriodLabels =
+            TimeUtils.dayPeriodKeyToLabel.values.toSet();
+        var needsDayPeriodPatch = false;
+        var needsWeatherMigration = false;
+        var needsDayPeriodMigration = false;
+        var needsSentimentRepair = false;
         const int chunkSize = 400;
         for (var i = 0; i < changedIds.length; i += chunkSize) {
           final end = (i + chunkSize < changedIds.length)
@@ -116,20 +124,65 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
           final placeholders = List.filled(chunk.length, '?').join(',');
           final rows = await database.query(
             'quotes',
-            columns: const <String>['id', 'content', 'date', 'delta_content'],
+            columns: const <String>[
+              'id',
+              'content',
+              'date',
+              'delta_content',
+              'day_period',
+              'weather',
+              'sentiment',
+            ],
             where: 'id IN ($placeholders)',
             whereArgs: chunk,
           );
           for (final row in rows) {
+            final dateStr = (row['date'] as String?) ?? '';
+            final dayPeriod = row['day_period'] as String?;
+            final weather = row['weather'] as String?;
+            final sentiment = row['sentiment'] as String?;
+            if (!needsDayPeriodPatch &&
+                dateStr.isNotEmpty &&
+                (dayPeriod == null || dayPeriod.isEmpty)) {
+              needsDayPeriodPatch = true;
+            }
+            if (!needsWeatherMigration &&
+                weather != null &&
+                legacyWeatherLabels.contains(weather)) {
+              needsWeatherMigration = true;
+            }
+            if (!needsDayPeriodMigration &&
+                dayPeriod != null &&
+                legacyDayPeriodLabels.contains(dayPeriod)) {
+              needsDayPeriodMigration = true;
+            }
+            if (!needsSentimentRepair &&
+                sentiment != null &&
+                sentiment.isNotEmpty &&
+                Quote.normalizeSentiment(sentiment) != sentiment) {
+              needsSentimentRepair = true;
+            }
             changedQuotes.add(
               Quote(
                 id: row['id'] as String?,
                 content: (row['content'] as String?) ?? '',
-                date: (row['date'] as String?) ?? '',
+                date: dateStr,
                 deltaContent: row['delta_content'] as String?,
               ),
             );
           }
+        }
+        if (needsDayPeriodPatch) {
+          await patchQuotesDayPeriod();
+        }
+        if (needsWeatherMigration) {
+          await migrateWeatherToKey();
+        }
+        if (needsDayPeriodMigration) {
+          await migrateDayPeriodToKey();
+        }
+        if (needsSentimentRepair) {
+          await repairOutOfDomainSentiment();
         }
         if (changedQuotes.isNotEmpty) {
           await MediaReferenceService.syncQuoteMediaReferencesBatch(
