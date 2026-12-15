@@ -431,7 +431,7 @@ extension _SmartPushSettingsPageCustomSections on _SmartPushSettingsPageState {
                                 avatar: tag.icon != null && tag.icon!.isNotEmpty
                                     ? Text(
                                         tag.icon!,
-                                        style: const TextStyle(fontSize: 14),
+                                        style: theme.textTheme.bodyMedium,
                                       )
                                     : null,
                                 label: Text(tag.localizedName(l10n)),
