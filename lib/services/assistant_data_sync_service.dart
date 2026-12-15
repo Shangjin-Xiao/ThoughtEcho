@@ -41,18 +41,55 @@ class AssistantDataSyncService {
   SettingsService _settingsService;
   DatabaseService _databaseService;
   VoidCallback? _onChatLocalDataChanged;
+  VoidCallback? _onChatLocalDataRestored;
   VoidCallback? _onMemoryLocalDataChanged;
+  VoidCallback? _onMemoryPolicyChanged;
+  int _observedMemoryPolicyGeneration = 0;
+  bool _observingSettings = false;
 
   bool get isLocalMemoryEnabled => _agentMemoryService.isEnabled;
 
+  int get memoryPolicyGeneration => _settingsService.agentMemoryGeneration;
+
+  void _handleSettingsChanged() {
+    final currentGen = _settingsService.agentMemoryGeneration;
+    if (currentGen != _observedMemoryPolicyGeneration) {
+      _observedMemoryPolicyGeneration = currentGen;
+      _onMemoryPolicyChanged?.call();
+    }
+  }
+
+  void _attachSettingsObserver() {
+    if (_observingSettings) return;
+    _observedMemoryPolicyGeneration = _settingsService.agentMemoryGeneration;
+    _settingsService.addListener(_handleSettingsChanged);
+    _observingSettings = true;
+  }
+
+  void _detachSettingsObserver() {
+    if (!_observingSettings) return;
+    _settingsService.removeListener(_handleSettingsChanged);
+    _observingSettings = false;
+  }
+
   void bindLocalDataChangedCallbacks({
     VoidCallback? onChatChanged,
+    VoidCallback? onChatRestored,
     VoidCallback? onMemoryChanged,
+    VoidCallback? onMemoryPolicyChanged,
   }) {
     _onChatLocalDataChanged = onChatChanged;
+    _onChatLocalDataRestored = onChatRestored;
     _onMemoryLocalDataChanged = onMemoryChanged;
+    _onMemoryPolicyChanged = onMemoryPolicyChanged;
     _chatSessionService.onLocalDataChanged = onChatChanged;
+    _chatSessionService.onLocalDataRestored = onChatRestored;
     _agentMemoryService.onLocalDataChanged = onMemoryChanged;
+    if (onMemoryPolicyChanged != null) {
+      _attachSettingsObserver();
+    } else {
+      _detachSettingsObserver();
+    }
   }
 
   void updateDependencies({
@@ -73,6 +110,13 @@ class AssistantDataSyncService {
           _chatSessionService.onLocalDataChanged, _onChatLocalDataChanged)) {
         _chatSessionService.onLocalDataChanged = null;
       }
+      if (identical(
+          _chatSessionService.onLocalDataRestored, _onChatLocalDataRestored)) {
+        _chatSessionService.onLocalDataRestored = null;
+      }
+    }
+    if (!identical(_settingsService, settingsService)) {
+      _detachSettingsObserver();
     }
     _chatSessionService = chatSessionService;
     _agentMemoryService = agentMemoryService;
@@ -82,16 +126,27 @@ class AssistantDataSyncService {
     if (_onChatLocalDataChanged != null) {
       _chatSessionService.onLocalDataChanged = _onChatLocalDataChanged;
     }
+    if (_onChatLocalDataRestored != null) {
+      _chatSessionService.onLocalDataRestored = _onChatLocalDataRestored;
+    }
     if (_onMemoryLocalDataChanged != null) {
       _agentMemoryService.onLocalDataChanged = _onMemoryLocalDataChanged;
+    }
+    if (_onMemoryPolicyChanged != null) {
+      _attachSettingsObserver();
     }
   }
 
   void dispose() {
+    _detachSettingsObserver();
     _agentMemoryService.detachBasisChecker(_boundBasisChecker);
     if (identical(
         _chatSessionService.onLocalDataChanged, _onChatLocalDataChanged)) {
       _chatSessionService.onLocalDataChanged = null;
+    }
+    if (identical(
+        _chatSessionService.onLocalDataRestored, _onChatLocalDataRestored)) {
+      _chatSessionService.onLocalDataRestored = null;
     }
     if (identical(
         _agentMemoryService.onLocalDataChanged, _onMemoryLocalDataChanged)) {
@@ -195,6 +250,7 @@ class AssistantDataSyncService {
   Future<AssistantSyncStats> mergeSections(
     Map<String, dynamic> payload, {
     bool throwOnError = false,
+    bool notifyLocalChange = true,
     List<String>? chatMessageShardPaths,
     int skippedMergedShardCount = 0,
   }) async {
@@ -254,6 +310,30 @@ class AssistantDataSyncService {
           throw StateError(safeMsg);
         }
         errors.add(safeMsg);
+      }
+    }
+
+    if (notifyLocalChange) {
+      final hasChatChanges = chatStats.sessionsAdded > 0 ||
+          chatStats.sessionsUpdated > 0 ||
+          chatStats.sessionsDeleted > 0 ||
+          chatStats.messagesAdded > 0 ||
+          chatStats.messagesUpdated > 0 ||
+          chatStats.messagesDeleted > 0;
+      if (hasChatChanges) {
+        _onChatLocalDataChanged?.call();
+      }
+      final hasMemoryChanges = memoryStats.profilesAdded > 0 ||
+          memoryStats.profilesUpdated > 0 ||
+          memoryStats.profilesDeleted > 0 ||
+          memoryStats.factsAdded > 0 ||
+          memoryStats.factsUpdated > 0 ||
+          memoryStats.factsDeleted > 0 ||
+          memoryStats.slicesAdded > 0 ||
+          memoryStats.slicesUpdated > 0 ||
+          memoryStats.slicesDeleted > 0;
+      if (hasMemoryChanges) {
+        _onMemoryLocalDataChanged?.call();
       }
     }
 
@@ -371,11 +451,13 @@ class AssistantDataSyncService {
           ? rawChat
           : rawChat.map((k, v) => MapEntry(k.toString(), v));
       await _chatSessionService.restoreChatSection(chatMap);
+      _onChatLocalDataChanged?.call();
     }
 
     if (payload.containsKey('agent_memory') &&
         payload['agent_memory'] != null) {
       await _agentMemoryService.restoreMemorySection(payload['agent_memory']);
+      _onMemoryLocalDataChanged?.call();
     }
   }
 

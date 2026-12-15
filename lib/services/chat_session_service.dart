@@ -55,6 +55,9 @@ class ChatSessionService extends ChangeNotifier {
 
   /// 本地对话数据发生写操作时通知同步层标记 chat 域为脏。
   VoidCallback? onLocalDataChanged;
+
+  /// 本地对话库被覆盖恢复时通知同步层清空已合并分片缓存并失效同步基线。
+  VoidCallback? onLocalDataRestored;
   bool _suppressLocalChangeNotification = false;
 
   @visibleForTesting

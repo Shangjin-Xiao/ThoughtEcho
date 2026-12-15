@@ -445,6 +445,7 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
   Future<MergeReport> importDataWithLWWMerge(
     Map<String, dynamic> data, {
     String? sourceDevice,
+    bool notifyLocalChange = true,
   });
 
   Future<void> patchQuotesDayPeriod();

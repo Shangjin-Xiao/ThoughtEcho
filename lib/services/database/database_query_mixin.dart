@@ -760,11 +760,19 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
     return quotes;
   }
 
-  /// 基于 `(date DESC, id DESC)` 复合游标分页读取笔记（供备份与局域网导出消除 `OFFSET` 偏移扫描）。
+  /// 基于 `(date DESC, id DESC)` 复合游标分页读取笔记，并返回原始查询行数与原始末尾行游标。
   ///
-  /// 命中 Schema v25 的 `idx_quotes_date_id (date DESC, id DESC)` 复合索引，
-  /// 并批量加载 `quote_tags` 避免 N+1 查询。
-  Future<List<Quote>> getUserQuotesPageByCursor({
+  /// 当页内包含解析损坏的行被 `_parseQuoteRows` 跳过时，`quotes.length` 可能小于 `limit`，
+  /// 调用方必须依据 `rawRowCount` / `hasMore` 与 `nextCursorDate` / `nextCursorId` 推进分页，
+  /// 避免因单条损坏记录导致提前终止导出。
+  Future<
+      ({
+        List<Quote> quotes,
+        int rawRowCount,
+        String? nextCursorDate,
+        String? nextCursorId,
+        bool hasMore,
+      })> getUserQuotesCursorPage({
     String? cursorDate,
     String? cursorId,
     int limit = 50,
@@ -802,16 +810,29 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
 
     final whereClause =
         conditions.isNotEmpty ? 'WHERE ${conditions.join(' AND ')}' : '';
-    final maps = await db.rawQuery(
+    final rawMaps = await db.rawQuery(
       'SELECT q.* FROM quotes q '
       '$whereClause '
       'ORDER BY q.date DESC, q.id DESC LIMIT ?',
-      <Object?>[...args, limit],
+      <Object?>[...args, limit + 1],
     );
 
-    if (maps.isEmpty) {
-      return const <Quote>[];
+    if (rawMaps.isEmpty) {
+      return (
+        quotes: const <Quote>[],
+        rawRowCount: 0,
+        nextCursorDate: null,
+        nextCursorId: null,
+        hasMore: false,
+      );
     }
+
+    final hasMore = rawMaps.length > limit;
+    final maps = hasMore ? rawMaps.sublist(0, limit) : rawMaps;
+
+    final lastRow = maps.last;
+    final nextCursorDate = lastRow['date']?.toString() ?? '';
+    final nextCursorId = lastRow['id']?.toString() ?? '';
 
     final quoteIds = maps.map((m) => m['id']).whereType<String>().toList();
     final tagsByQuoteId = <String, List<String>>{};
@@ -839,7 +860,35 @@ mixin _DatabaseQueryMixin on _DatabaseServiceBase {
       }
     }
 
-    return _parseQuoteRows(maps, tagsByQuoteId: tagsByQuoteId);
+    final quotes = _parseQuoteRows(maps, tagsByQuoteId: tagsByQuoteId);
+    return (
+      quotes: quotes,
+      rawRowCount: maps.length,
+      nextCursorDate: nextCursorDate,
+      nextCursorId: nextCursorId,
+      hasMore: hasMore,
+    );
+  }
+
+  /// 基于 `(date DESC, id DESC)` 复合游标分页读取笔记（供备份与局域网导出消除 `OFFSET` 偏移扫描）。
+  ///
+  /// 命中 Schema v25 的 `idx_quotes_date_id (date DESC, id DESC)` 复合索引，
+  /// 并批量加载 `quote_tags` 避免 N+1 查询。
+  Future<List<Quote>> getUserQuotesPageByCursor({
+    String? cursorDate,
+    String? cursorId,
+    int limit = 50,
+    bool excludeHiddenNotes = false,
+    bool includeDeleted = true,
+  }) async {
+    final page = await getUserQuotesCursorPage(
+      cursorDate: cursorDate,
+      cursorId: cursorId,
+      limit: limit,
+      excludeHiddenNotes: excludeHiddenNotes,
+      includeDeleted: includeDeleted,
+    );
+    return page.quotes;
   }
 
   /// 获取指定分类下未删除笔记的总数（用于同步冲突笔记计数等场景）

@@ -143,6 +143,9 @@ class _FakeChatSessionService extends ChangeNotifier
   VoidCallback? onLocalDataChanged;
 
   @override
+  VoidCallback? onLocalDataRestored;
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 

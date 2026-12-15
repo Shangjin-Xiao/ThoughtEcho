@@ -46,6 +46,9 @@ class _StagedUploadMetadata {
     required this.notesEpoch,
     required this.chatEpoch,
     required this.memoryEpoch,
+    required this.memoryEnabled,
+    required this.memoryPolicyGeneration,
+    required this.uploadedHasAgentMemory,
     required this.hadMediaFailure,
     this.uploadedChatShardFiles = const <String>[],
   });
@@ -58,6 +61,9 @@ class _StagedUploadMetadata {
   final int notesEpoch;
   final int chatEpoch;
   final int memoryEpoch;
+  final bool memoryEnabled;
+  final int memoryPolicyGeneration;
+  final bool uploadedHasAgentMemory;
   final bool hadMediaFailure;
   final List<String> uploadedChatShardFiles;
 
@@ -70,6 +76,9 @@ class _StagedUploadMetadata {
         'notesEpoch': notesEpoch,
         'chatEpoch': chatEpoch,
         'memoryEpoch': memoryEpoch,
+        'memoryEnabled': memoryEnabled,
+        'memoryPolicyGeneration': memoryPolicyGeneration,
+        'uploadedHasAgentMemory': uploadedHasAgentMemory,
         'hadMediaFailure': hadMediaFailure,
         'uploadedChatShardFiles': uploadedChatShardFiles,
       };
@@ -78,7 +87,15 @@ class _StagedUploadMetadata {
     if (raw is! Map) return null;
     final scope = raw['scope'] as String?;
     final baseExists = raw['baseExists'] as bool?;
-    if (scope == null || scope.isEmpty || baseExists == null) return null;
+    final memoryEnabled = raw['memoryEnabled'];
+    final memoryPolicyGeneration = raw['memoryPolicyGeneration'];
+    if (scope == null ||
+        scope.isEmpty ||
+        baseExists == null ||
+        memoryEnabled is! bool ||
+        memoryPolicyGeneration is! num) {
+      return null;
+    }
     final rawShards = raw['uploadedChatShardFiles'];
     final shards = rawShards is List
         ? rawShards.whereType<String>().toList(growable: false)
@@ -92,6 +109,9 @@ class _StagedUploadMetadata {
       notesEpoch: (raw['notesEpoch'] as num?)?.toInt() ?? 0,
       chatEpoch: (raw['chatEpoch'] as num?)?.toInt() ?? 0,
       memoryEpoch: (raw['memoryEpoch'] as num?)?.toInt() ?? 0,
+      memoryEnabled: memoryEnabled,
+      memoryPolicyGeneration: memoryPolicyGeneration.toInt(),
+      uploadedHasAgentMemory: (raw['uploadedHasAgentMemory'] as bool?) ?? false,
       hadMediaFailure: (raw['hadMediaFailure'] as bool?) ?? false,
       uploadedChatShardFiles: shards,
     );
@@ -280,13 +300,17 @@ class WebDAVSyncService extends ChangeNotifier {
     if (!identical(_assistantDataSync, service)) {
       _assistantDataSync?.bindLocalDataChangedCallbacks(
         onChatChanged: null,
+        onChatRestored: null,
         onMemoryChanged: null,
+        onMemoryPolicyChanged: null,
       );
     }
     _assistantDataSync = service;
     service?.bindLocalDataChangedCallbacks(
       onChatChanged: () => markLocalDomainDirty(WebDAVSyncDomain.chat),
+      onChatRestored: handleLocalChatRestored,
       onMemoryChanged: () => markLocalDomainDirty(WebDAVSyncDomain.memory),
+      onMemoryPolicyChanged: handleMemoryPolicyChanged,
     );
   }
 
@@ -345,6 +369,48 @@ class WebDAVSyncService extends ChangeNotifier {
 
   @visibleForTesting
   String? get lastRemoteEtagForTesting => _lastRemoteEtag;
+
+  @visibleForTesting
+  bool get remoteHasAgentMemoryForTesting => _remoteHasAgentMemory;
+
+  @visibleForTesting
+  bool get dirtyNotesForTesting => _dirtyNotes;
+
+  @visibleForTesting
+  bool get dirtyChatForTesting => _dirtyChat;
+
+  @visibleForTesting
+  bool get dirtyMemoryForTesting => _dirtyMemory;
+
+  @visibleForTesting
+  Set<String> get mergedChatShardDigestsForTesting =>
+      Set<String>.unmodifiable(_mergedChatShardDigests);
+
+  @visibleForTesting
+  String get verifiedDirsScopeForTesting => _verifiedDirsScope;
+
+  /// 当本地对话库被旧备份覆盖恢复时，清空已合并分片摘要缓存并失效 ETag 同步基线，
+  /// 确保下次同步重新拉取并合并云端分片，避免误判已合并导致消息丢失。
+  void handleLocalChatRestored() {
+    _lastRemoteEtag = null;
+    _mergedChatShardDigests = <String>{};
+    _lastKnownRemoteChatShardFiles = <String>{};
+    _dirtyChat = true;
+    _chatDirtyEpoch++;
+    if (_persistSyncStateToPrefs) {
+      unawaited(_mmkv.setString(_lastRemoteEtagKey, ''));
+      unawaited(_mmkv.setString(_mergedChatShardDigestsKey, '[]'));
+      unawaited(_mmkv.setString(_lastKnownRemoteChatShardFilesKey, '[]'));
+      unawaited(_mmkv.setBool(_dirtyChatKey, true));
+    }
+    unawaited(_clearStagedUpload());
+  }
+
+  /// 当用户切换长期记忆隐私开关或策略代次时，立即丢弃任何旧的待续传暂存包，
+  /// 防止关闭记忆后仍通过暂存续传把私人记忆上传到云端。
+  void handleMemoryPolicyChanged() {
+    unawaited(_clearStagedUpload());
+  }
 
   bool _isAppLifecycleActive() {
     final overrideState = debugLifecycleStateProvider?.call();
@@ -708,6 +774,16 @@ class WebDAVSyncService extends ChangeNotifier {
         await _clearStagedUpload();
         return null;
       }
+      final currentMemoryEnabled =
+          _assistantDataSync?.isLocalMemoryEnabled ?? false;
+      final currentMemoryPolicyGen =
+          _assistantDataSync?.memoryPolicyGeneration ?? 0;
+      if (meta.memoryEnabled != currentMemoryEnabled ||
+          meta.memoryPolicyGeneration != currentMemoryPolicyGen ||
+          (meta.uploadedHasAgentMemory && !currentMemoryEnabled)) {
+        await _clearStagedUpload();
+        return null;
+      }
       return (zipFile: zipFile, meta: meta);
     } catch (_) {
       await _clearStagedUpload();
@@ -790,12 +866,18 @@ class WebDAVSyncService extends ChangeNotifier {
     required int snapshotChatEpoch,
     required int snapshotMemoryEpoch,
     required bool pendingMediaSync,
+    required bool remoteHasAgentMemory,
   }) async {
     _syncStateScope = currentScope;
     if (remoteEtag != null && remoteEtag.isNotEmpty) {
       _lastRemoteEtag = remoteEtag;
       if (_persistSyncStateToPrefs) {
         await _mmkv.setString(_lastRemoteEtagKey, remoteEtag);
+      }
+    } else {
+      _lastRemoteEtag = null;
+      if (_persistSyncStateToPrefs) {
+        await _mmkv.setString(_lastRemoteEtagKey, '');
       }
     }
     if (_persistSyncStateToPrefs) {
@@ -820,8 +902,10 @@ class WebDAVSyncService extends ChangeNotifier {
       }
     }
     _pendingMediaSync = pendingMediaSync;
+    _remoteHasAgentMemory = remoteHasAgentMemory;
     if (_persistSyncStateToPrefs) {
       await _mmkv.setBool(_pendingMediaSyncKey, pendingMediaSync);
+      await _mmkv.setBool(_remoteHasAgentMemoryKey, remoteHasAgentMemory);
     }
   }
 
@@ -1064,15 +1148,15 @@ class WebDAVSyncService extends ChangeNotifier {
           ? dioFactoryForTesting!()
           : await _createDio(_url, _username, password);
 
-      // 1. 确保服务器同步目录结构存在（同 scope 已验证时跳过重复 PROPFIND）
+      // 1. 确保服务器同步目录结构存在（同 scope 已验证时跳过重复 PROPFIND；仅全部成功才写入缓存）
       if (_verifiedDirsScope != currentScope) {
-        await _ensureDirectoryExists(dio, '${_url}thoughtecho/');
-        await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/');
-        await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/images/');
-        await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/videos/');
-        await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/audios/');
-        _verifiedDirsScope = currentScope;
-        await _mmkv.setString(_verifiedDirsScopeKey, currentScope);
+        final dirsVerified = await _ensureBaseSyncDirectories(dio);
+        if (dirsVerified) {
+          _verifiedDirsScope = currentScope;
+          if (_persistSyncStateToPrefs) {
+            await _mmkv.setString(_verifiedDirsScopeKey, currentScope);
+          }
+        }
       }
 
       final remoteSyncZipUrl = '${_url}thoughtecho/thoughtecho_sync.zip';
@@ -1100,15 +1184,14 @@ class WebDAVSyncService extends ChangeNotifier {
               stagedUpload.zipFile,
               currentRemoteMeta,
             );
+            final finalEtag = await _resolveVerifiedUploadedEtag(
+              dio,
+              remoteSyncZipUrl,
+              putResponseEtag: uploadedSnapshot.etag,
+              uploadedZipFile: stagedUpload.zipFile,
+              uploadedContentLength: uploadedSnapshot.contentLength,
+            );
             await _clearStagedUpload();
-            String? finalEtag = uploadedSnapshot.etag;
-            if (finalEtag == null || finalEtag.isEmpty) {
-              final refreshed = await _getRemoteSyncFileMetadata(
-                dio,
-                remoteSyncZipUrl,
-              );
-              finalEtag = refreshed.etag;
-            }
             await _persistSuccessfulSyncState(
               currentScope: currentScope,
               remoteEtag: finalEtag,
@@ -1116,6 +1199,7 @@ class WebDAVSyncService extends ChangeNotifier {
               snapshotChatEpoch: stagedUpload.meta.chatEpoch,
               snapshotMemoryEpoch: stagedUpload.meta.memoryEpoch,
               pendingMediaSync: stagedUpload.meta.hadMediaFailure,
+              remoteHasAgentMemory: stagedUpload.meta.uploadedHasAgentMemory,
             );
             _lastSyncTime = DateTime.now().toUtc().toIso8601String();
             await _mmkv.setString('webdav_last_sync_time', _lastSyncTime);
@@ -1253,6 +1337,7 @@ class WebDAVSyncService extends ChangeNotifier {
         final mergeReport = await dbService.importDataWithLWWMerge(
           remoteData,
           sourceDevice: 'WebDAV_Cloud',
+          notifyLocalChange: false,
         );
         if (mergeReport.hasErrors) {
           throw StateError('云端数据合并失败: ${mergeReport.errors.join('; ')}');
@@ -1263,6 +1348,7 @@ class WebDAVSyncService extends ChangeNotifier {
           assistantMergeStats = await _assistantDataSync!.mergeSections(
             remoteData,
             throwOnError: true,
+            notifyLocalChange: false,
             chatMessageShardPaths: verifiedRemoteChatShardPaths,
             skippedMergedShardCount:
                 remoteChatShards.length - pendingRemoteChatShards.length,
@@ -1320,7 +1406,11 @@ class WebDAVSyncService extends ChangeNotifier {
       final effectiveMaxShardJsonBytes =
           maxChatShardJsonBytesForTesting ?? _defaultMaxChatShardJsonBytes;
 
-      final uploadedChatShards = await _writeLocalDataSinglePass(
+      final snapshotMemoryEnabled =
+          _assistantDataSync?.isLocalMemoryEnabled ?? false;
+      final snapshotMemoryPolicyGen =
+          _assistantDataSync?.memoryPolicyGeneration ?? 0;
+      final singlePassExport = await _writeLocalDataSinglePass(
         uploadDb,
         tempJsonPath,
         workDir: syncWorkDir,
@@ -1329,6 +1419,8 @@ class WebDAVSyncService extends ChangeNotifier {
         preservedRemoteAgentMemory: preservedRemoteAgentMemory,
         forceSkipLocalMemoryExport: forceSkipMemory,
       );
+      final uploadedChatShards = singlePassExport.shards;
+      final uploadedHasAgentMemory = singlePassExport.includedAgentMemory;
 
       await packSyncZip(tempJsonPath, tempZipPath);
 
@@ -1371,16 +1463,32 @@ class WebDAVSyncService extends ChangeNotifier {
           if (isFreshEnoughToReuse) {
             continue;
           }
-          await dio.put(
-            '$chatShardsDirUrl${shard.file}',
-            data: localShardZip.openRead(),
-            options: Options(
-              headers: <String, Object>{
-                Headers.contentTypeHeader: 'application/zip',
-                Headers.contentLengthHeader: localLen,
-              },
-            ),
-          );
+          Future<void> putShardFile() async {
+            await dio.put(
+              '$chatShardsDirUrl${shard.file}',
+              data: localShardZip.openRead(),
+              options: Options(
+                headers: <String, Object>{
+                  Headers.contentTypeHeader: 'application/zip',
+                  Headers.contentLengthHeader: localLen,
+                },
+              ),
+            );
+          }
+
+          try {
+            await putShardFile();
+          } on DioException catch (e) {
+            final code = e.response?.statusCode;
+            if (code == 404 || code == 409) {
+              await _invalidateVerifiedDirsCache();
+              await _ensureBaseSyncDirectories(dio);
+              await _ensureDirectoryExists(dio, chatShardsDirUrl);
+              await putShardFile();
+            } else {
+              rethrow;
+            }
+          }
         }
       }
 
@@ -1397,7 +1505,11 @@ class WebDAVSyncService extends ChangeNotifier {
         if (_isRetryableUploadFailure(e) &&
             _notesDirtyEpoch == snapshotNotesEpoch &&
             _chatDirtyEpoch == snapshotChatEpoch &&
-            _memoryDirtyEpoch == snapshotMemoryEpoch) {
+            _memoryDirtyEpoch == snapshotMemoryEpoch &&
+            (_assistantDataSync?.isLocalMemoryEnabled ?? false) ==
+                snapshotMemoryEnabled &&
+            (_assistantDataSync?.memoryPolicyGeneration ?? 0) ==
+                snapshotMemoryPolicyGen) {
           await _saveStagedUpload(
             sourceZipFile: localMainZipFile,
             metadata: _StagedUploadMetadata(
@@ -1409,6 +1521,9 @@ class WebDAVSyncService extends ChangeNotifier {
               notesEpoch: snapshotNotesEpoch,
               chatEpoch: snapshotChatEpoch,
               memoryEpoch: snapshotMemoryEpoch,
+              memoryEnabled: snapshotMemoryEnabled,
+              memoryPolicyGeneration: snapshotMemoryPolicyGen,
+              uploadedHasAgentMemory: uploadedHasAgentMemory,
               hadMediaFailure: mediaFailureCount > 0 || skipMedia,
               uploadedChatShardFiles:
                   uploadedChatShards.map((s) => s.file).toList(growable: false),
@@ -1469,14 +1584,13 @@ class WebDAVSyncService extends ChangeNotifier {
         );
       }
 
-      String? finalRemoteEtag = uploadedMainSnapshot.etag;
-      if (finalRemoteEtag == null || finalRemoteEtag.isEmpty) {
-        final refreshed = await _getRemoteSyncFileMetadata(
-          dio,
-          remoteSyncZipUrl,
-        );
-        finalRemoteEtag = refreshed.etag;
-      }
+      final finalRemoteEtag = await _resolveVerifiedUploadedEtag(
+        dio,
+        remoteSyncZipUrl,
+        putResponseEtag: uploadedMainSnapshot.etag,
+        uploadedZipFile: localMainZipFile,
+        uploadedContentLength: uploadedMainSnapshot.contentLength,
+      );
       await _persistSuccessfulSyncState(
         currentScope: currentScope,
         remoteEtag: finalRemoteEtag,
@@ -1486,6 +1600,7 @@ class WebDAVSyncService extends ChangeNotifier {
         pendingMediaSync: mediaFailureCount > 0 ||
             (skipMedia &&
                 (localDirty || !remoteUnchanged || _pendingMediaSync)),
+        remoteHasAgentMemory: uploadedHasAgentMemory,
       );
 
       // 7. 更新同步状态。笔记数据已完整同步，水位线可以前推；
@@ -2163,7 +2278,7 @@ class WebDAVSyncService extends ChangeNotifier {
       headers['If-None-Match'] = '*';
     }
 
-    try {
+    Future<({String? etag, int contentLength})> performPut() async {
       final response = await dio.put<void>(
         fileUrl,
         data: zipFile.openRead(),
@@ -2176,8 +2291,33 @@ class WebDAVSyncService extends ChangeNotifier {
             : null,
         contentLength: fileLen,
       );
+    }
+
+    try {
+      return await performPut();
     } on DioException catch (e) {
       final status = e.response?.statusCode;
+      if (status == 404 || status == 409) {
+        final parentDirUrl = '${_url}thoughtecho/';
+        final parentMissing =
+            status == 404 || await _isRemoteDirectoryMissing(dio, parentDirUrl);
+        if (parentMissing) {
+          await _invalidateVerifiedDirsCache();
+          final recreated = await _ensureBaseSyncDirectories(dio);
+          if (recreated) {
+            try {
+              return await performPut();
+            } on DioException catch (retryErr) {
+              final retryStatus = retryErr.response?.statusCode;
+              if (retryStatus == 409 || retryStatus == 412) {
+                _hasPendingSync = true;
+                throw StateError('云端同步文件已被其他设备更新，将重新拉取合并后再上传');
+              }
+              rethrow;
+            }
+          }
+        }
+      }
       if (status == 409 || status == 412) {
         _hasPendingSync = true;
         throw StateError('云端同步文件已被其他设备更新，将重新拉取合并后再上传');
@@ -2201,8 +2341,9 @@ class WebDAVSyncService extends ChangeNotifier {
     return null;
   }
 
-  /// 确保 WebDAV 上特定目录存在，如果不存在则自动创建
-  Future<void> _ensureDirectoryExists(Dio dio, String folderUrl) async {
+  /// 确保 WebDAV 上特定目录存在，如果不存在则自动创建。
+  /// 仅当目录已存在（200/207）或 MKCOL 成功/已存在（201/405）时返回 true。
+  Future<bool> _ensureDirectoryExists(Dio dio, String folderUrl) async {
     try {
       final response = await _requestPropfind(
         dio,
@@ -2211,22 +2352,197 @@ class WebDAVSyncService extends ChangeNotifier {
         validateStatus: (status) => status != null && status < 500,
       );
 
+      final code = response.statusCode ?? 0;
+      if (code == 200 || code == 207) {
+        return true;
+      }
+
       // 404 说明目录不存在，发起创建目录请求
-      if (response.statusCode == 404) {
+      if (code == 404) {
         logDebug('创建 WebDAV 目录: $folderUrl');
-        await dio.request(
+        final mkcolResponse = await dio.request(
           folderUrl,
           options: Options(
             method: 'MKCOL',
-            validateStatus: (status) =>
-                status == 201 || status == 405, // 405 表示已存在
+            validateStatus: (status) => status != null && status < 500,
           ),
         );
+        final mkcolCode = mkcolResponse.statusCode ?? 0;
+        return mkcolCode == 201 || mkcolCode == 405;
       }
+      logDebug('检查目录返回非预期状态码 ($folderUrl): $code');
+      return false;
     } catch (e) {
-      // 捕获目录检查与创建错误，防止因单级目录问题阻断后续流程
+      // 捕获目录检查与创建错误，防止因单级目录问题阻断后续流程，但返回 false 避免误写入已验证缓存
       logDebug('检查目录存在失败 ($folderUrl): $e');
+      return false;
     }
+  }
+
+  Future<bool> _ensureBaseSyncDirectories(Dio dio) async {
+    final rootOk = await _ensureDirectoryExists(dio, '${_url}thoughtecho/');
+    final mediaOk =
+        await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/');
+    final imagesOk =
+        await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/images/');
+    final videosOk =
+        await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/videos/');
+    final audiosOk =
+        await _ensureDirectoryExists(dio, '${_url}thoughtecho/media/audios/');
+    return rootOk && mediaOk && imagesOk && videosOk && audiosOk;
+  }
+
+  Future<void> _invalidateVerifiedDirsCache() async {
+    _verifiedDirsScope = '';
+    if (_persistSyncStateToPrefs) {
+      await _mmkv.remove(_verifiedDirsScopeKey);
+    }
+  }
+
+  Future<bool> _isRemoteDirectoryMissing(Dio dio, String folderUrl) async {
+    try {
+      final response = await _requestPropfind(
+        dio,
+        folderUrl,
+        depth: '0',
+        validateStatus: (status) => status != null && status < 500,
+      );
+      return response.statusCode == 404;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 解析并校验刚上传主同步包的 ETag：
+  /// 1. 若 PUT 响应头本身已返回非空 ETag，直接信任并返回；
+  /// 2. 若 PUT 未返回 ETag，先向云端流式读取并核验字节长度与 SHA-256 与本地刚上传的 ZIP 一致，
+  ///    优先使用该 GET 响应头中的 ETag；若 GET 未返回 ETag，则在核验前后通过 PROPFIND 确认
+  ///    ETag 未在校验窗口内漂移后才返回，避免误将其他设备并发覆盖的新 ETag 当成本次上传结果持久化。
+  Future<String?> _resolveVerifiedUploadedEtag(
+    Dio dio,
+    String remoteSyncZipUrl, {
+    required String? putResponseEtag,
+    required File uploadedZipFile,
+    required int uploadedContentLength,
+  }) async {
+    final trimmedPutEtag = putResponseEtag?.trim();
+    if (trimmedPutEtag != null && trimmedPutEtag.isNotEmpty) {
+      return trimmedPutEtag;
+    }
+
+    if (uploadedContentLength < 0 ||
+        uploadedContentLength > _maxRemoteSyncBytes ||
+        !await uploadedZipFile.exists()) {
+      return null;
+    }
+
+    final preMeta = await _getRemoteSyncFileMetadata(dio, remoteSyncZipUrl);
+    if (!preMeta.exists) {
+      return null;
+    }
+    if (preMeta.contentLength != null &&
+        preMeta.contentLength != uploadedContentLength) {
+      return null;
+    }
+
+    final expectedSha256 = (await sha256.bind(uploadedZipFile.openRead()).first)
+        .toString()
+        .toLowerCase();
+
+    Response<ResponseBody> response;
+    try {
+      response = await dio.get<ResponseBody>(
+        remoteSyncZipUrl,
+        options: Options(
+          responseType: ResponseType.stream,
+          headers: const <String, Object>{
+            HttpHeaders.acceptEncodingHeader: 'identity',
+          },
+        ),
+      );
+    } catch (e) {
+      logDebug(
+        '验证上传后远端 ETag 时拉取流失败，将不缓存 ETag: $e',
+        source: 'WebDAVSyncService',
+      );
+      return null;
+    }
+
+    final body = response.data;
+    if (body == null) {
+      return null;
+    }
+    final declaredLen = int.tryParse(
+      response.headers.value(Headers.contentLengthHeader) ?? '',
+    );
+    if (declaredLen != null && declaredLen != uploadedContentLength) {
+      await body.stream.listen(null).cancel();
+      return null;
+    }
+
+    final digestSink = _SingleDigestSink();
+    final hashInput = sha256.startChunkedConversion(digestSink);
+    var receivedBytes = 0;
+    final sub = body.stream.listen(null, cancelOnError: true);
+    final completer = Completer<bool>();
+    sub.onData((Uint8List chunk) {
+      receivedBytes += chunk.length;
+      if (receivedBytes > uploadedContentLength ||
+          receivedBytes > _maxRemoteSyncBytes) {
+        unawaited(sub.cancel());
+        if (!completer.isCompleted) {
+          completer.complete(false);
+        }
+        return;
+      }
+      hashInput.add(chunk);
+    });
+    sub.onError((Object e, StackTrace st) {
+      logDebug(
+        '验证上传后远端 ETag 流中断，将不缓存 ETag: $e',
+        source: 'WebDAVSyncService',
+      );
+      if (!completer.isCompleted) {
+        completer.complete(false);
+      }
+    });
+    sub.onDone(() {
+      if (completer.isCompleted) return;
+      if (receivedBytes != uploadedContentLength) {
+        completer.complete(false);
+        return;
+      }
+      hashInput.close();
+      final actualSha256 = digestSink.value?.toString().toLowerCase();
+      completer.complete(
+        actualSha256 != null && actualSha256 == expectedSha256,
+      );
+    });
+
+    final matches = await completer.future;
+    if (!matches) {
+      logWarning(
+        'PUT 未返回 ETag 且远端内容与本地刚上传快照不一致，跳过缓存 ETag 以便下次拉取合并',
+        source: 'WebDAVSyncService',
+      );
+      return null;
+    }
+
+    final getEtag = response.headers.value('etag')?.trim();
+    if (getEtag != null && getEtag.isNotEmpty) {
+      return getEtag;
+    }
+
+    final preEtag = preMeta.etag?.trim();
+    if (preEtag == null || preEtag.isEmpty) {
+      return null;
+    }
+    final postMeta = await _getRemoteSyncFileMetadata(dio, remoteSyncZipUrl);
+    final postEtag = postMeta.etag?.trim();
+    if (postMeta.exists && postEtag == preEtag) {
+      return postEtag;
+    }
+    return null;
   }
 
   /// 冲突检测，对两端都修改过的笔记的本地版进行“同步冲突”分类克隆
@@ -2508,16 +2824,40 @@ class WebDAVSyncService extends ChangeNotifier {
       final failedRemoteMediaFolders = <String>{};
 
       // 2. 并行扫描云端所有媒体子目录的文件列表，减少网络请求等待时间并防限流
+      Future<bool>? recreateBaseDirsFuture;
       await Future.wait(
         _mediaSubFolders.map((folder) async {
           final folderUrl = '${_url}thoughtecho/media/$folder/';
           try {
-            final response = await _requestPropfind(
-              dio,
-              folderUrl,
-              depth: '1',
-              validateStatus: (status) => status == 207 || status == 200,
-            );
+            Response<String> response;
+            try {
+              response = await _requestPropfind(
+                dio,
+                folderUrl,
+                depth: '1',
+                validateStatus: (status) => status == 207 || status == 200,
+              );
+            } on DioException catch (e) {
+              if (e.response?.statusCode == 404) {
+                recreateBaseDirsFuture ??= () async {
+                  await _invalidateVerifiedDirsCache();
+                  return _ensureBaseSyncDirectories(dio);
+                }();
+                final recreated = await recreateBaseDirsFuture!;
+                if (recreated) {
+                  response = await _requestPropfind(
+                    dio,
+                    folderUrl,
+                    depth: '1',
+                    validateStatus: (status) => status == 207 || status == 200,
+                  );
+                } else {
+                  rethrow;
+                }
+              } else {
+                rethrow;
+              }
+            }
 
             if ((response.statusCode == 207 || response.statusCode == 200) &&
                 response.data != null) {
@@ -3921,7 +4261,11 @@ class WebDAVSyncService extends ChangeNotifier {
 
   /// 单遍游标导出本地同步数据并在超过分片阈值时实时分流对话消息分片，
   /// 保证 `quotes` 与 `chat_messages` 全程均仅扫描一次。
-  Future<List<ChatMessageShardDescriptor>> _writeLocalDataSinglePass(
+  Future<
+      ({
+        List<ChatMessageShardDescriptor> shards,
+        bool includedAgentMemory,
+      })> _writeLocalDataSinglePass(
     Database db,
     String filePath, {
     required Directory workDir,
@@ -4003,7 +4347,10 @@ class WebDAVSyncService extends ChangeNotifier {
     } finally {
       await sink.close();
     }
-    return uploadedChatShards;
+    return (
+      shards: uploadedChatShards,
+      includedAgentMemory: memorySectionJson != null,
+    );
   }
 
   Future<void> _writePrimaryDatabasePrefixToSink(

@@ -2372,6 +2372,7 @@ extension ChatSessionSyncExtension on ChatSessionService {
       await _persistChatSchemaState(txn);
     });
 
+    onLocalDataRestored?.call();
     _notifySyncListeners();
   }
 }

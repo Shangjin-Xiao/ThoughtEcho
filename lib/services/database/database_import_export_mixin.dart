@@ -2,6 +2,46 @@ part of '../database_service.dart';
 
 /// Mixin providing import/export operations for DatabaseService.
 mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
+  static const String _pendingMediaRepairQuoteIdsKey =
+      'pending_media_path_repair_quote_ids';
+
+  Set<String> _loadPendingMediaRepairQuoteIds() {
+    try {
+      final raw = AppPreferencesService().getString(
+        _pendingMediaRepairQuoteIdsKey,
+      );
+      if (raw == null || raw.isEmpty) return <String>{};
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded
+            .whereType<String>()
+            .map((id) => id.trim())
+            .where((id) => id.isNotEmpty)
+            .toSet();
+      }
+    } catch (_) {
+      // 忽略损坏的持久化待重试列表，按空集合继续
+    }
+    return <String>{};
+  }
+
+  Future<void> _savePendingMediaRepairQuoteIds(Set<String> ids) async {
+    try {
+      final prefs = AppPreferencesService();
+      if (ids.isEmpty) {
+        await prefs.remove(_pendingMediaRepairQuoteIdsKey);
+      } else {
+        final bounded = ids.length > 2000
+            ? ids.skip(ids.length - 2000).toList(growable: false)
+            : ids.toList(growable: false);
+        await prefs.setString(
+            _pendingMediaRepairQuoteIdsKey, jsonEncode(bounded));
+      }
+    } catch (_) {
+      // 持久化失败不影响主库状态，下次仍可通过上层错误重试
+    }
+  }
+
   /// 从Map对象导入数据
   @override
   Future<ImportCleanupStats> importDataFromMap(
@@ -17,6 +57,7 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
     await updateTagsStreamForParts();
     clearAllCacheForParts();
     refreshQuotesStreamForParts();
+    onLocalDataChanged?.call();
     notifyListeners();
     return stats;
   }
@@ -63,13 +104,16 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
   /// 使用时间戳比较来决定是否覆盖本地数据
   /// [data] - 远程数据Map
   /// [sourceDevice] - 源设备标识符（可选）
+  /// [notifyLocalChange] - 是否触发本地数据变更回调（仅 WebDAV 自身合并时传 false，
+  ///   本地合并、备份恢复与 LocalSend 导入保持 true 以标记同步脏位）
   /// 返回 [MergeReport] 包含合并统计信息
   @override
   Future<MergeReport> importDataWithLWWMerge(
     Map<String, dynamic> data, {
     String? sourceDevice,
+    bool notifyLocalChange = true,
   }) async {
-    final report = await _backupService.importDataWithLWWMerge(
+    var report = await _backupService.importDataWithLWWMerge(
       database,
       data,
       sourceDevice: sourceDevice,
@@ -77,47 +121,77 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
     final hasCategoryChanges =
         report.insertedCategories > 0 || report.updatedCategories > 0;
     final hasQuoteChanges = report.hasQuoteChanges;
-    if (!report.hasErrors && (hasQuoteChanges || hasCategoryChanges)) {
-      await _triggerIncrementalPostMergeMigrations(
+    final pendingRepairIds = _loadPendingMediaRepairQuoteIds();
+    if (!report.hasErrors &&
+        (hasQuoteChanges ||
+            hasCategoryChanges ||
+            pendingRepairIds.isNotEmpty)) {
+      final postMergeErrors = await _triggerIncrementalPostMergeMigrations(
         report,
         hasCategoryChanges: hasCategoryChanges,
+        pendingRepairIds: pendingRepairIds,
       );
+      if (postMergeErrors.isNotEmpty) {
+        report = report.copyWith(
+          errors: <String>[...report.errors, ...postMergeErrors],
+        );
+      }
     }
     if (hasQuoteChanges || hasCategoryChanges) {
       await updateTagsStreamForParts();
       clearAllCacheForParts();
       refreshQuotesStreamForParts();
+      if (notifyLocalChange) {
+        onLocalDataChanged?.call();
+      }
       notifyListeners();
     }
     return report;
   }
 
-  /// LWW 合并后的差量后置修补：仅对实际新增/更新的笔记子集执行媒体路径重定基与
-  /// `syncQuoteMediaReferencesBatch`，避免全表扫描与主 Isolate 全表重建 `media_references`。
-  Future<void> _triggerIncrementalPostMergeMigrations(
+  /// LWW 合并后的差量后置修补：仅对实际新增/更新的笔记子集（以及上次未修复成功的待重试 ID）
+  /// 执行媒体路径重定基与 `syncQuoteMediaReferencesBatch`，避免全表扫描与主 Isolate 全表重建 `media_references`。
+  ///
+  /// 返回未能完成的修补错误列表；调用方会将其向上传播，避免在媒体修补失败时推进干净同步基线。
+  Future<List<String>> _triggerIncrementalPostMergeMigrations(
     MergeReport report, {
     required bool hasCategoryChanges,
+    Set<String> pendingRepairIds = const <String>{},
   }) async {
     logDebug(
       '开始执行 LWW 合并后增量修补任务 (upserted=${report.upsertedQuoteIds.length}, '
-      'deleted=${report.deletedQuoteIds.length}, categoriesChanged=$hasCategoryChanges)...',
+      'deleted=${report.deletedQuoteIds.length}, pendingRetry=${pendingRepairIds.length}, '
+      'categoriesChanged=$hasCategoryChanges)...',
       source: 'DatabaseService',
     );
+    final postMergeErrors = <String>[];
     try {
       if (hasCategoryChanges) {
         await initDefaultHitokotoTags();
         await getOrCreateHiddenTag();
       }
 
-      final effectiveUpsertedIds = report.upsertedQuoteIds
-          .difference(report.deletedQuoteIds)
-          .toList(growable: false);
+      final effectiveUpsertedIds = <String>{
+        ...pendingRepairIds,
+        ...report.upsertedQuoteIds,
+      }.difference(report.deletedQuoteIds).toList(growable: false);
       if (effectiveUpsertedIds.isNotEmpty) {
-        // 1. 仅对实际变更笔记子集重定基媒体绝对路径（并同步修复涉及媒体的引用）
-        await MediaPathRepairService.repairQuotesByIds(
+        // 1. 仅对实际变更笔记子集及历史失败重试集重定基媒体绝对路径（并同步修复涉及媒体的引用）
+        final repairReport = await MediaPathRepairService.repairQuotesByIds(
           effectiveUpsertedIds,
           database: database,
         );
+        final nextPendingIds = <String>{
+          ...repairReport.failedQuoteIds,
+        };
+        if (repairReport.hasErrors && nextPendingIds.isEmpty) {
+          // 防御性兜底：若报告有错误但未归因到具体 ID，保留整批待重试
+          nextPendingIds.addAll(effectiveUpsertedIds);
+        }
+        await _savePendingMediaRepairQuoteIds(nextPendingIds);
+        if (repairReport.hasErrors) {
+          postMergeErrors.addAll(repairReport.errors);
+        }
 
         // 2. 仅加载变更子集，批量刷新 media_references（含删除旧引用与写入新引用），
         //    同时按需补全缺失的 day_period 并触发旧中文 weather/day_period 键迁移
@@ -207,10 +281,14 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
             changedQuotes,
           );
         }
+      } else if (pendingRepairIds.isNotEmpty) {
+        // 历史待重试 ID 均已被墓碑删除时清理持久化队列
+        await _savePendingMediaRepairQuoteIds(const <String>{});
       }
 
       logDebug('LWW 合并后增量修补完成', source: 'DatabaseService');
     } catch (e, stackTrace) {
+      postMergeErrors.add('LWW 合并后增量修补失败: $e');
       logError(
         'LWW 合并后增量修补失败: $e',
         error: e,
@@ -218,6 +296,7 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
         source: 'DatabaseService',
       );
     }
+    return postMergeErrors;
   }
 
   /// 统一触发恢复/合并后的数据迁移与修补任务
@@ -233,7 +312,11 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
       // 必须先把合并进来的媒体绝对路径重定基到本机，再重建引用：
       // 引用表按修复前的外来路径建立的话，WebDAV 会认为云端附件无人引用而不下载。
       // 放在最前面是因为它自带兜底、不会抛出，不该被后面的迁移失败带走。
-      await MediaPathRepairService.repairAllQuotes(database: database);
+      final fullRepairReport =
+          await MediaPathRepairService.repairAllQuotes(database: database);
+      if (!fullRepairReport.hasErrors) {
+        await _savePendingMediaRepairQuoteIds(const <String>{});
+      }
       await patchQuotesDayPeriod();
       await migrateWeatherToKey();
       await migrateDayPeriodToKey();

@@ -312,15 +312,24 @@ class BackupService {
         cancelToken?.throwIfCancelled();
 
         List<Quote> quotes;
+        int rawRowCount;
+        String? nextCursorDate;
+        String? nextCursorId;
+        bool hasMore;
         if (!useOffsetFallback) {
           try {
-            quotes = await _databaseService.getUserQuotesPageByCursor(
+            final page = await _databaseService.getUserQuotesCursorPage(
               cursorDate: cursorDate,
               cursorId: cursorId,
               limit: pageSize,
               excludeHiddenNotes: false, // 备份包含隐藏笔记
               includeDeleted: true,
             );
+            quotes = page.quotes;
+            rawRowCount = page.rawRowCount;
+            nextCursorDate = page.nextCursorDate;
+            nextCursorId = page.nextCursorId;
+            hasMore = page.hasMore;
           } on UnimplementedError {
             useOffsetFallback = true;
             quotes = await _databaseService.getUserQuotes(
@@ -329,6 +338,10 @@ class BackupService {
               excludeHiddenNotes: false,
               includeDeleted: true,
             );
+            rawRowCount = quotes.length;
+            nextCursorDate = null;
+            nextCursorId = null;
+            hasMore = quotes.length >= pageSize;
           }
         } else {
           quotes = await _databaseService.getUserQuotes(
@@ -337,9 +350,13 @@ class BackupService {
             excludeHiddenNotes: false, // 备份包含隐藏笔记
             includeDeleted: true,
           );
+          rawRowCount = quotes.length;
+          nextCursorDate = null;
+          nextCursorId = null;
+          hasMore = quotes.length >= pageSize;
         }
 
-        if (quotes.isEmpty) break;
+        if (rawRowCount == 0) break;
 
         for (final quote in quotes) {
           if (!isFirstQuote) {
@@ -386,12 +403,11 @@ class BackupService {
 
         totalQuotes += quotes.length;
         if (useOffsetFallback) {
-          fallbackOffset += quotes.length;
+          fallbackOffset += rawRowCount;
         } else {
-          final lastQuote = quotes.last;
-          cursorDate = lastQuote.date;
-          cursorId = lastQuote.id ?? '';
-          if (quotes.length < pageSize) break;
+          cursorDate = nextCursorDate;
+          cursorId = nextCursorId;
+          if (!hasMore || cursorId == null || cursorId.isEmpty) break;
         }
 
         // 报告进度 (0.0 - 0.8)

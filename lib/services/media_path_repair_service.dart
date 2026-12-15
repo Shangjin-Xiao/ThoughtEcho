@@ -102,7 +102,9 @@ class MediaPathRepairService {
     int scanned = 0;
     int repaired = 0;
     final errors = <String>[];
+    final failedQuoteIds = <String>{};
 
+    var processedCount = 0;
     try {
       const chunkSize = 400;
       for (var i = 0; i < ids.length; i += chunkSize) {
@@ -115,16 +117,21 @@ class MediaPathRepairService {
           "AND delta_content IS NOT NULL AND delta_content LIKE '%media%'",
           idChunk,
         );
-        if (rows.isEmpty) continue;
+        if (rows.isEmpty) {
+          processedCount = end;
+          continue;
+        }
 
         final pageResult = await _repairQuoteRowsPage(
           db: db,
           rows: rows,
           basePath: basePath,
           errors: errors,
+          failedQuoteIds: failedQuoteIds,
         );
         scanned += pageResult.scanned;
         repaired += pageResult.repaired;
+        processedCount = end;
       }
 
       if (repaired > 0) {
@@ -136,6 +143,9 @@ class MediaPathRepairService {
       }
     } catch (e, stack) {
       errors.add('增量媒体路径修复过程失败: $e');
+      if (processedCount < ids.length) {
+        failedQuoteIds.addAll(ids.sublist(processedCount));
+      }
       logError(
         '增量媒体路径修复过程失败',
         error: e,
@@ -148,6 +158,7 @@ class MediaPathRepairService {
       scanned: scanned,
       repaired: repaired,
       errors: errors,
+      failedQuoteIds: failedQuoteIds.toList(growable: false),
     );
   }
 
@@ -239,6 +250,7 @@ class MediaPathRepairService {
     required List<Map<String, Object?>> rows,
     required String basePath,
     required List<String> errors,
+    Set<String>? failedQuoteIds,
   }) async {
     int scanned = 0;
     int repaired = 0;
@@ -273,6 +285,7 @@ class MediaPathRepairService {
       } catch (e) {
         // 单条笔记解析失败不应中断整体修复，但也绝不静默。
         errors.add('笔记 $id 媒体路径修复失败: $e');
+        failedQuoteIds?.add(id);
         logWarning('笔记 $id 媒体路径修复失败: $e', source: 'MediaPathRepairService');
       }
     }
@@ -311,6 +324,7 @@ class MediaPathRepairService {
         repaired += updates.length;
       } on _MediaReferenceRebuildFailure catch (e) {
         errors.add('笔记 ${e.quoteId} 媒体引用重建失败，本页修复已回滚');
+        failedQuoteIds?.addAll(updates.keys);
         logWarning(
           '笔记 ${e.quoteId} 媒体引用重建失败，本页 ${updates.length} 条修复已回滚，将在下次启动重试',
           source: 'MediaPathRepairService',
@@ -338,16 +352,19 @@ class MediaPathRepairReport {
     required this.scanned,
     required this.repaired,
     this.errors = const [],
+    this.failedQuoteIds = const [],
   });
 
   const MediaPathRepairReport.skipped()
       : scanned = 0,
         repaired = 0,
-        errors = const [];
+        errors = const [],
+        failedQuoteIds = const [];
 
   final int scanned;
   final int repaired;
   final List<String> errors;
+  final List<String> failedQuoteIds;
 
   bool get hasErrors => errors.isNotEmpty;
 }

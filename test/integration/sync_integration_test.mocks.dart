@@ -968,19 +968,26 @@ class MockDatabaseService extends _i1.Mock implements _i15.DatabaseService {
   _i5.Future<_i2.MergeReport> importDataWithLWWMerge(
     Map<String, dynamic>? data, {
     String? sourceDevice,
+    bool? notifyLocalChange = true,
   }) =>
       (super.noSuchMethod(
         Invocation.method(
           #importDataWithLWWMerge,
           [data],
-          {#sourceDevice: sourceDevice},
+          {
+            #sourceDevice: sourceDevice,
+            #notifyLocalChange: notifyLocalChange,
+          },
         ),
         returnValue: _i5.Future<_i2.MergeReport>.value(_FakeMergeReport_0(
           this,
           Invocation.method(
             #importDataWithLWWMerge,
             [data],
-            {#sourceDevice: sourceDevice},
+            {
+              #sourceDevice: sourceDevice,
+              #notifyLocalChange: notifyLocalChange,
+            },
           ),
         )),
       ) as _i5.Future<_i2.MergeReport>);

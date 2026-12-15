@@ -1383,11 +1383,15 @@ class DatabaseBackupService {
         }
 
         // 重映射 category_id （如果存在）
-        final originalCategoryId = quoteData['category_id'] as String?;
-        if (originalCategoryId != null &&
-            categoryIdRemap.containsKey(originalCategoryId)) {
-          quoteData['category_id'] = categoryIdRemap[originalCategoryId];
+        void remapCategoryId(Map<String, dynamic> target) {
+          final originalCategoryId = target['category_id'] as String?;
+          if (originalCategoryId != null &&
+              categoryIdRemap.containsKey(originalCategoryId)) {
+            target['category_id'] = categoryIdRemap[originalCategoryId];
+          }
         }
+
+        remapCategoryId(quoteData);
 
         // 重映射标签ID并去重
         final remappedTagIds = <String>{};
@@ -1465,9 +1469,13 @@ class DatabaseBackupService {
 
         // ⚡ Bolt: 使用预加载的轻量 map 进行 LWW 匹配，避免全表 ext_attributes 常驻内存
         if (!idToQuote.containsKey(quoteId)) {
+          final hadTopLevelCategoryId = quoteData['category_id'] != null;
           final promotedSanitized = needsEarlyPromotion
               ? earlyPromotedSanitized
               : _promoteKnownColumnsFromExtAttributes(quoteData);
+          if (!needsEarlyPromotion && !hadTopLevelCategoryId) {
+            remapCategoryId(quoteData);
+          }
           quoteData['is_deleted'] = _parseDeletedFlag(quoteData['is_deleted']);
           _ensureDeletedAtIntegrity(quoteData);
           final replaced = <String, Object?>{
@@ -1568,9 +1576,17 @@ class DatabaseBackupService {
           final quoteId = item.quoteId;
           final quoteData = item.quoteData;
 
+          final hadTopLevelCategoryId = quoteData['category_id'] != null;
           final promotedSanitized = _promoteKnownColumnsFromExtAttributes(
             quoteData,
           );
+          if (!hadTopLevelCategoryId) {
+            final promotedCategoryId = quoteData['category_id'] as String?;
+            if (promotedCategoryId != null &&
+                categoryIdRemap.containsKey(promotedCategoryId)) {
+              quoteData['category_id'] = categoryIdRemap[promotedCategoryId];
+            }
+          }
           quoteData['is_deleted'] = _parseDeletedFlag(quoteData['is_deleted']);
           _ensureDeletedAtIntegrity(quoteData);
           final replaced = <String, Object?>{
