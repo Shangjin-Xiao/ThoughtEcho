@@ -95,8 +95,7 @@ class MediaPathRepairService {
     }
 
     final db = database ?? DatabaseService().database;
-    final basePath =
-        p.normalize(appPath ?? (await getApplicationDocumentsDirectory()).path);
+    String? resolvedBasePath = appPath != null ? p.normalize(appPath) : null;
 
     final stopwatch = Stopwatch()..start();
     int scanned = 0;
@@ -122,10 +121,13 @@ class MediaPathRepairService {
           continue;
         }
 
+        resolvedBasePath ??=
+            p.normalize((await getApplicationDocumentsDirectory()).path);
+
         final pageResult = await _repairQuoteRowsPage(
           db: db,
           rows: rows,
-          basePath: basePath,
+          basePath: resolvedBasePath,
           errors: errors,
           failedQuoteIds: failedQuoteIds,
         );
@@ -174,8 +176,7 @@ class MediaPathRepairService {
     String? appPath,
   }) async {
     final db = database ?? DatabaseService().database;
-    final basePath =
-        p.normalize(appPath ?? (await getApplicationDocumentsDirectory()).path);
+    String? resolvedBasePath = appPath != null ? p.normalize(appPath) : null;
 
     final stopwatch = Stopwatch()..start();
     int scanned = 0;
@@ -202,10 +203,13 @@ class MediaPathRepairService {
               );
         if (rows.isEmpty) break;
 
+        resolvedBasePath ??=
+            p.normalize((await getApplicationDocumentsDirectory()).path);
+
         final pageResult = await _repairQuoteRowsPage(
           db: db,
           rows: rows,
-          basePath: basePath,
+          basePath: resolvedBasePath,
           errors: errors,
         );
         scanned += pageResult.scanned;

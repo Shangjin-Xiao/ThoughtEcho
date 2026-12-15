@@ -1503,8 +1503,13 @@ class MediaReferenceService {
         quotes.where((q) => q.id != null).toList(growable: false);
     if (validQuotes.isEmpty) return 0;
 
+    final hasAnyDelta = validQuotes.any(
+      (q) => q.deltaContent != null && q.deltaContent!.isNotEmpty,
+    );
     final appPath = cachedAppPath ??
-        path.normalize((await getApplicationDocumentsDirectory()).path);
+        (hasAnyDelta
+            ? path.normalize((await getApplicationDocumentsDirectory()).path)
+            : '');
 
     // 在事务外完成纯计算，缩短持有写锁的时间
     final createdAt = DateTime.now().toIso8601String();
