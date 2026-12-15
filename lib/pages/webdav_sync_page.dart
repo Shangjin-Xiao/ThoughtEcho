@@ -1055,24 +1055,75 @@ class _QuoteListViewByConflictState extends State<QuoteListViewByConflict> {
                       tooltip: AppLocalizations.of(context)
                           .webdavConflictKeepTooltip,
                       onPressed: () async {
-                        // 更新分类为默认（空）
-                        final updated = quote.copyWith(
-                          categoryId: '',
-                          content: quote.content.replaceFirst('[冲突备份] ', ''),
-                          lastModified:
-                              DateTime.now().toUtc().toIso8601String(),
-                        );
-                        await dbService.updateQuote(updated);
-                        dbService.refreshQuotes();
+                        final quoteId = quote.id;
+                        if (quoteId == null || quoteId.isEmpty) {
+                          return;
+                        }
+                        try {
+                          // 先通过 getQuoteById 读取完整记录，避免 watchQuotes 的列表精简对象
+                          // 在整行 updateQuote 时把 ext_attributes / ai_analysis / summary 覆盖为 NULL。
+                          final fullQuote =
+                              await dbService.getQuoteById(quoteId);
+                          if (fullQuote == null) {
+                            dbService.refreshQuotes();
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    AppLocalizations.of(context).noteNotFound,
+                                  ),
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                            }
+                            return;
+                          }
 
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(AppLocalizations.of(context)
-                                  .webdavConflictKeepSuccess),
-                              behavior: SnackBarBehavior.floating,
-                            ),
+                          // 更新分类为默认（空）
+                          final updated = fullQuote.copyWith(
+                            categoryId: '',
+                            content:
+                                fullQuote.content.replaceFirst('[冲突备份] ', ''),
+                            lastModified:
+                                DateTime.now().toUtc().toIso8601String(),
                           );
+                          final result = await dbService.updateQuote(updated);
+                          dbService.refreshQuotes();
+
+                          if (context.mounted) {
+                            final l10n = AppLocalizations.of(context);
+                            final message = switch (result) {
+                              QuoteUpdateResult.updated =>
+                                l10n.webdavConflictKeepSuccess,
+                              QuoteUpdateResult.notFound => l10n.noteNotFound,
+                              QuoteUpdateResult.skippedDeleted =>
+                                l10n.noteUpdateSkippedDeleted,
+                            };
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(message),
+                                behavior: SnackBarBehavior.floating,
+                              ),
+                            );
+                          }
+                        } catch (e, stackTrace) {
+                          logError(
+                            '保留同步冲突笔记失败: id=$quoteId',
+                            error: e,
+                            stackTrace: stackTrace,
+                            source: 'QuoteListViewByConflict',
+                          );
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  AppLocalizations.of(context)
+                                      .saveFailed(e.toString()),
+                                ),
+                                behavior: SnackBarBehavior.floating,
+                              ),
+                            );
+                          }
                         }
                       },
                     ),

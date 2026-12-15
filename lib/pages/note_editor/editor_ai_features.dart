@@ -48,9 +48,14 @@ extension _NoteEditorAIFeatures on _NoteFullEditorPageState {
   /// 统一入口：保存未提交更改后跳转 Thoughter，并关闭编辑器。
   Future<void> _openAiAssistant(String? initialQuestion) async {
     if (_mediaState.isSaving) return;
-    if (_editorState.isLoadingFullQuote && widget.initialQuote?.id != null) {
-      await _awaitFullQuoteHydration();
+    if (widget.initialQuote?.id != null) {
+      final hydrated = await _awaitFullQuoteHydration();
       if (!mounted) return;
+      if (!hydrated) {
+        final l10n = AppLocalizations.of(context);
+        AppSnackBar.warning(context, l10n.loadingDataPleaseWait);
+        return;
+      }
     }
 
     final plainText = StringUtils.removeObjectReplacementChar(

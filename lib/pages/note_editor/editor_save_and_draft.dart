@@ -385,9 +385,16 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
       _mediaState.beginSave(status: l10n.preparingProcess);
     }
 
-    if (widget.initialQuote?.id != null && _editorState.isLoadingFullQuote) {
-      await _awaitFullQuoteHydration();
+    if (widget.initialQuote?.id != null) {
+      final hydrated = await _awaitFullQuoteHydration();
       if (!mounted) {
+        _resetSaveUiAfterFailure();
+        return false;
+      }
+      if (!hydrated) {
+        logDebug('完整笔记数据尚未就绪，中止保存以防覆盖数据库已有字段');
+        AppSnackBar.warning(context, l10n.loadingDataPleaseWait);
+        _editorState.draftLoaded = true;
         _resetSaveUiAfterFailure();
         return false;
       }

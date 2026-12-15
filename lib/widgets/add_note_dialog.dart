@@ -627,13 +627,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       _captureInitialState();
 
       // 异步获取完整的 Quote 信息（防止列表页传递的是不完整的对象）
-      _isLoadingFullQuote = true;
-      _fullQuoteFetchFuture = _fetchFullQuote().whenComplete(() {
-        if (mounted) {
-          _recordDialogPerfStateChange('fullQuoteLoadingDone');
-          _isLoadingFullQuote = false;
-        }
-      });
+      unawaited(_ensureFullQuoteFetch());
     }
 
     // 优化：完全异步执行重量级操作，不阻塞 UI
@@ -853,20 +847,46 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     }
   }
 
-  /// 等待编辑模式下的 `getQuoteById` 补全完成（带短超时兜底），
-  /// 防止快速触发保存或切换全屏时把数据库中未投影的 `ext_attributes`、`ai_analysis` 与 `summary` 覆盖为空。
-  Future<void> _awaitFullQuoteHydration({
+  Future<void> _ensureFullQuoteFetch() {
+    final existing = _fullQuoteFetchFuture;
+    if (existing != null) return existing;
+    if (!mounted || widget.initialQuote?.id == null) {
+      return Future<void>.value();
+    }
+    _isLoadingFullQuote = true;
+    final future = _fetchFullQuote().whenComplete(() {
+      if (_fullInitialQuote == null) {
+        _fullQuoteFetchFuture = null;
+      }
+      if (mounted) {
+        _recordDialogPerfStateChange('fullQuoteLoadingDone');
+        _isLoadingFullQuote = false;
+      }
+    });
+    _fullQuoteFetchFuture = future;
+    return future;
+  }
+
+  /// 等待编辑模式下的 `getQuoteById` 补全完成（带短超时兜底）。
+  ///
+  /// 返回 `true` 表示无需补全或已成功补全完整记录，可安全执行整行保存；
+  /// 返回 `false` 表示补全超时、失败或记录不存在，调用方必须中止整行写回以免覆盖
+  /// 数据库中的 `ext_attributes`、`ai_analysis` 与 `summary`。
+  Future<bool> _awaitFullQuoteHydration({
     Duration timeout = const Duration(seconds: 3),
   }) async {
-    final pending = _fullQuoteFetchFuture;
-    if (pending == null || _fullInitialQuote != null) return;
+    if (widget.initialQuote?.id == null) return true;
+    if (_fullInitialQuote != null) return true;
     try {
-      await pending.timeout(timeout);
+      await _ensureFullQuoteFetch().timeout(timeout);
     } on TimeoutException {
-      logDebug('等待完整笔记详情超时，回退使用初始笔记对象');
+      logDebug('等待完整笔记详情超时，中止整行写回以防覆盖未加载字段');
+      return false;
     } catch (_) {
       // _fetchFullQuote 内部已兜底记录异常
+      return false;
     }
+    return mounted && _fullInitialQuote != null;
   }
 
   // 优化：数据库变化监听回调 - 自动更新标签列表（带防抖）
@@ -1899,8 +1919,17 @@ class _AddNoteDialogState extends State<AddNoteDialog>
 
     try {
       if (widget.initialQuote?.id != null) {
-        await _awaitFullQuoteHydration();
+        final hydrated = await _awaitFullQuoteHydration();
         if (!mounted) {
+          _isSaving = false;
+          return null;
+        }
+        if (!hydrated) {
+          logDebug('完整笔记详情尚未就绪，中止保存以防覆盖数据库已有字段');
+          AppSnackBar.warning(
+            context,
+            AppLocalizations.of(context).loadingDataPleaseWait,
+          );
           _isSaving = false;
           return null;
         }
@@ -2286,8 +2315,17 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                                                       ?.longitude;
 
                                       if (widget.initialQuote?.id != null) {
-                                        await _awaitFullQuoteHydration();
+                                        final hydrated =
+                                            await _awaitFullQuoteHydration();
                                         if (!context.mounted) return;
+                                        if (!hydrated) {
+                                          AppSnackBar.warning(
+                                            context,
+                                            AppLocalizations.of(context)
+                                                .loadingDataPleaseWait,
+                                          );
+                                          return;
+                                        }
                                       }
                                       final hydratedQuote = _fullInitialQuote ??
                                           widget.initialQuote;
