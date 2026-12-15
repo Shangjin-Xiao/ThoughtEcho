@@ -82,11 +82,6 @@ extension _NoteListScrollExtension on NoteListViewState {
     var plainKeepAlive = 0;
     var tieredKeepAlive = 0;
     var pinnedKeepAlive = 0;
-    final window = _plainKeepAliveWindowNotifier.value;
-    final isKeepAll =
-        total <= NoteListViewState.plainKeepAliveWindowRadius * 2 + 1;
-    final keepAliveCenterIndex =
-        window.isKeepAll ? _estimatedScrollCenterIndex() : window.centerIndex;
     final quoteItemStats = QuoteItemWidget.getCacheStats();
     final expandable = quoteItemStats['expandableCount'] ?? 0;
 
@@ -104,21 +99,12 @@ extension _NoteListScrollExtension on NoteListViewState {
           media++;
         }
       }
-      final isRichTier = NoteListView.shouldKeepAliveQuoteItem(quote);
-      final keptAlive = NoteListView.computeKeepAliveForItem(
-        isExpanded: isExpanded,
-        isRichTier: isRichTier,
-        isKeepAll: isKeepAll,
-        itemIndex: index,
-        centerIndex: keepAliveCenterIndex,
-        currentlyKeptAlive: true,
-      );
-      if (!keptAlive) {
+      if (quoteId == null || !_activeKeepAliveQuoteIds.contains(quoteId)) {
         continue;
       }
       if (isExpanded) {
         pinnedKeepAlive++;
-      } else if (isRichTier) {
+      } else if (NoteListView.shouldKeepAliveQuoteItem(quote)) {
         tieredKeepAlive++;
       } else {
         plainKeepAlive++;
