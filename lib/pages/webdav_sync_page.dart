@@ -1067,13 +1067,9 @@ class _QuoteListViewByConflictState extends State<QuoteListViewByConflict> {
                           if (fullQuote == null) {
                             dbService.refreshQuotes();
                             if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    AppLocalizations.of(context).noteNotFound,
-                                  ),
-                                  behavior: SnackBarBehavior.floating,
-                                ),
+                              AppSnackBar.warning(
+                                context,
+                                AppLocalizations.of(context).noteNotFound,
                               );
                             }
                             return;
@@ -1092,19 +1088,20 @@ class _QuoteListViewByConflictState extends State<QuoteListViewByConflict> {
 
                           if (context.mounted) {
                             final l10n = AppLocalizations.of(context);
-                            final message = switch (result) {
-                              QuoteUpdateResult.updated =>
-                                l10n.webdavConflictKeepSuccess,
-                              QuoteUpdateResult.notFound => l10n.noteNotFound,
-                              QuoteUpdateResult.skippedDeleted =>
-                                l10n.noteUpdateSkippedDeleted,
-                            };
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(message),
-                                behavior: SnackBarBehavior.floating,
-                              ),
-                            );
+                            switch (result) {
+                              case QuoteUpdateResult.updated:
+                                AppSnackBar.success(
+                                  context,
+                                  l10n.webdavConflictKeepSuccess,
+                                );
+                              case QuoteUpdateResult.notFound:
+                                AppSnackBar.warning(context, l10n.noteNotFound);
+                              case QuoteUpdateResult.skippedDeleted:
+                                AppSnackBar.warning(
+                                  context,
+                                  l10n.noteUpdateSkippedDeleted,
+                                );
+                            }
                           }
                         } catch (e, stackTrace) {
                           logError(
@@ -1114,14 +1111,10 @@ class _QuoteListViewByConflictState extends State<QuoteListViewByConflict> {
                             source: 'QuoteListViewByConflict',
                           );
                           if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  AppLocalizations.of(context)
-                                      .saveFailed(e.toString()),
-                                ),
-                                behavior: SnackBarBehavior.floating,
-                              ),
+                            AppSnackBar.error(
+                              context,
+                              AppLocalizations.of(context)
+                                  .saveFailed(e.toString()),
                             );
                           }
                         }
