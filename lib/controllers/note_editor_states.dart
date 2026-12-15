@@ -56,7 +56,7 @@ class NoteEditorState extends ChangeNotifier {
   bool _isLoadingFullQuote = false;
   bool _richTextLoadFailed = false;
   Quote? _fullInitialQuote;
-  Future<void>? _fullQuoteFetchFuture;
+  Future<void>? fullQuoteFetchFuture;
   Timer? _draftSaveTimer;
   VoidCallback? _draftChangeListener;
   bool _disposed = false;
@@ -101,9 +101,6 @@ class NoteEditorState extends ChangeNotifier {
   set richTextLoadFailed(bool value) => setRichTextLoadFailed(value);
   Quote? get fullInitialQuote => _fullInitialQuote;
   set fullInitialQuote(Quote? value) => setFullInitialQuote(value);
-  Future<void>? get fullQuoteFetchFuture => _fullQuoteFetchFuture;
-  set fullQuoteFetchFuture(Future<void>? value) =>
-      _fullQuoteFetchFuture = value;
   int get sessionGeneration => _sessionGeneration;
   bool get isDisposed => _disposed;
   bool get hasActiveDraftSaves => _activeDraftSaveFutures.isNotEmpty;
