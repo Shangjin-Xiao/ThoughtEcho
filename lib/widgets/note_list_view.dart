@@ -408,8 +408,9 @@ class NoteListViewState extends State<NoteListView>
   final ValueNotifier<_PlainKeepAliveWindow> _plainKeepAliveWindowNotifier =
       ValueNotifier<_PlainKeepAliveWindow>(_PlainKeepAliveWindow.keepAll);
 
-  /// 当前实际处于保活状态的笔记 ID 集合，由各行 [_NoteListItemKeepAliveState] 实时维护。
-  final Set<String> _activeKeepAliveQuoteIds = <String>{};
+  /// 当前实际处于保活状态的笔记 ID 到行保活状态实例的映射，由各行 [_NoteListItemKeepAliveState] 实时维护。
+  /// 记录归属实例可避免定位更换 GlobalKey 时旧实例 `dispose()` 误删新实例已登记的 ID。
+  final Map<String, Object> _activeKeepAliveQuoteOwners = <String, Object>{};
 
   // 空闲预取：首屏就绪后趁列表静止把后续几页提前取好，
   // 让首次快速下滑不在滚动帧内触发分页（数据事件→整列表重建的级联）。
@@ -1348,7 +1349,7 @@ class NoteListViewState extends State<NoteListView>
       notifier.dispose();
     }
     _expansionNotifiers.clear();
-    _activeKeepAliveQuoteIds.clear();
+    _activeKeepAliveQuoteOwners.clear();
     for (final notifier in _motionNotifiers.values) {
       notifier.dispose();
     }

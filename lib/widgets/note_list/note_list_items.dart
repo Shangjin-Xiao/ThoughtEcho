@@ -800,11 +800,11 @@ extension _NoteListItemsExtension on NoteListViewState {
           expansionListenable: expansionNotifier,
           windowListenable: _plainKeepAliveWindowNotifier,
           resolveIndex: () => _rowIndexByKey['note-list-row-$quoteId'] ?? index,
-          onKeepAliveChanged: (id, keptAlive) {
+          onKeepAliveChanged: (id, owner, keptAlive) {
             if (keptAlive) {
-              _activeKeepAliveQuoteIds.add(id);
-            } else {
-              _activeKeepAliveQuoteIds.remove(id);
+              _activeKeepAliveQuoteOwners[id] = owner;
+            } else if (identical(_activeKeepAliveQuoteOwners[id], owner)) {
+              _activeKeepAliveQuoteOwners.remove(id);
             }
           },
           child: itemWidget,
@@ -1471,7 +1471,8 @@ class _NoteListItemKeepAlive extends StatefulWidget {
   final ValueListenable<bool> expansionListenable;
   final ValueListenable<_PlainKeepAliveWindow> windowListenable;
   final int Function() resolveIndex;
-  final void Function(String quoteId, bool keptAlive) onKeepAliveChanged;
+  final void Function(String quoteId, Object owner, bool keptAlive)
+      onKeepAliveChanged;
   final Widget child;
 
   @override
@@ -1489,7 +1490,7 @@ class _NoteListItemKeepAliveState extends State<_NoteListItemKeepAlive>
   void initState() {
     _keepAlive = _computeKeepAlive(currentlyKeptAlive: false);
     super.initState();
-    widget.onKeepAliveChanged(widget.quoteId, _keepAlive);
+    widget.onKeepAliveChanged(widget.quoteId, this, _keepAlive);
     widget.windowListenable.addListener(_handleKeepAliveInputsChanged);
     widget.expansionListenable.addListener(_handleKeepAliveInputsChanged);
   }
@@ -1508,17 +1509,17 @@ class _NoteListItemKeepAliveState extends State<_NoteListItemKeepAlive>
     }
     final quoteIdChanged = oldWidget.quoteId != widget.quoteId;
     if (quoteIdChanged) {
-      oldWidget.onKeepAliveChanged(oldWidget.quoteId, false);
+      oldWidget.onKeepAliveChanged(oldWidget.quoteId, this, false);
     }
     final nextKeepAlive = _computeKeepAlive(
       currentlyKeptAlive: quoteIdChanged ? false : _keepAlive,
     );
     if (nextKeepAlive != _keepAlive) {
       _keepAlive = nextKeepAlive;
-      widget.onKeepAliveChanged(widget.quoteId, _keepAlive);
+      widget.onKeepAliveChanged(widget.quoteId, this, _keepAlive);
       updateKeepAlive();
     } else if (quoteIdChanged) {
-      widget.onKeepAliveChanged(widget.quoteId, _keepAlive);
+      widget.onKeepAliveChanged(widget.quoteId, this, _keepAlive);
     }
   }
 
@@ -1539,7 +1540,7 @@ class _NoteListItemKeepAliveState extends State<_NoteListItemKeepAlive>
     final nextKeepAlive = _computeKeepAlive(currentlyKeptAlive: _keepAlive);
     if (nextKeepAlive != _keepAlive) {
       _keepAlive = nextKeepAlive;
-      widget.onKeepAliveChanged(widget.quoteId, _keepAlive);
+      widget.onKeepAliveChanged(widget.quoteId, this, _keepAlive);
       updateKeepAlive();
     }
   }
@@ -1548,7 +1549,7 @@ class _NoteListItemKeepAliveState extends State<_NoteListItemKeepAlive>
   void dispose() {
     widget.windowListenable.removeListener(_handleKeepAliveInputsChanged);
     widget.expansionListenable.removeListener(_handleKeepAliveInputsChanged);
-    widget.onKeepAliveChanged(widget.quoteId, false);
+    widget.onKeepAliveChanged(widget.quoteId, this, false);
     super.dispose();
   }
 

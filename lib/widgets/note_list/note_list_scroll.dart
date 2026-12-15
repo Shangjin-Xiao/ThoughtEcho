@@ -99,7 +99,8 @@ extension _NoteListScrollExtension on NoteListViewState {
           media++;
         }
       }
-      if (quoteId == null || !_activeKeepAliveQuoteIds.contains(quoteId)) {
+      if (quoteId == null ||
+          !_activeKeepAliveQuoteOwners.containsKey(quoteId)) {
         continue;
       }
       if (isExpanded) {
