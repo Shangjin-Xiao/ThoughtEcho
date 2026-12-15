@@ -90,13 +90,15 @@ class AgentMemoryService extends ChangeNotifier {
   /// v2：画像层加 `source_note_ids`（Dreaming 的来源归因），并新增近况切片表。
   /// v3：补齐同步元数据（`updated_at`、`replaces_id`、Dreaming 笔记依据、墓碑表与 `agent_memory_meta`）。
   /// v4：将历史时间戳全表 `NOT GLOB` 规范化收敛为一次性升级任务，避免每次 `onOpen` 全表扫描。
-  static const int schemaVersion = 4;
+  /// v5：新增长期记忆域单调变更水位表 `memory_sync_change_log` 与触发器。
+  static const int schemaVersion = 5;
 
   static const String profileTable = 'agent_memory_profile';
   static const String factsTable = 'agent_memory_facts';
   static const String recentSliceTable = 'agent_memory_recent_slice';
   static const String tombstonesTable = 'agent_memory_tombstones';
   static const String metaTable = 'agent_memory_meta';
+  static const String syncChangeLogTable = 'memory_sync_change_log';
 
   static const String metaClearedAtKey = 'cleared_at';
   static const String metaDreamingLastRunAtKey = 'dreaming_last_run_at';
@@ -366,6 +368,125 @@ class AgentMemoryService extends ChangeNotifier {
         value TEXT NOT NULL
       )
     ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $syncChangeLogTable(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        op TEXT NOT NULL,
+        changed_at TEXT NOT NULL,
+        UNIQUE(entity_type, entity_id)
+      )
+    ''');
+    const memorySyncTriggers = <String>[
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_memory_profile_insert
+      AFTER INSERT ON $profileTable
+      BEGIN
+        INSERT OR REPLACE INTO $syncChangeLogTable(entity_type, entity_id, op, changed_at)
+        VALUES ('profile', NEW.id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_memory_profile_update
+      AFTER UPDATE ON $profileTable
+      BEGIN
+        INSERT OR REPLACE INTO $syncChangeLogTable(entity_type, entity_id, op, changed_at)
+        VALUES ('profile', NEW.id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_memory_profile_delete
+      AFTER DELETE ON $profileTable
+      BEGIN
+        INSERT OR REPLACE INTO $syncChangeLogTable(entity_type, entity_id, op, changed_at)
+        VALUES ('profile', OLD.id, 'delete', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_memory_facts_insert
+      AFTER INSERT ON $factsTable
+      BEGIN
+        INSERT OR REPLACE INTO $syncChangeLogTable(entity_type, entity_id, op, changed_at)
+        VALUES ('fact', NEW.id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_memory_facts_update
+      AFTER UPDATE ON $factsTable
+      BEGIN
+        INSERT OR REPLACE INTO $syncChangeLogTable(entity_type, entity_id, op, changed_at)
+        VALUES ('fact', NEW.id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_memory_facts_delete
+      AFTER DELETE ON $factsTable
+      BEGIN
+        INSERT OR REPLACE INTO $syncChangeLogTable(entity_type, entity_id, op, changed_at)
+        VALUES ('fact', OLD.id, 'delete', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_memory_slices_insert
+      AFTER INSERT ON $recentSliceTable
+      BEGIN
+        INSERT OR REPLACE INTO $syncChangeLogTable(entity_type, entity_id, op, changed_at)
+        VALUES ('slice', NEW.id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_memory_slices_update
+      AFTER UPDATE ON $recentSliceTable
+      BEGIN
+        INSERT OR REPLACE INTO $syncChangeLogTable(entity_type, entity_id, op, changed_at)
+        VALUES ('slice', NEW.id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_memory_slices_delete
+      AFTER DELETE ON $recentSliceTable
+      BEGIN
+        INSERT OR REPLACE INTO $syncChangeLogTable(entity_type, entity_id, op, changed_at)
+        VALUES ('slice', OLD.id, 'delete', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_memory_tombstones_insert
+      AFTER INSERT ON $tombstonesTable
+      BEGIN
+        INSERT OR REPLACE INTO $syncChangeLogTable(entity_type, entity_id, op, changed_at)
+        VALUES ('tombstone', NEW.entity_type || ':' || NEW.entity_id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_memory_tombstones_update
+      AFTER UPDATE ON $tombstonesTable
+      BEGIN
+        INSERT OR REPLACE INTO $syncChangeLogTable(entity_type, entity_id, op, changed_at)
+        VALUES ('tombstone', NEW.entity_type || ':' || NEW.entity_id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_memory_meta_insert
+      AFTER INSERT ON $metaTable
+      BEGIN
+        INSERT OR REPLACE INTO $syncChangeLogTable(entity_type, entity_id, op, changed_at)
+        VALUES ('meta', NEW.key, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_memory_meta_update
+      AFTER UPDATE ON $metaTable
+      BEGIN
+        INSERT OR REPLACE INTO $syncChangeLogTable(entity_type, entity_id, op, changed_at)
+        VALUES ('meta', NEW.key, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+    ];
+    for (final stmt in memorySyncTriggers) {
+      await db.execute(stmt);
+    }
     // 增量加列：建表语句里已包含新列，升级旧库时补齐并回填。
     await _addColumnIfMissing(db, profileTable, 'source_note_ids', 'TEXT');
     await _addColumnIfMissing(db, profileTable, 'updated_at', 'TEXT');

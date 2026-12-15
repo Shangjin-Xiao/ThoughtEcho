@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -9,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:thoughtecho/models/merge_report.dart';
 import 'package:thoughtecho/services/ai_analysis_database_service.dart';
+import 'package:thoughtecho/services/app_preferences_service.dart';
 import 'package:thoughtecho/services/backup_service.dart';
 import 'package:thoughtecho/services/biometric_service.dart';
 import 'package:thoughtecho/services/database_service.dart';
@@ -20,6 +22,7 @@ import 'package:thoughtecho/services/localsend/models/device.dart';
 import 'package:thoughtecho/services/localsend/models/session_status.dart';
 import 'package:thoughtecho/services/media_sync_manifest.dart';
 import 'package:thoughtecho/services/settings_service.dart';
+import 'package:thoughtecho/services/sync_change_log_service.dart';
 import 'package:thoughtecho/services/thoughtecho_discovery_service.dart';
 import 'package:thoughtecho/utils/app_logger.dart';
 import 'package:thoughtecho/utils/localization_resolver.dart';
@@ -40,8 +43,15 @@ enum SyncStatus {
 class SyncIntentApproval {
   final bool approved;
   final MediaSyncManifest? mediaManifest;
+  final ThreeDomainWatermarks? peerWatermarks;
+  final bool supportsShardedSync;
 
-  const SyncIntentApproval({required this.approved, this.mediaManifest});
+  const SyncIntentApproval({
+    required this.approved,
+    this.mediaManifest,
+    this.peerWatermarks,
+    this.supportsShardedSync = false,
+  });
 }
 
 /// 目标设备当前正在处理其他同步请求（HTTP 409 Conflict），属于繁忙可重试状态而非协议不支持。
@@ -136,6 +146,8 @@ class NoteSyncService extends ChangeNotifier {
   Device? _currentIntentTarget;
   Future<bool> Function(Device target)? _syncIntentHandlerForTesting;
   MediaSyncManifest? _receiverMediaManifestForTesting;
+  ThreeDomainWatermarks? _receiverPeerWatermarksForTesting;
+  bool _receiverSupportsShardedSyncForTesting = false;
 
   bool get awaitingUserApproval => _awaitingUserApproval;
   int? get pendingReceiveTotalBytes => _pendingReceiveTotalBytes;
@@ -200,6 +212,81 @@ class NoteSyncService extends ChangeNotifier {
   }
 
   @visibleForTesting
+  set receiverPeerWatermarksForTesting(ThreeDomainWatermarks? value) {
+    _receiverPeerWatermarksForTesting = value;
+  }
+
+  @visibleForTesting
+  set receiverSupportsShardedSyncForTesting(bool value) {
+    _receiverSupportsShardedSyncForTesting = value;
+  }
+
+  static final RegExp _peerWatermarkKeySanitizer = RegExp(r'[^A-Za-z0-9_\-]');
+
+  static String _peerWatermarkStorageKey(String fingerprint) {
+    final safe = fingerprint.trim().replaceAll(_peerWatermarkKeySanitizer, '_');
+    return 'localsend_peer_wm_$safe';
+  }
+
+  /// 读取按对端设备指纹持久化的三域同步水位。
+  static ThreeDomainWatermarks? loadPeerWatermarks(String? fingerprint) {
+    if (fingerprint == null || fingerprint.trim().isEmpty) return null;
+    try {
+      final raw = AppPreferencesService()
+          .getString(_peerWatermarkStorageKey(fingerprint));
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      return ThreeDomainWatermarks.fromJson(
+        decoded is Map<String, dynamic>
+            ? decoded
+            : decoded.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 持久化与指定对端设备成功同步后的三域水位。
+  static Future<void> savePeerWatermarks(
+    String? fingerprint,
+    ThreeDomainWatermarks watermarks,
+  ) async {
+    if (fingerprint == null || fingerprint.trim().isEmpty) return;
+    try {
+      await AppPreferencesService().setString(
+        _peerWatermarkStorageKey(fingerprint),
+        jsonEncode(watermarks.toJson()),
+      );
+    } catch (e) {
+      AppLogger.w('持久化局域网对端水位失败: $e', source: 'NoteSyncService');
+    }
+  }
+
+  /// 协商发送端与接收端的安全共同水位（逐域取双方较小值；任一端无记录时回退零水位触发全量分片基线）。
+  static ThreeDomainWatermarks? negotiateCommonWatermarks({
+    required ThreeDomainWatermarks? localSavedForPeer,
+    required ThreeDomainWatermarks? peerReported,
+  }) {
+    if (localSavedForPeer == null || peerReported == null) return null;
+    final notes = localSavedForPeer.notesSeq < peerReported.notesSeq
+        ? localSavedForPeer.notesSeq
+        : peerReported.notesSeq;
+    final chat = localSavedForPeer.chatSeq < peerReported.chatSeq
+        ? localSavedForPeer.chatSeq
+        : peerReported.chatSeq;
+    final memory = localSavedForPeer.memorySeq < peerReported.memorySeq
+        ? localSavedForPeer.memorySeq
+        : peerReported.memorySeq;
+    final common = ThreeDomainWatermarks(
+      notesSeq: notes,
+      chatSeq: chat,
+      memorySeq: memory,
+    );
+    return common.isZero ? null : common;
+  }
+
+  @visibleForTesting
   static Uri buildSyncIntentUri(Device target) {
     final protocol = target.https ? 'https' : 'http';
     return Uri.parse(
@@ -227,11 +314,22 @@ class NoteSyncService extends ChangeNotifier {
     if (approved is! bool) {
       throw const FormatException('同步审批响应格式无效');
     }
+    ThreeDomainWatermarks? peerWatermarks;
+    if (approved && response['peerWatermarks'] is Map) {
+      final raw = response['peerWatermarks'] as Map;
+      peerWatermarks = ThreeDomainWatermarks.fromJson(
+        raw is Map<String, dynamic>
+            ? raw
+            : raw.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    }
     return SyncIntentApproval(
       approved: approved,
       mediaManifest: approved
           ? MediaSyncManifest.tryParse(response['mediaManifest'])
           : null,
+      peerWatermarks: peerWatermarks,
+      supportsShardedSync: approved && response['supportsShardedSync'] == true,
     );
   }
 
@@ -314,6 +412,10 @@ class NoteSyncService extends ChangeNotifier {
         onReceiveProgress: _handleReceiveProgress,
         onReceiveSessionCreated: _handleReceiveSessionCreated,
         onSenderInfoReceived: _handleReceiveSenderInfo,
+        onSyncWatermarksRequested: (senderFingerprint) async {
+          final saved = loadPeerWatermarks(senderFingerprint);
+          return saved?.toJson();
+        },
         onApprovalNeeded: (sid, totalBytes, alias) async {
           if (_hasConflictingActiveReceiveSession(sid)) {
             AppLogger.w(
@@ -780,6 +882,10 @@ class NoteSyncService extends ChangeNotifier {
                 approved: approved,
                 mediaManifest:
                     approved ? _receiverMediaManifestForTesting : null,
+                peerWatermarks:
+                    approved ? _receiverPeerWatermarksForTesting : null,
+                supportsShardedSync:
+                    approved && _receiverSupportsShardedSyncForTesting,
               ),
             )
           : _sendSyncIntent(targetDevice, _approvalCancelToken!);
@@ -800,23 +906,54 @@ class NoteSyncService extends ChangeNotifier {
       _updateSyncStatus(SyncStatus.packaging, '正在打包数据...', 0.1);
       _currentSendSessionId = null;
 
-      // 2. 使用备份服务创建数据包（隐藏具体数量，仅显示百分比）
-      final backupPath = await _backupService.exportAllData(
-        includeMediaFiles: includeMediaFiles,
-        receiverMediaManifest:
-            includeMediaFiles ? approval.mediaManifest : null,
-        cancelToken: _packagingCancelToken,
-        onProgress: (current, total) {
-          if (_sendCancelled) return;
-          final ratio = total > 0 ? (current / total).clamp(0.0, 1.0) : 0.0;
-          final progress = 0.1 + ratio * 0.4; // 10%-50%
-          _updateSyncStatus(
-            SyncStatus.packaging,
-            '正在打包数据... ${(ratio * 100).toStringAsFixed(0)}%',
-            progress,
-          );
-        },
+      // 2. 根据意向握手协商结果选择增量包、多条目分片基线或旧版单包导出
+      final localSavedForPeer = loadPeerWatermarks(targetDevice.fingerprint);
+      final commonWatermarks = negotiateCommonWatermarks(
+        localSavedForPeer: localSavedForPeer,
+        peerReported: approval.peerWatermarks,
       );
+      ThreeDomainWatermarks? exportedWatermarks;
+      final String backupPath;
+      if (approval.supportsShardedSync || commonWatermarks != null) {
+        final exported =
+            await _backupService.exportIncrementalOrShardedSyncPackage(
+          includeMediaFiles: includeMediaFiles,
+          receiverMediaManifest:
+              includeMediaFiles ? approval.mediaManifest : null,
+          sinceWatermarks: commonWatermarks,
+          supportsShardedSync: approval.supportsShardedSync,
+          cancelToken: _packagingCancelToken,
+          onProgress: (current, total) {
+            if (_sendCancelled) return;
+            final ratio = total > 0 ? (current / total).clamp(0.0, 1.0) : 0.0;
+            final progress = 0.1 + ratio * 0.4; // 10%-50%
+            _updateSyncStatus(
+              SyncStatus.packaging,
+              '正在打包数据... ${(ratio * 100).toStringAsFixed(0)}%',
+              progress,
+            );
+          },
+        );
+        backupPath = exported.filePath;
+        exportedWatermarks = exported.watermarks;
+      } else {
+        backupPath = await _backupService.exportAllData(
+          includeMediaFiles: includeMediaFiles,
+          receiverMediaManifest:
+              includeMediaFiles ? approval.mediaManifest : null,
+          cancelToken: _packagingCancelToken,
+          onProgress: (current, total) {
+            if (_sendCancelled) return;
+            final ratio = total > 0 ? (current / total).clamp(0.0, 1.0) : 0.0;
+            final progress = 0.1 + ratio * 0.4; // 10%-50%
+            _updateSyncStatus(
+              SyncStatus.packaging,
+              '正在打包数据... ${(ratio * 100).toStringAsFixed(0)}%',
+              progress,
+            );
+          },
+        );
+      }
       _throwIfSendCancelled();
       // 额外：打包完成后立即获取文件大小并校验
       backupFile = File(backupPath);
@@ -894,7 +1031,10 @@ class NoteSyncService extends ChangeNotifier {
       );
       _throwIfSendCancelled();
 
-      // 5. 完成
+      // 5. 完成：记录与该对端成功同步的三域水位供后续增量协商
+      if (exportedWatermarks != null) {
+        await savePeerWatermarks(targetDevice.fingerprint, exportedWatermarks);
+      }
       _updateSyncStatus(SyncStatus.completed, '发送完成', 1.0);
 
       return sessionId;
@@ -996,6 +1136,11 @@ class NoteSyncService extends ChangeNotifier {
       } catch (_) {
         // 忽略，Fallback 保持 ThoughtEcho
       }
+      ThreeDomainWatermarks? localWatermarks;
+      try {
+        localWatermarks =
+            await _backupService.readCurrentThreeDomainWatermarks();
+      } catch (_) {}
       final response = await dio.postUri<Map<String, dynamic>>(
         uri,
         data: {
@@ -1003,6 +1148,8 @@ class NoteSyncService extends ChangeNotifier {
           'alias': alias,
           'port': _localSendServer?.port ?? defaultPort,
           'intentId': _currentIntentId,
+          'supportsShardedSync': true,
+          if (localWatermarks != null) 'watermarks': localWatermarks.toJson(),
         },
         options: Options(contentType: Headers.jsonContentType),
         cancelToken: cancelToken,
@@ -1339,6 +1486,17 @@ class NoteSyncService extends ChangeNotifier {
         _updateSyncStatus(SyncStatus.failed, '合并出现错误: $summary', 0.0);
         AppLogger.e('合并错误: ${mergeReport?.errors}', source: 'NoteSyncService');
       } else {
+        if (_receiveSenderFingerprint != null &&
+            _receiveSenderFingerprint!.trim().isNotEmpty) {
+          try {
+            final currentWatermarks =
+                await _backupService.readCurrentThreeDomainWatermarks();
+            await savePeerWatermarks(
+              _receiveSenderFingerprint,
+              currentWatermarks,
+            );
+          } catch (_) {}
+        }
         _updateSyncStatus(SyncStatus.completed, '合并完成: $summary', 1.0);
         AppLogger.i('合并成功: $summary', source: 'NoteSyncService');
         try {

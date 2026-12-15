@@ -145,6 +145,12 @@ class MergeReport {
   /// 对话与长期记忆的同步统计（可选）
   final AssistantSyncStats? assistantStats;
 
+  /// 当轮合并实际新增或更新的笔记 ID 集合（用于差量媒体路径修补与引用同步）
+  final Set<String> changedQuoteIds;
+
+  /// 当轮合并实际删除或经墓碑删除的笔记 ID 集合
+  final Set<String> deletedQuoteIds;
+
   const MergeReport({
     @Deprecated('Use insertedQuotes and updatedQuotes instead')
     this.appliedQuotes = 0,
@@ -166,6 +172,8 @@ class MergeReport {
     this.endTime,
     this.sourceDevice,
     this.assistantStats,
+    this.changedQuoteIds = const <String>{},
+    this.deletedQuoteIds = const <String>{},
   });
 
   /// 创建空的初始报告
@@ -276,6 +284,8 @@ class MergeReport {
     DateTime? endTime,
     String? sourceDevice,
     AssistantSyncStats? assistantStats,
+    Set<String>? changedQuoteIds,
+    Set<String>? deletedQuoteIds,
   }) {
     return MergeReport(
       appliedQuotes: appliedQuotes ?? this.appliedQuotes,
@@ -298,8 +308,21 @@ class MergeReport {
       endTime: endTime ?? this.endTime,
       sourceDevice: sourceDevice ?? this.sourceDevice,
       assistantStats: assistantStats ?? this.assistantStats,
+      changedQuoteIds: changedQuoteIds ?? this.changedQuoteIds,
+      deletedQuoteIds: deletedQuoteIds ?? this.deletedQuoteIds,
     );
   }
+
+  /// 是否存在任意笔记新增、更新或删除
+  bool get hasQuoteChanges =>
+      insertedQuotes > 0 ||
+      updatedQuotes > 0 ||
+      deletedQuotes > 0 ||
+      deletedByTombstoneQuotes > 0;
+
+  /// 是否存在任意笔记域（笔记或分类）变更
+  bool get hasAnyNoteDomainChanges =>
+      hasQuoteChanges || insertedCategories > 0 || updatedCategories > 0;
 
   /// 总处理笔记（不含分类）
   int get totalProcessedQuotes =>
@@ -546,6 +569,8 @@ class MergeReportBuilder {
   int _sanitizedFields = 0;
   int _skippedEmptyQuotes = 0;
   final List<String> _errors = [];
+  final Set<String> _changedQuoteIds = <String>{};
+  final Set<String> _deletedQuoteIds = <String>{};
 
   final DateTime _startTime;
   final String? _sourceDevice;
@@ -555,22 +580,36 @@ class MergeReportBuilder {
         _sourceDevice = sourceDevice;
 
   // 细分方法
-  void addInsertedQuote() {
+  void addInsertedQuote({String? quoteId}) {
     _insertedQuotes++;
     _appliedQuotes++;
+    if (quoteId != null && quoteId.isNotEmpty) {
+      _changedQuoteIds.add(quoteId);
+    }
   }
 
-  void addUpdatedQuote() {
+  void addUpdatedQuote({String? quoteId}) {
     _updatedQuotes++;
     _appliedQuotes++;
+    if (quoteId != null && quoteId.isNotEmpty) {
+      _changedQuoteIds.add(quoteId);
+    }
   }
 
-  void addDeletedQuote() {
+  void addDeletedQuote({String? quoteId}) {
     _deletedQuotes++;
+    if (quoteId != null && quoteId.isNotEmpty) {
+      _deletedQuoteIds.add(quoteId);
+      _changedQuoteIds.remove(quoteId);
+    }
   }
 
-  void addDeletedByTombstone() {
+  void addDeletedByTombstone({String? quoteId}) {
     _deletedByTombstoneQuotes++;
+    if (quoteId != null && quoteId.isNotEmpty) {
+      _deletedQuoteIds.add(quoteId);
+      _changedQuoteIds.remove(quoteId);
+    }
   }
 
   void addSameTimestampDiffQuote() {
@@ -620,6 +659,8 @@ class MergeReportBuilder {
       startTime: _startTime,
       endTime: DateTime.now(),
       sourceDevice: _sourceDevice,
+      changedQuoteIds: Set<String>.unmodifiable(_changedQuoteIds),
+      deletedQuoteIds: Set<String>.unmodifiable(_deletedQuoteIds),
     );
   }
 }

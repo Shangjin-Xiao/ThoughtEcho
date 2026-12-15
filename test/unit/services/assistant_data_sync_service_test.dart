@@ -612,6 +612,12 @@ void main() {
   });
 
   group('WebDAVSyncService 端到端接线与合并异常中止保护', () {
+    setUp(() {
+      WebDAVSyncService.legacySnapshotModeForTesting = true;
+    });
+    tearDown(() {
+      WebDAVSyncService.legacySnapshotModeForTesting = false;
+    });
     test('拉取云端包合并笔记+对话+记忆，并向云端上传包含 chat 与 agent_memory 的新快照', () async {
       final appPrefs = AppPreferencesService();
       await appPrefs.setString(
@@ -1547,6 +1553,12 @@ void main() {
   });
 
   group('WebDAV 大体量对话历史自动分片同步（chat_shards）', () {
+    setUp(() {
+      WebDAVSyncService.legacySnapshotModeForTesting = true;
+    });
+    tearDown(() {
+      WebDAVSyncService.legacySnapshotModeForTesting = false;
+    });
     test('同步 JSON 超过分片阈值时自动切分上传 chat_shards，对端拉取校验 SHA-256 流式合并全部消息并清理过期分片',
         () async {
       WebDAVSyncService.chatShardThresholdBytesForTesting = 900;

@@ -1157,6 +1157,7 @@ void main() {
         'idx_chat_sessions_last_active',
         'idx_chat_messages_content',
         'idx_chat_messages_session_created',
+        'idx_chat_messages_created_id',
         'idx_chat_sessions_pinned_active',
         'idx_chat_sessions_type_active',
         'idx_chat_sessions_note_active',
@@ -1177,7 +1178,7 @@ void main() {
       }
 
       try {
-        expect(ChatSessionService.schemaVersion, equals(4));
+        expect(ChatSessionService.schemaVersion, equals(5));
 
         // 1. 验证新库初始化直接落盘 Schema v4 索引集合
         freshService = ChatSessionService(databasePath: freshPath);
@@ -1328,7 +1329,7 @@ void main() {
         expect(v4Meta, hasLength(1));
         final decodedV4 =
             jsonDecode(v4Meta.first['value'] as String) as Map<String, dynamic>;
-        expect(decodedV4['v'], equals(4));
+        expect(decodedV4['v'], equals(ChatSessionService.schemaVersion));
         expect(decodedV4['sMax'], equals(1));
         expect(decodedV4['mMax'], equals(1));
         expect(decodedV4['tMax'], equals(1));

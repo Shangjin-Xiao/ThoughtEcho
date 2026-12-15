@@ -74,14 +74,100 @@ mixin _DatabaseImportExportMixin on _DatabaseServiceBase {
       data,
       sourceDevice: sourceDevice,
     );
-    if (!report.hasErrors) {
-      await _triggerPostRestoreMigrations();
+    if (!report.hasErrors && report.hasAnyNoteDomainChanges) {
+      await _triggerIncrementalPostMergeMigrations(report);
     }
     await updateTagsStreamForParts();
     clearAllCacheForParts();
     refreshQuotesStreamForParts();
     notifyListeners();
     return report;
+  }
+
+  /// 仅对当轮 LWW 合并实际变更的笔记子集执行媒体路径重定基与差量媒体引用同步。
+  Future<void> _triggerIncrementalPostMergeMigrations(
+    MergeReport report,
+  ) async {
+    logDebug(
+      '开始执行差量合并后置维护: changed=${report.changedQuoteIds.length}, '
+      'deleted=${report.deletedQuoteIds.length}',
+      source: 'DatabaseService',
+    );
+    try {
+      if (report.insertedCategories > 0 || report.updatedCategories > 0) {
+        await initDefaultHitokotoTags();
+        await getOrCreateHiddenTag();
+      }
+
+      if (report.changedQuoteIds.isNotEmpty) {
+        await MediaPathRepairService.repairQuotesByIds(
+          database: database,
+          quoteIds: report.changedQuoteIds,
+        );
+
+        final changedIds = report.changedQuoteIds.toList(growable: false);
+        final changedQuotes = <Quote>[];
+        const int chunkSize = 400;
+        for (var i = 0; i < changedIds.length; i += chunkSize) {
+          final end = (i + chunkSize < changedIds.length)
+              ? i + chunkSize
+              : changedIds.length;
+          final chunk = changedIds.sublist(i, end);
+          final placeholders = List.filled(chunk.length, '?').join(',');
+          final rows = await database.query(
+            'quotes',
+            columns: const <String>['id', 'content', 'date', 'delta_content'],
+            where: 'id IN ($placeholders)',
+            whereArgs: chunk,
+          );
+          for (final row in rows) {
+            changedQuotes.add(
+              Quote(
+                id: row['id'] as String?,
+                content: (row['content'] as String?) ?? '',
+                date: (row['date'] as String?) ?? '',
+                deltaContent: row['delta_content'] as String?,
+              ),
+            );
+          }
+        }
+        if (changedQuotes.isNotEmpty) {
+          await MediaReferenceService.syncQuoteMediaReferencesBatch(
+            changedQuotes,
+          );
+        }
+      }
+
+      if (report.deletedQuoteIds.isNotEmpty) {
+        final deletedIds = report.deletedQuoteIds.toList(growable: false);
+        const int chunkSize = 400;
+        for (var i = 0; i < deletedIds.length; i += chunkSize) {
+          final end = (i + chunkSize < deletedIds.length)
+              ? i + chunkSize
+              : deletedIds.length;
+          final chunk = deletedIds.sublist(i, end);
+          final placeholders = List.filled(chunk.length, '?').join(',');
+          await database.delete(
+            'media_references',
+            where: 'quote_id IN ($placeholders)',
+            whereArgs: chunk,
+          );
+        }
+      }
+
+      await _healthService.runBoundedQueryPlannerOptimize(
+        database,
+        isReadOnlyConnection: _isReadOnlyConnection,
+      );
+      logDebug('差量合并后置维护完成', source: 'DatabaseService');
+    } catch (e, stackTrace) {
+      logError(
+        '差量合并后置维护失败: $e',
+        error: e,
+        stackTrace: stackTrace,
+        source: 'DatabaseService',
+      );
+    }
   }
 
   /// 统一触发恢复/合并后的数据迁移与修补任务

@@ -6,6 +6,7 @@ import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -15,7 +16,6 @@ import 'package:xml/xml.dart';
 import 'package:xml/xml_events.dart';
 
 import '../models/merge_report.dart';
-import '../models/quote_model.dart';
 import '../services/connectivity_service.dart';
 import '../services/assistant_data_sync_service.dart';
 import '../services/chat_session_service.dart'
@@ -25,9 +25,13 @@ import '../services/database_service.dart';
 import '../services/media_fingerprint_cache.dart';
 import '../services/media_reference_service.dart';
 import '../services/app_preferences_service.dart';
+import '../services/sync_change_log_service.dart';
+import '../services/webdav_sync_manifest.dart';
 import '../utils/app_logger.dart';
 import '../utils/bounded_executor.dart';
 import '../utils/lww_utils.dart';
+
+part 'webdav_sync_incremental.dart';
 
 /// WebDAV 同步状态枚举
 enum WebDAVSyncStatus { idle, syncing, success, failed }
@@ -191,6 +195,55 @@ class WebDAVSyncService extends ChangeNotifier {
   @visibleForTesting
   static Duration? chatShardStaleCleanupMinAgeForTesting;
 
+  @visibleForTesting
+  static bool legacySnapshotModeForTesting = false;
+
+  @visibleForTesting
+  static int? compactionDeltaCountThresholdForTesting;
+
+  @visibleForTesting
+  static int? compactionDeltaBytesThresholdForTesting;
+
+  @visibleForTesting
+  static int? baselineMaxShardJsonBytesForTesting;
+
+  @visibleForTesting
+  static AppLifecycleState? Function()? debugLifecycleStateProvider;
+
+  bool _hasPausedBackgroundRetry = false;
+  bool _isDisposed = false;
+
+  /// 应用是否处于前台活跃状态（复用 DatabaseService 的无 BuildContext 生命周期门控范式）。
+  static bool _isAppLifecycleActive() {
+    final provider = debugLifecycleStateProvider;
+    final AppLifecycleState? state;
+    if (provider != null) {
+      state = provider();
+    } else {
+      try {
+        state = SchedulerBinding.instance.lifecycleState;
+      } catch (_) {
+        return true;
+      }
+    }
+    return state == null || state == AppLifecycleState.resumed;
+  }
+
+  /// 是否存在因后台 HTTP 5xx/网络异常而保留的已校验暂存增量包。
+  bool get hasPendingStagedUpload => _hasPendingStagedUpload;
+
+  /// 是否因后台生命周期门控挂起了待重试同步。
+  bool get hasPausedBackgroundRetry => _hasPausedBackgroundRetry;
+
+  /// 应用切回前台时调用：若有挂起的后台重试、暂存增量包或开启了切回前台同步，则触发续传。
+  void handleAppResumed() {
+    if (!_enabled) return;
+    if (_hasPausedBackgroundRetry || _hasPendingStagedUpload || _syncOnLaunch) {
+      _hasPausedBackgroundRetry = false;
+      triggerSync(isBackground: true);
+    }
+  }
+
   bool _isSyncExecuting = false; // 独占同步/上传互斥锁，防止并发重入
   String _lastSyncError = ''; // 最近一次失败的错误摘要（对用户安全）
 
@@ -351,6 +404,9 @@ class WebDAVSyncService extends ChangeNotifier {
     );
     if (previousScope != nextScope) {
       await _resetMediaFingerprintBaselinesForScopeChange(nextScope);
+      await _resetIncrementalSyncStateForScope(
+        nextScope ?? '$_url|$_username',
+      );
     }
 
     notifyListeners();
@@ -505,7 +561,7 @@ class WebDAVSyncService extends ChangeNotifier {
   /// 触发网络数据同步
   /// [isBackground] - 是否为后台静默同步（不报错弹窗，仅记录日志）
   Future<void> triggerSync({bool isBackground = false}) async {
-    if (!_enabled) return;
+    if (!_enabled || _isDisposed) return;
 
     if (isSyncing || _isSyncExecuting) {
       logDebug('当前正在同步中，将此次同步请求加入排队队列');
@@ -555,6 +611,17 @@ class WebDAVSyncService extends ChangeNotifier {
       final localDb = await dbService.ensureReadyDatabase();
 
       final dio = await _createDio(_url, _username, password);
+
+      if (!legacySnapshotModeForTesting) {
+        await _executeIncrementalManifestSync(
+          dbService: dbService,
+          localDb: localDb,
+          dio: dio,
+          skipMedia: skipMedia,
+          ensureWorkDir: ensureWorkDir,
+        );
+        return;
+      }
 
       // 1. 确保服务器同步目录结构存在 (/thoughtecho/ 和 /thoughtecho/media/ 等)
       await _ensureDirectoryExists(dio, '${_url}thoughtecho/');
@@ -855,7 +922,18 @@ class WebDAVSyncService extends ChangeNotifier {
         _hasPendingSync = false;
         if (_syncStatus == WebDAVSyncStatus.success) {
           logDebug('检测到排队中的同步任务，开始执行追加同步...');
-          Future.microtask(() => triggerSync(isBackground: isBackground));
+          Future.microtask(() {
+            if (_isDisposed) return;
+            triggerSync(isBackground: isBackground);
+          });
+        } else if (!_isAppLifecycleActive()) {
+          // 后台生命周期门控：后台遇 HTTP 5xx 等错误时严禁继续指数退避重跑，
+          // 保留暂存包并挂起，待切回前台由 handleAppResumed() 直接续传。
+          _hasPausedBackgroundRetry = true;
+          logInfo(
+            '应用当前处于后台，已挂起 WebDAV 失败重试并保留暂存包，待切回前台后自动续传',
+            source: 'WebDAVSyncService',
+          );
         } else if (_pendingSyncRetryCount < _maxPendingSyncRetries) {
           // 失败后的追加同步必须退避：立即重试会在 ETag 冲突等场景下
           // 形成无延迟的无限循环（每轮全量下载+合并+媒体扫描）
@@ -864,7 +942,14 @@ class WebDAVSyncService extends ChangeNotifier {
           logDebug(
             '同步未成功，${delay.inSeconds}s 后重试排队任务（第 $_pendingSyncRetryCount/$_maxPendingSyncRetries 次）',
           );
-          Future.delayed(delay, () => triggerSync(isBackground: isBackground));
+          Future.delayed(delay, () {
+            if (_isDisposed) return;
+            if (!_isAppLifecycleActive()) {
+              _hasPausedBackgroundRetry = true;
+              return;
+            }
+            triggerSync(isBackground: isBackground);
+          });
         } else {
           _pendingSyncRetryCount = 0;
           logWarning(
@@ -872,6 +957,10 @@ class WebDAVSyncService extends ChangeNotifier {
             source: 'WebDAVSyncService',
           );
         }
+      } else if (_syncStatus == WebDAVSyncStatus.failed &&
+          !_isAppLifecycleActive() &&
+          _hasPendingStagedUpload) {
+        _hasPausedBackgroundRetry = true;
       }
     }
   }
@@ -1271,6 +1360,62 @@ class WebDAVSyncService extends ChangeNotifier {
 
     // 上传前自检，杜绝把不含数据条目或展开超限的包推到云端污染其他设备
     _assertSyncZipContainsBackupData(zipPath);
+  }
+
+  /// 校验内存 ZIP 字节包含有效 `backup_data.json` 且解压大小未超 32 MiB。
+  static void _validateZipHasBoundedBackupData(Uint8List zipBytes) {
+    final directory = ZipDirectory()..read(InputMemoryStream(zipBytes));
+    ZipFile? dataJsonFile;
+    for (final header in directory.fileHeaders) {
+      final file = header.file;
+      if (file != null && _isBackupDataEntryName(file.filename)) {
+        dataJsonFile = file;
+        break;
+      }
+    }
+    if (dataJsonFile == null) {
+      throw StateError('本地打包的同步文件缺少 backup_data.json，已中止上传');
+    }
+    if (dataJsonFile.uncompressedSize > _maxRemoteSyncBytes ||
+        (dataJsonFile.header?.uncompressedSize ?? 0) > _maxRemoteSyncBytes) {
+      throw _RemoteSyncSizeLimitException(
+        '本地同步文件解压大小超过 32 MiB 上限，已中止上传',
+      );
+    }
+  }
+
+  /// 校验灵活域增量包或单域基线分片结构（允许仅含 notes、chat 或 agent_memory 子集）。
+  static void _validateFlexibleSyncPayload(Map<String, dynamic> data) {
+    final hasNotes = data.containsKey('quotes') ||
+        data.containsKey('categories') ||
+        data.containsKey('tombstones');
+    final hasChat = data.containsKey('chat');
+    final hasMemory = data.containsKey('agent_memory');
+    if (!hasNotes && !hasChat && !hasMemory) {
+      throw const _CorruptedRemoteSyncFileException('同步包不含任何可识别的域数据');
+    }
+    if (hasNotes) {
+      final categories = data['categories'];
+      final quotes = data['quotes'];
+      if (categories != null && categories is! List) {
+        throw const _CorruptedRemoteSyncFileException('同步包 categories 格式无效');
+      }
+      if (quotes != null && quotes is! List) {
+        throw const _CorruptedRemoteSyncFileException('同步包 quotes 格式无效');
+      }
+      final tombstones = data['tombstones'];
+      if (tombstones != null && tombstones is! List) {
+        throw const _CorruptedRemoteSyncFileException('同步包 tombstones 格式无效');
+      }
+    }
+    if (hasChat && data['chat'] != null && data['chat'] is! Map) {
+      throw const _CorruptedRemoteSyncFileException('同步包 chat 格式无效');
+    }
+    if (hasMemory &&
+        data['agent_memory'] != null &&
+        data['agent_memory'] is! Map) {
+      throw const _CorruptedRemoteSyncFileException('同步包 agent_memory 格式无效');
+    }
   }
 
   /// 上传前校验本地打好的同步包确实含有数据条目且未超出 32 MiB 解压预算
@@ -3306,46 +3451,13 @@ class WebDAVSyncService extends ChangeNotifier {
         final categories = await txn.query('categories');
         sink.write('"categories":${json.encode(categories)},');
 
-        // quotes & quote_tags — 事务内一致性分页读取
+        // quotes & quote_tags — 事务内基于 (date DESC, id DESC) 复合游标分页读取
         sink.write('"quotes":[');
-        const pageSize = 50;
-        int offset = 0;
-        bool isFirstQuote = true;
-        while (true) {
-          final page = await txn.rawQuery(
-            'SELECT * FROM quotes ORDER BY date DESC LIMIT ? OFFSET ?',
-            [pageSize, offset],
-          );
-          if (page.isEmpty) break;
-
-          // 批量查 tag 关联，避免逐条查询
-          final ids = page.map((q) => q['id'] as String).toList();
-          final placeholders = List.filled(ids.length, '?').join(',');
-          final tagRows = await txn.query(
-            'quote_tags',
-            columns: ['quote_id', 'tag_id'],
-            where: 'quote_id IN ($placeholders)',
-            whereArgs: ids,
-          );
-          final tagsByQuoteId = <String, List<String>>{};
-          for (final t in tagRows) {
-            tagsByQuoteId
-                .putIfAbsent(t['quote_id'] as String, () => [])
-                .add(t['tag_id'] as String);
-          }
-
-          for (final q in page) {
-            if (!isFirstQuote) sink.write(',');
-            isFirstQuote = false;
-            final m = Map<String, dynamic>.from(q);
-            m['tag_ids'] = (tagsByQuoteId[q['id'] as String] ?? []).join(',');
-            Quote.unpackExtAttributesIntoMap(m);
-            sink.write(json.encode(m));
-          }
-
-          offset += page.length;
-          if (page.length < pageSize) break;
-        }
+        await SyncChangeLogService.writeAllQuotesCursorStreaming(
+          txn,
+          sink,
+          pageSize: 100,
+        );
         sink.write('],');
 
         // tombstones — 三列短字符串，数量有界（顶层 `}` 延后到对话/记忆追加后闭合）
@@ -3379,6 +3491,7 @@ class WebDAVSyncService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _isDisposed = true;
     _debounceTimer?.cancel();
     super.dispose();
   }

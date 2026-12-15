@@ -518,16 +518,23 @@ extension ChatSessionSyncExtension on ChatSessionService {
           '{"format":1,"sessions":${json.encode(sessions)},"messages":[');
 
       if (includeInlineMessages) {
-        var offset = 0;
+        String? lastCreatedAt;
+        String? lastId;
         var isFirst = true;
         for (;;) {
           cancelToken?.throwIfCancelled();
-          final page = await txn.query(
-            'chat_messages',
-            orderBy: 'created_at ASC, id ASC',
-            limit: effectivePageSize,
-            offset: offset,
-          );
+          final page = lastCreatedAt == null
+              ? await txn.rawQuery(
+                  'SELECT * FROM chat_messages '
+                  'ORDER BY created_at ASC, id ASC LIMIT ?',
+                  <Object?>[effectivePageSize],
+                )
+              : await txn.rawQuery(
+                  'SELECT * FROM chat_messages '
+                  'WHERE (created_at, id) > (?, ?) '
+                  'ORDER BY created_at ASC, id ASC LIMIT ?',
+                  <Object?>[lastCreatedAt, lastId, effectivePageSize],
+                );
           if (page.isEmpty) break;
 
           for (final rawMsg in page) {
@@ -538,7 +545,8 @@ extension ChatSessionSyncExtension on ChatSessionService {
             }
             sink.write(json.encode(_exportWhitelistedMessage(rawMsg)));
           }
-          offset += page.length;
+          lastCreatedAt = page.last['created_at'] as String? ?? '';
+          lastId = page.last['id'] as String? ?? '';
           if (page.length < effectivePageSize) break;
         }
       }
@@ -568,7 +576,8 @@ extension ChatSessionSyncExtension on ChatSessionService {
     final shardFiles = <File>[];
 
     await db.transaction((txn) async {
-      var offset = 0;
+      String? lastCreatedAt;
+      String? lastId;
       var shardIndex = 0;
       IOSink? currentSink;
       var currentBytes = 0;
@@ -607,12 +616,18 @@ extension ChatSessionSyncExtension on ChatSessionService {
       try {
         for (;;) {
           cancelToken?.throwIfCancelled();
-          final page = await txn.query(
-            'chat_messages',
-            orderBy: 'created_at ASC, id ASC',
-            limit: effectivePageSize,
-            offset: offset,
-          );
+          final page = lastCreatedAt == null
+              ? await txn.rawQuery(
+                  'SELECT * FROM chat_messages '
+                  'ORDER BY created_at ASC, id ASC LIMIT ?',
+                  <Object?>[effectivePageSize],
+                )
+              : await txn.rawQuery(
+                  'SELECT * FROM chat_messages '
+                  'WHERE (created_at, id) > (?, ?) '
+                  'ORDER BY created_at ASC, id ASC LIMIT ?',
+                  <Object?>[lastCreatedAt, lastId, effectivePageSize],
+                );
           if (page.isEmpty) break;
 
           for (final rawMsg in page) {
@@ -636,7 +651,8 @@ extension ChatSessionSyncExtension on ChatSessionService {
             currentHasItem = true;
           }
 
-          offset += page.length;
+          lastCreatedAt = page.last['created_at'] as String? ?? '';
+          lastId = page.last['id'] as String? ?? '';
           if (page.length < effectivePageSize) break;
         }
       } finally {
@@ -645,6 +661,148 @@ extension ChatSessionSyncExtension on ChatSessionService {
     });
 
     return shardFiles;
+  }
+
+  /// 读取对话域当前单调变更水位（无变更记录时返回 0）。
+  Future<int> getCurrentChatSyncWatermark() async {
+    final db = await _obtainSyncDatabase();
+    final rows = await db.rawQuery(
+      'SELECT COALESCE(MAX(seq), 0) AS max_seq FROM chat_sync_change_log',
+    );
+    if (rows.isEmpty) return 0;
+    final raw = rows.first['max_seq'];
+    return raw is int ? raw : int.tryParse(raw?.toString() ?? '') ?? 0;
+  }
+
+  /// 仅导出水位严格大于 [sinceSeq] 的对话域增量记录；无变更时返回 `null`。
+  Future<({Map<String, dynamic> section, int watermark})?> exportChatDeltaSince(
+    int sinceSeq, {
+    CancelToken? cancelToken,
+  }) async {
+    final db = await _obtainSyncDatabase();
+    return db.transaction<({Map<String, dynamic> section, int watermark})?>(
+      (txn) async {
+        cancelToken?.throwIfCancelled();
+        final logRows = await txn.rawQuery(
+          'SELECT seq, entity_type, entity_id, op '
+          'FROM chat_sync_change_log WHERE seq > ? ORDER BY seq ASC',
+          <Object?>[sinceSeq],
+        );
+        if (logRows.isEmpty) return null;
+
+        var maxSeq = sinceSeq;
+        final sessionIds = <String>{};
+        final messageIds = <String>{};
+        var hasTombstoneChange = false;
+        for (final row in logRows) {
+          final seq = (row['seq'] as num?)?.toInt() ?? 0;
+          if (seq > maxSeq) maxSeq = seq;
+          final type = row['entity_type'] as String? ?? '';
+          final id = row['entity_id'] as String? ?? '';
+          final op = row['op'] as String? ?? '';
+          if (type == 'session' && op != 'delete' && id.isNotEmpty) {
+            sessionIds.add(id);
+          } else if (type == 'message' && op != 'delete' && id.isNotEmpty) {
+            messageIds.add(id);
+          } else if (type == 'tombstone') {
+            hasTombstoneChange = true;
+          }
+        }
+
+        final sessions = <Map<String, Object?>>[];
+        final sessionIdList = sessionIds.toList(growable: false);
+        for (var i = 0; i < sessionIdList.length; i += 400) {
+          cancelToken?.throwIfCancelled();
+          final end =
+              (i + 400 < sessionIdList.length) ? i + 400 : sessionIdList.length;
+          final chunk = sessionIdList.sublist(i, end);
+          final placeholders = List.filled(chunk.length, '?').join(',');
+          final rows = await txn.query(
+            'chat_sessions',
+            where: 'id IN ($placeholders)',
+            whereArgs: chunk,
+          );
+          for (final r in rows) {
+            sessions.add(_exportWhitelistedSession(r));
+          }
+        }
+
+        final messages = <Map<String, Object?>>[];
+        final messageIdList = messageIds.toList(growable: false);
+        final referencedSessionIds = <String>{};
+        for (var i = 0; i < messageIdList.length; i += 400) {
+          cancelToken?.throwIfCancelled();
+          final end =
+              (i + 400 < messageIdList.length) ? i + 400 : messageIdList.length;
+          final chunk = messageIdList.sublist(i, end);
+          final placeholders = List.filled(chunk.length, '?').join(',');
+          final rows = await txn.query(
+            'chat_messages',
+            where: 'id IN ($placeholders)',
+            whereArgs: chunk,
+          );
+          for (final r in rows) {
+            final sid = r['session_id'] as String?;
+            if (sid != null && sid.isNotEmpty && !sessionIds.contains(sid)) {
+              referencedSessionIds.add(sid);
+            }
+            messages.add(_exportWhitelistedMessage(r));
+          }
+        }
+
+        // 确保增量消息引用的父会话也在载荷中（避免新设备或缺失父会话时外键拒绝）
+        if (referencedSessionIds.isNotEmpty) {
+          final refList = referencedSessionIds.toList(growable: false);
+          for (var i = 0; i < refList.length; i += 400) {
+            final end = (i + 400 < refList.length) ? i + 400 : refList.length;
+            final chunk = refList.sublist(i, end);
+            final placeholders = List.filled(chunk.length, '?').join(',');
+            final rows = await txn.query(
+              'chat_sessions',
+              where: 'id IN ($placeholders)',
+              whereArgs: chunk,
+            );
+            for (final r in rows) {
+              sessions.add(_exportWhitelistedSession(r));
+            }
+          }
+        }
+
+        final tombstones = <Map<String, Object?>>[];
+        if (hasTombstoneChange) {
+          final rawTombstones = await txn.query(
+            'chat_tombstones',
+            orderBy: 'entity_type ASC, entity_id ASC',
+          );
+          for (final r in rawTombstones) {
+            final rawSid = (r['session_id'] as String?)?.trim();
+            tombstones.add(<String, Object?>{
+              'entity_type': r['entity_type'],
+              'entity_id': r['entity_id'],
+              'deleted_at': _normalizeChatTimestampToUtcOrKeep(r['deleted_at']),
+              if (r['entity_type'] == 'message' &&
+                  rawSid != null &&
+                  rawSid.isNotEmpty)
+                'session_id': rawSid,
+            });
+          }
+        }
+
+        if (sessions.isEmpty && messages.isEmpty && tombstones.isEmpty) {
+          return null;
+        }
+        return (
+          section: <String, dynamic>{
+            'format': 1,
+            'delta': true,
+            'sessions': sessions,
+            'messages': messages,
+            'tombstones': tombstones,
+          },
+          watermark: maxSeq,
+        );
+      },
+    );
   }
 
   /// 导出内存态 `chat` 段（供测试与轻量调用使用）。

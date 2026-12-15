@@ -201,7 +201,11 @@ void main() {
       expect(beforeIndexes, isNot(contains('idx_quotes_trash_deleted_at')));
 
       final manager = DatabaseSchemaManager();
-      await manager.upgradeDatabase(db, 23, 24);
+      await manager.upgradeDatabase(
+        db,
+        23,
+        DatabaseSchemaManager.schemaVersion,
+      );
       await manager.validateSchema(db);
 
       final afterIndexes = await listNonAutoIndexNames(db);
@@ -228,7 +232,11 @@ void main() {
       });
 
       final manager = DatabaseSchemaManager();
-      await manager.upgradeDatabase(db, 21, 24);
+      await manager.upgradeDatabase(
+        db,
+        21,
+        DatabaseSchemaManager.schemaVersion,
+      );
       await manager.validateSchema(db);
 
       final columns =

@@ -1203,20 +1203,82 @@ class DatabaseBackupService {
         .whereType<String>()
         .toSet();
 
-    // ⚡ Bolt: 预加载本地笔记元数据（含 ext_attributes），避免循环中的 N 次查询
-    final existingQuoteRows = await txn.query(
-      'quotes',
-      columns: ['id', 'last_modified', 'content', 'ext_attributes'],
-    );
-    final Map<String, Map<String, dynamic>> idToQuote = {
-      for (final row in existingQuoteRows) (row['id'] as String): row,
+    // 仅按当轮远端涉及的笔记 ID 分批预加载轻量比对元数据（严禁全表预载 ext_attributes）
+    const fieldMappings = <String, String>{
+      'sourceAuthor': 'source_author',
+      'sourceWork': 'source_work',
+      'categoryld': 'category_id',
+      'categoryId': 'category_id',
+      'aiAnalysis': 'ai_analysis',
+      'colorHex': 'color_hex',
+      'editSource': 'edit_source',
+      'deltaContent': 'delta_content',
+      'dayPeriod': 'day_period',
+      'favoriteCount': 'favorite_count',
+      'lastModified': 'last_modified',
+      'isDeleted': 'is_deleted',
+      'deletedAt': 'deleted_at',
+      'poiName': 'poi_name',
+      'extAttributes': 'ext_attributes',
     };
 
-    // ⚡ Bolt: 预加载本地墓碑数据，避免循环中 N 次查询
-    final existingTombstoneRows = await txn.query('quote_tombstones');
-    final Map<String, Map<String, dynamic>> localTombstoneMap = {
-      for (final row in existingTombstoneRows) (row['quote_id'] as String): row,
-    };
+    final incomingQuoteIds = <String>{};
+    for (final q in quotes) {
+      final rawMap = _asMap(q);
+      if (rawMap == null) continue;
+      final id = rawMap['id']?.toString();
+      if (id != null && id.isNotEmpty) {
+        incomingQuoteIds.add(id);
+      }
+    }
+
+    final Map<String, Map<String, dynamic>> idToQuote = {};
+    final Map<String, Map<String, dynamic>> localTombstoneMap = {};
+    final incomingIdList = incomingQuoteIds.toList(growable: false);
+    const int queryChunkSize = 400;
+    for (var i = 0; i < incomingIdList.length; i += queryChunkSize) {
+      final end = (i + queryChunkSize < incomingIdList.length)
+          ? i + queryChunkSize
+          : incomingIdList.length;
+      final chunk = incomingIdList.sublist(i, end);
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      final quoteRows = await txn.query(
+        'quotes',
+        columns: const <String>['id', 'last_modified', 'content'],
+        where: 'id IN ($placeholders)',
+        whereArgs: chunk,
+      );
+      for (final row in quoteRows) {
+        idToQuote[row['id'] as String] = Map<String, dynamic>.from(row);
+      }
+      final tombstoneRows = await txn.query(
+        'quote_tombstones',
+        where: 'quote_id IN ($placeholders)',
+        whereArgs: chunk,
+      );
+      for (final row in tombstoneRows) {
+        localTombstoneMap[row['quote_id'] as String] =
+            Map<String, dynamic>.from(row);
+      }
+    }
+
+    // 惰性按需缓存：仅当判定为远端胜出更新时，才按该行 ID 从数据库加载本地 ext_attributes
+    final Map<String, Object?> loadedExtAttributesCache = {};
+    Future<Object?> loadLocalExtAttributesLazy(String quoteId) async {
+      if (loadedExtAttributesCache.containsKey(quoteId)) {
+        return loadedExtAttributesCache[quoteId];
+      }
+      final rows = await txn.query(
+        'quotes',
+        columns: const <String>['ext_attributes'],
+        where: 'id = ?',
+        whereArgs: <Object?>[quoteId],
+        limit: 1,
+      );
+      final value = rows.isEmpty ? null : rows.first['ext_attributes'];
+      loadedExtAttributesCache[quoteId] = value;
+      return value;
+    }
 
     final batch = txn.batch();
     // 同上：只留固定长度的日志预览，总数走 reportBuilder。
@@ -1228,29 +1290,48 @@ class DatabaseBackupService {
         final quoteData = _asMap(q);
         if (quoteData == null) continue;
 
-        // 标准化字段名
-        final fieldMappings = {
-          'sourceAuthor': 'source_author',
-          'sourceWork': 'source_work',
-          'categoryld': 'category_id',
-          'categoryId': 'category_id',
-          'aiAnalysis': 'ai_analysis',
-          'colorHex': 'color_hex',
-          'editSource': 'edit_source',
-          'deltaContent': 'delta_content',
-          'dayPeriod': 'day_period',
-          'favoriteCount': 'favorite_count',
-          'lastModified': 'last_modified',
-          'isDeleted': 'is_deleted',
-          'deletedAt': 'deleted_at',
-          'poiName': 'poi_name',
-          'extAttributes': 'ext_attributes',
-        };
-
         for (final mapping in fieldMappings.entries) {
           if (quoteData.containsKey(mapping.key)) {
             quoteData[mapping.value] = quoteData[mapping.key];
             quoteData.remove(mapping.key);
+          }
+        }
+
+        // 提前检查 ID：若本地已存在该笔记且顶层已具备 LWW 比对所需的 content/date/last_modified，
+        // 先行做 LWW 判定，本地胜出或冲突跳过时完全避免解析/晋升/重编码 ext_attributes。
+        final rawId = quoteData['id']?.toString();
+        final existingForEarlyCheck =
+            (rawId != null && rawId.isNotEmpty) ? idToQuote[rawId] : null;
+        if (existingForEarlyCheck != null &&
+            !localTombstoneMap.containsKey(rawId)) {
+          final rawDateEarly = quoteData['date']?.toString();
+          final rawLastModEarly = quoteData['last_modified']?.toString();
+          final rawContentEarly = quoteData['content']?.toString();
+          final hasEarlyLwwFields = (rawContentEarly != null &&
+                  rawContentEarly.trim().isNotEmpty) &&
+              ((rawLastModEarly != null &&
+                      Quote.isValidDate(rawLastModEarly)) ||
+                  (rawDateEarly != null && Quote.isValidDate(rawDateEarly)));
+          if (hasEarlyLwwFields) {
+            final normalizedRemoteTs =
+                (rawLastModEarly != null && Quote.isValidDate(rawLastModEarly))
+                    ? LWWUtils.normalizeTimestamp(rawLastModEarly)
+                    : LWWUtils.normalizeTimestamp(rawDateEarly!);
+            final earlyDecision = LWWDecisionMaker.makeDecision(
+              localTimestamp: existingForEarlyCheck['last_modified'] as String?,
+              remoteTimestamp: normalizedRemoteTs,
+              localContent: existingForEarlyCheck['content'] as String?,
+              remoteContent: rawContentEarly,
+              checkContentSimilarity: true,
+            );
+            if (!earlyDecision.shouldUseRemote) {
+              if (earlyDecision.hasConflict) {
+                reportBuilder.addSameTimestampDiffQuote();
+              } else {
+                reportBuilder.addSkippedQuote();
+              }
+              continue;
+            }
           }
         }
 
@@ -1411,18 +1492,23 @@ class DatabaseBackupService {
           }
         }
 
-        // ⚡ Bolt: 使用预加载的 map 进行匹配，避免重复查询
+        // ⚡ Bolt: 使用按需分批预加载的轻量 map 进行匹配，避免全表加载 ext_attributes
         bool inserted = false;
         bool shouldSyncTags = false;
         if (!idToQuote.containsKey(quoteId)) {
           final filteredData = _filterKnownQuoteColumns(quoteData);
           clampFutureFieldsAndReport(filteredData);
           batch.insert('quotes', filteredData);
-          reportBuilder.addInsertedQuote();
+          reportBuilder.addInsertedQuote(quoteId: quoteId);
           inserted = true;
           shouldSyncTags = true;
-          // ⚡ Bolt: 更新本地缓存以处理输入数据中的重复项
-          idToQuote[quoteId] = filteredData;
+          // 更新本地缓存以处理输入数据中的重复项
+          idToQuote[quoteId] = <String, dynamic>{
+            'id': quoteId,
+            'last_modified': filteredData['last_modified'],
+            'content': filteredData['content'],
+          };
+          loadedExtAttributesCache[quoteId] = filteredData['ext_attributes'];
         } else {
           final existingQuote = idToQuote[quoteId]!;
           final decision = LWWDecisionMaker.makeDecision(
@@ -1433,10 +1519,11 @@ class DatabaseBackupService {
             checkContentSimilarity: true,
           );
           if (decision.shouldUseRemote) {
-            // LWW 覆盖更新时保留本地既有的高版本 ext_attributes 并与远端未知字段无损合并
+            // 仅在远端胜出更新时按需加载本地 ext_attributes，保留高版本扩展字段并执行 64 KiB 回退保护
+            final localExtRaw = await loadLocalExtAttributesLazy(quoteId);
             final filteredData = _filterKnownQuoteColumns(
               quoteData,
-              existingExtAttributesRaw: existingQuote['ext_attributes'],
+              existingExtAttributesRaw: localExtRaw,
             );
             clampFutureFieldsAndReport(filteredData);
             batch.update(
@@ -1445,10 +1532,15 @@ class DatabaseBackupService {
               where: 'id = ?',
               whereArgs: [quoteId],
             );
-            reportBuilder.addUpdatedQuote();
+            reportBuilder.addUpdatedQuote(quoteId: quoteId);
             shouldSyncTags = true;
-            // ⚡ Bolt: 更新本地缓存以处理输入数据中的重复项
-            idToQuote[quoteId] = filteredData;
+            // 更新本地缓存以处理输入数据中的重复项
+            idToQuote[quoteId] = <String, dynamic>{
+              'id': quoteId,
+              'last_modified': filteredData['last_modified'],
+              'content': filteredData['content'],
+            };
+            loadedExtAttributesCache[quoteId] = filteredData['ext_attributes'];
           } else if (decision.hasConflict) {
             reportBuilder.addSameTimestampDiffQuote();
           } else {
@@ -1651,11 +1743,11 @@ class DatabaseBackupService {
           final quoteLastModified = quoteRow['last_modified']?.toString();
           if (quoteLastModified == null || quoteLastModified.isEmpty) {
             batch.delete('quotes', where: 'id = ?', whereArgs: [quoteId]);
-            reportBuilder.addDeletedByTombstone();
+            reportBuilder.addDeletedByTombstone(quoteId: quoteId);
           } else if (_compareIsoTime(normalizedIncoming, quoteLastModified) >=
               0) {
             batch.delete('quotes', where: 'id = ?', whereArgs: [quoteId]);
-            reportBuilder.addDeletedByTombstone();
+            reportBuilder.addDeletedByTombstone(quoteId: quoteId);
           } else {
             continue;
           }

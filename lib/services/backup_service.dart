@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:convert';
+import 'package:archive/archive_io.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:thoughtecho/services/ai_analysis_database_service.dart';
@@ -7,6 +8,7 @@ import 'package:thoughtecho/services/assistant_data_sync_service.dart';
 import 'package:thoughtecho/services/biometric_service.dart';
 import 'package:thoughtecho/services/database_schema_manager.dart';
 import 'package:thoughtecho/services/database_service.dart';
+import 'package:thoughtecho/services/sync_change_log_service.dart';
 import 'package:thoughtecho/utils/backup_media_processor.dart';
 import 'package:thoughtecho/services/settings_service.dart';
 import 'package:thoughtecho/services/large_file_manager.dart';
@@ -57,6 +59,282 @@ class BackupService {
   static const int stageNoteEnd = 35;
   static const int stageMediaEnd = 60;
   static const int stageZipEnd = 95;
+  static const int _defaultMaxShardJsonBytes = 8 * 1024 * 1024;
+
+  @visibleForTesting
+  static int? maxShardJsonBytesForTesting;
+
+  /// 读取当前三域（笔记、对话、长期记忆）单调变更水位。
+  Future<ThreeDomainWatermarks> readCurrentThreeDomainWatermarks() async {
+    final db = await _databaseService.ensureReadyDatabase();
+    final notesSeq = await SyncChangeLogService.getCurrentNotesWatermark(db);
+    final chatSeq =
+        await _assistantDataSyncService?.getCurrentChatSyncWatermark() ?? 0;
+    final memorySeq =
+        await _assistantDataSyncService?.getCurrentMemorySyncWatermark() ?? 0;
+    return ThreeDomainWatermarks(
+      notesSeq: notesSeq,
+      chatSeq: chatSeq,
+      memorySeq: memorySeq,
+    );
+  }
+
+  /// 面向局域网同步的增量/多条目分片基线导出入口。
+  ///
+  /// - 当 [sinceWatermarks] 非零时，仅导出水位之后的三域增量载荷与缺失媒体；
+  /// - 当首次配对或水位为零且对端支持分片同步（[supportsShardedSync] == true）时，
+  ///   流式生成受单分片字节预算约束的 `backup_manifest.json + backup_shard_*.json` 多条目分片 ZIP，
+  ///   突破单条 JSON 32 MiB 上限；
+  /// - 启用隐藏笔记生物识别保护时与 [exportAllData] 同样执行导出前鉴权。
+  Future<({String filePath, ThreeDomainWatermarks watermarks, bool isDelta})>
+      exportIncrementalOrShardedSyncPackage({
+    required bool includeMediaFiles,
+    MediaSyncManifest? receiverMediaManifest,
+    ThreeDomainWatermarks? sinceWatermarks,
+    bool supportsShardedSync = true,
+    Function(int current, int total)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    cancelToken?.throwIfCancelled();
+    if (_settingsService.requireBiometricForHidden) {
+      await _requireBiometricAuthToken();
+    }
+
+    final db = await _databaseService.ensureReadyDatabase();
+    final appDir = await getApplicationDocumentsDirectory();
+    final appPath = appDir.path;
+    final tempDir = await getTemporaryDirectory();
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final workDir = Directory(
+      path.join(tempDir.path, 'localsend_sync_pkg_$stamp'),
+    );
+    await workDir.create(recursive: true);
+
+    String convertDeltaIfNeeded(String rawDelta) {
+      if (!includeMediaFiles || rawDelta.isEmpty) return rawDelta;
+      try {
+        final decoded = jsonDecode(rawDelta);
+        final converted = _convertDeltaMediaPaths(decoded, appPath, true);
+        return jsonEncode(converted);
+      } catch (_) {
+        return rawDelta;
+      }
+    }
+
+    try {
+      onProgress?.call(5, 100);
+      final currentWatermarks = await readCurrentThreeDomainWatermarks();
+      final isDeltaMode = sinceWatermarks != null && !sinceWatermarks.isZero;
+      final zipPath = path.join(
+        tempDir.path,
+        'thoughtecho_sync_${isDeltaMode ? 'delta' : 'sharded'}_$stamp.zip',
+      );
+      final encoder = ZipFileEncoder();
+      encoder.create(zipPath);
+
+      try {
+        if (isDeltaMode) {
+          final notesDelta = await SyncChangeLogService.exportNotesDeltaSince(
+            db,
+            sinceWatermarks.notesSeq,
+            deltaConverter: includeMediaFiles ? convertDeltaIfNeeded : null,
+          );
+          final chatDelta = _assistantDataSyncService != null
+              ? await _assistantDataSyncService.exportChatDeltaSince(
+                  sinceWatermarks.chatSeq,
+                  cancelToken: cancelToken,
+                )
+              : null;
+          final memoryDelta = _assistantDataSyncService != null
+              ? await _assistantDataSyncService.exportMemoryDeltaSince(
+                  sinceWatermarks.memorySeq,
+                  cancelToken: cancelToken,
+                )
+              : null;
+
+          final deltaPayload = <String, dynamic>{
+            'version': _backupVersion,
+            'schema_version': DatabaseSchemaManager.schemaVersion,
+            'createdAt': DateTime.now().toUtc().toIso8601String(),
+            'device_id': _settingsService.getOrCreateDeviceId(),
+            'sync_mode': 'delta',
+            'notes': notesDelta?.payload ??
+                <String, dynamic>{
+                  'categories': const <dynamic>[],
+                  'quotes': const <dynamic>[],
+                  'tombstones': const <dynamic>[],
+                },
+            if (chatDelta != null) 'chat': chatDelta.section,
+            if (memoryDelta != null) 'agent_memory': memoryDelta.section,
+            'settings': <String, dynamic>{
+              'requireBiometricForHidden':
+                  _settingsService.requireBiometricForHidden,
+            },
+          };
+
+          final dataFile = File(path.join(workDir.path, _backupDataFile));
+          await dataFile.writeAsString(jsonEncode(deltaPayload), flush: true);
+          await encoder.addFile(dataFile, _backupDataFile);
+          onProgress?.call(55, 100);
+        } else {
+          final maxShardBytes =
+              maxShardJsonBytesForTesting ?? _defaultMaxShardJsonBytes;
+          final manifestShards = <Map<String, dynamic>>[];
+          var shardSeq = 0;
+
+          // 1. 笔记域分片（使用 (date DESC, id DESC) 游标分页）
+          final notesExport =
+              await SyncChangeLogService.exportNotesBaselineShardJsonFiles(
+            db,
+            workDir,
+            maxShardJsonBytes: maxShardBytes,
+            deltaConverter: includeMediaFiles ? convertDeltaIfNeeded : null,
+          );
+          for (final rawFile in notesExport.files) {
+            final entryName = 'backup_shard_$shardSeq.json';
+            shardSeq++;
+            await encoder.addFile(rawFile, entryName);
+            manifestShards.add(<String, dynamic>{
+              'domain': 'notes',
+              'entry': entryName,
+            });
+          }
+          onProgress?.call(30, 100);
+
+          // 2. 对话域分片（头片 + 游标切分消息分片）
+          if (_assistantDataSyncService != null) {
+            final chatHeadFile = File(
+              path.join(workDir.path, 'chat_head.json'),
+            );
+            final headSink = chatHeadFile.openWrite(encoding: utf8);
+            try {
+              headSink.write('{"chat":');
+              await _assistantDataSyncService.exportChatSectionStreaming(
+                headSink,
+                cancelToken: cancelToken,
+                includeInlineMessages: false,
+              );
+              headSink.write('}');
+              await headSink.flush();
+            } finally {
+              await headSink.close();
+            }
+            final headEntry = 'backup_shard_$shardSeq.json';
+            shardSeq++;
+            await encoder.addFile(chatHeadFile, headEntry);
+            manifestShards.add(<String, dynamic>{
+              'domain': 'chat',
+              'entry': headEntry,
+            });
+
+            final chatMsgFiles =
+                await _assistantDataSyncService.exportChatMessageShardJsonFiles(
+              workDir,
+              maxShardJsonBytes: maxShardBytes,
+              cancelToken: cancelToken,
+            );
+            for (final msgFile in chatMsgFiles) {
+              final wrappedFile = File(
+                path.join(workDir.path, 'chat_msg_wrapped_$shardSeq.json'),
+              );
+              final rawStr = await msgFile.readAsString();
+              await wrappedFile.writeAsString('{"chat":$rawStr}', flush: true);
+              final entryName = 'backup_shard_$shardSeq.json';
+              shardSeq++;
+              await encoder.addFile(wrappedFile, entryName);
+              manifestShards.add(<String, dynamic>{
+                'domain': 'chat',
+                'entry': entryName,
+              });
+            }
+
+            // 3. 长期记忆域（仅在开启记忆时导出）
+            final encodedMemory = await _assistantDataSyncService
+                .encodeMemorySectionIfEnabled(cancelToken: cancelToken);
+            if (encodedMemory != null && encodedMemory.isNotEmpty) {
+              final memFile = File(
+                path.join(workDir.path, 'memory_shard.json'),
+              );
+              await memFile.writeAsString(
+                '{"agent_memory":$encodedMemory}',
+                flush: true,
+              );
+              final entryName = 'backup_shard_$shardSeq.json';
+              shardSeq++;
+              await encoder.addFile(memFile, entryName);
+              manifestShards.add(<String, dynamic>{
+                'domain': 'memory',
+                'entry': entryName,
+              });
+            }
+          }
+          onProgress?.call(55, 100);
+
+          final manifestPayload = <String, dynamic>{
+            'format': 'sharded_sync_v1',
+            'version': _backupVersion,
+            'schema_version': DatabaseSchemaManager.schemaVersion,
+            'createdAt': DateTime.now().toUtc().toIso8601String(),
+            'device_id': _settingsService.getOrCreateDeviceId(),
+            'shards': manifestShards,
+            'settings': <String, dynamic>{
+              'requireBiometricForHidden':
+                  _settingsService.requireBiometricForHidden,
+            },
+          };
+          final manifestFile = File(
+            path.join(workDir.path,
+                StreamingBackupProcessor.shardedManifestEntryName),
+          );
+          await manifestFile.writeAsString(
+            jsonEncode(manifestPayload),
+            flush: true,
+          );
+          await encoder.addFile(
+            manifestFile,
+            StreamingBackupProcessor.shardedManifestEntryName,
+          );
+        }
+
+        // 4. 增量附加缺失媒体文件（按接收端 mediaManifest 过滤已有文件）
+        if (includeMediaFiles) {
+          final mediaDir = Directory(path.join(appPath, 'media'));
+          if (await mediaDir.exists()) {
+            await for (final entity in mediaDir.list(recursive: true)) {
+              cancelToken?.throwIfCancelled();
+              if (entity is! File) continue;
+              final relPath = path
+                  .relative(entity.path, from: appPath)
+                  .replaceAll('\\', '/');
+              if (receiverMediaManifest != null) {
+                final fileLen = await entity.length();
+                if (!receiverMediaManifest.shouldTransfer(relPath, fileLen)) {
+                  continue;
+                }
+              }
+              await encoder.addFile(entity, relPath);
+            }
+          }
+        }
+        onProgress?.call(95, 100);
+      } finally {
+        encoder.closeSync();
+      }
+
+      onProgress?.call(100, 100);
+      return (
+        filePath: zipPath,
+        watermarks: currentWatermarks,
+        isDelta: isDeltaMode,
+      );
+    } finally {
+      try {
+        if (await workDir.exists()) {
+          await workDir.delete(recursive: true);
+        }
+      } catch (_) {}
+    }
+  }
 
   /// 导出所有应用数据（增强版，支持大文件安全处理）
   ///
@@ -1159,6 +1437,19 @@ class BackupService {
       Map<String, dynamic> backupData;
       var mediaExtracted = false;
 
+      // 多条目分片同步包：先校验清单并执行单次生物识别门禁，随后按 笔记 → 对话 → 记忆 固定顺序逐片独立合并
+      if (backupInfo['type'] == 'zip' &&
+          await StreamingBackupProcessor.isShardedZip(filePath)) {
+        return await _performShardedLWWImport(
+          filePath,
+          onProgress: onProgress,
+          cancelToken: cancelToken,
+          sourceDevice: sourceDevice,
+          authToken: authToken,
+          biometricAuthorized: biometricAuthorized,
+        );
+      }
+
       // 根据文件类型使用相应的后台处理器
       if (backupInfo['type'] == 'json') {
         logDebug('使用后台JSON处理器...');
@@ -1277,5 +1568,202 @@ class BackupService {
       final report = MergeReport.start(sourceDevice: sourceDevice);
       return report.addError('导入过程出错: $e').completed();
     }
+  }
+
+  /// 执行多条目分片同步包的流式 LWW 合并。
+  ///
+  /// 严守单次 [BiometricAuthToken] 门禁、单次媒体解压以及「笔记 → 对话 → 长期记忆」固定合并顺序，
+  /// 每个分片在后台 Isolate 独立解压校验（单片 <= 32 MiB），彻底突破总包 32 MiB 限制。
+  Future<MergeReport> _performShardedLWWImport(
+    String filePath, {
+    Function(int current, int total)? onProgress,
+    CancelToken? cancelToken,
+    String? sourceDevice,
+    BiometricAuthToken? authToken,
+    bool biometricAuthorized = false,
+  }) async {
+    cancelToken?.throwIfCancelled();
+    final manifest = await StreamingBackupProcessor.readShardedZipManifest(
+      filePath,
+    );
+
+    if (!biometricAuthorized &&
+        await _shouldRequireBiometricForImport(manifest)) {
+      if (authToken != null && authToken.consume()) {
+        biometricAuthorized = true;
+      } else {
+        final freshToken = await _requireBiometricAuthToken();
+        freshToken.consume();
+        biometricAuthorized = true;
+      }
+    }
+
+    // 单次解压媒体文件（位于生物识别门禁之后）
+    await StreamingBackupProcessor.extractZipMediaStreaming(
+      filePath,
+      onProgress: (current, total) {
+        final safeTotal = total <= 0 ? 1 : total;
+        onProgress?.call(5 + (current / safeTotal * 35).round(), 100);
+      },
+      shouldCancel: () => cancelToken?.isCancelled == true,
+    );
+
+    final rawShards = manifest['shards'] as List? ?? const <dynamic>[];
+    final notesEntries = <String>[];
+    final chatEntries = <String>[];
+    final memoryEntries = <String>[];
+    for (final item in rawShards) {
+      if (item is! Map) continue;
+      final domain = item['domain']?.toString() ?? '';
+      final entry = item['entry']?.toString() ?? '';
+      if (entry.isEmpty) continue;
+      switch (domain) {
+        case 'notes':
+          notesEntries.add(entry);
+          break;
+        case 'chat':
+          chatEntries.add(entry);
+          break;
+        case 'memory':
+          memoryEntries.add(entry);
+          break;
+      }
+    }
+
+    final totalShards =
+        notesEntries.length + chatEntries.length + memoryEntries.length;
+    var processedShards = 0;
+
+    final startTime = DateTime.now();
+    var insertedQuotes = 0;
+    var updatedQuotes = 0;
+    var skippedQuotes = 0;
+    var deletedQuotes = 0;
+    var deletedByTombstoneQuotes = 0;
+    var insertedCategories = 0;
+    var updatedCategories = 0;
+    var skippedCategories = 0;
+    final errors = <String>[];
+    final changedQuoteIds = <String>{};
+    final deletedQuoteIds = <String>{};
+
+    // 1. 笔记域分片
+    for (final entry in notesEntries) {
+      cancelToken?.throwIfCancelled();
+      var shardMap = await StreamingBackupProcessor.decodeShardedZipEntry(
+        filePath,
+        entry,
+      );
+      if (await _checkBackupHasMediaFiles(
+          <String, dynamic>{'notes': shardMap})) {
+        shardMap = await _convertMediaPathsInNotesForRestore(shardMap);
+      }
+      final shardReport = await _databaseService.importDataWithLWWMerge(
+        shardMap,
+        sourceDevice: sourceDevice,
+      );
+      insertedQuotes += shardReport.insertedQuotes;
+      updatedQuotes += shardReport.updatedQuotes;
+      skippedQuotes += shardReport.skippedQuotes;
+      deletedQuotes += shardReport.deletedQuotes;
+      deletedByTombstoneQuotes += shardReport.deletedByTombstoneQuotes;
+      insertedCategories += shardReport.insertedCategories;
+      updatedCategories += shardReport.updatedCategories;
+      skippedCategories += shardReport.skippedCategories;
+      errors.addAll(shardReport.errors);
+      changedQuoteIds.addAll(shardReport.changedQuoteIds);
+      deletedQuoteIds.addAll(shardReport.deletedQuoteIds);
+      processedShards++;
+      onProgress?.call(
+        40 +
+            (processedShards / (totalShards > 0 ? totalShards : 1) * 55)
+                .round(),
+        100,
+      );
+      if (shardReport.hasErrors) {
+        return MergeReport(
+          insertedQuotes: insertedQuotes,
+          updatedQuotes: updatedQuotes,
+          skippedQuotes: skippedQuotes,
+          deletedQuotes: deletedQuotes,
+          deletedByTombstoneQuotes: deletedByTombstoneQuotes,
+          insertedCategories: insertedCategories,
+          updatedCategories: updatedCategories,
+          skippedCategories: skippedCategories,
+          errors: errors,
+          startTime: startTime,
+          endTime: DateTime.now(),
+          sourceDevice: sourceDevice,
+          changedQuoteIds: changedQuoteIds,
+          deletedQuoteIds: deletedQuoteIds,
+        );
+      }
+    }
+
+    // 2. 对话域分片
+    if (_assistantDataSyncService != null) {
+      for (final entry in chatEntries) {
+        cancelToken?.throwIfCancelled();
+        final shardMap = await StreamingBackupProcessor.decodeShardedZipEntry(
+          filePath,
+          entry,
+        );
+        final stats = await _assistantDataSyncService.mergeSections(
+          shardMap,
+          throwOnError: false,
+        );
+        if (stats.hasErrors) {
+          errors.addAll(stats.errors);
+        }
+        processedShards++;
+        onProgress?.call(
+          40 +
+              (processedShards / (totalShards > 0 ? totalShards : 1) * 55)
+                  .round(),
+          100,
+        );
+      }
+
+      // 3. 长期记忆域分片
+      for (final entry in memoryEntries) {
+        cancelToken?.throwIfCancelled();
+        final shardMap = await StreamingBackupProcessor.decodeShardedZipEntry(
+          filePath,
+          entry,
+        );
+        final stats = await _assistantDataSyncService.mergeSections(
+          shardMap,
+          throwOnError: false,
+        );
+        if (stats.hasErrors) {
+          errors.addAll(stats.errors);
+        }
+        processedShards++;
+        onProgress?.call(
+          40 +
+              (processedShards / (totalShards > 0 ? totalShards : 1) * 55)
+                  .round(),
+          100,
+        );
+      }
+    }
+
+    onProgress?.call(100, 100);
+    return MergeReport(
+      insertedQuotes: insertedQuotes,
+      updatedQuotes: updatedQuotes,
+      skippedQuotes: skippedQuotes,
+      deletedQuotes: deletedQuotes,
+      deletedByTombstoneQuotes: deletedByTombstoneQuotes,
+      insertedCategories: insertedCategories,
+      updatedCategories: updatedCategories,
+      skippedCategories: skippedCategories,
+      errors: errors,
+      startTime: startTime,
+      endTime: DateTime.now(),
+      sourceDevice: sourceDevice,
+      changedQuoteIds: changedQuoteIds,
+      deletedQuoteIds: deletedQuoteIds,
+    );
   }
 }

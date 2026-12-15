@@ -113,6 +113,58 @@ class AssistantDataSyncService {
     );
   }
 
+  /// 当前本机是否开启 Thoughter 长期记忆。
+  bool get isMemoryEnabled => _agentMemoryService.isEnabled;
+
+  /// 读取对话域当前单调变更水位。
+  Future<int> getCurrentChatSyncWatermark() =>
+      _chatSessionService.getCurrentChatSyncWatermark();
+
+  /// 读取长期记忆域当前单调变更水位（关闭记忆时返回 0 且不打开记忆库）。
+  Future<int> getCurrentMemorySyncWatermark() =>
+      _agentMemoryService.getCurrentMemorySyncWatermark();
+
+  /// 仅导出水位严格大于 [sinceSeq] 的对话域增量段。
+  Future<({Map<String, dynamic> section, int watermark})?> exportChatDeltaSince(
+    int sinceSeq, {
+    CancelToken? cancelToken,
+  }) =>
+      _chatSessionService.exportChatDeltaSince(
+        sinceSeq,
+        cancelToken: cancelToken,
+      );
+
+  /// 仅导出水位严格大于 [sinceSeq] 的长期记忆增量段（记忆关闭时返回 `null`）。
+  Future<({Map<String, dynamic> section, int watermark})?>
+      exportMemoryDeltaSince(
+    int sinceSeq, {
+    CancelToken? cancelToken,
+  }) =>
+          _agentMemoryService.exportMemoryDeltaSince(
+            sinceSeq,
+            cancelToken: cancelToken,
+          );
+
+  /// 导出完整的 `chat` 段（不含内联消息时仅包含会话、墓碑及外部分片描述符）。
+  Future<void> exportChatSectionStreaming(
+    IOSink sink, {
+    CancelToken? cancelToken,
+    bool includeInlineMessages = true,
+    List<ChatMessageShardDescriptor>? messageShards,
+  }) =>
+      _chatSessionService.exportChatSectionStreaming(
+        sink,
+        cancelToken: cancelToken,
+        includeInlineMessages: includeInlineMessages,
+        messageShards: messageShards,
+      );
+
+  /// 开启记忆时导出完整的 `agent_memory` JSON 字符串；关闭时返回 `null`。
+  Future<String?> encodeMemorySectionIfEnabled({CancelToken? cancelToken}) =>
+      _agentMemoryService.encodeMemorySectionIfEnabled(
+        cancelToken: cancelToken,
+      );
+
   /// 按固定顺序合并载荷中的 `chat` 与 `agent_memory` 段。
   ///
   /// - [throwOnError] 为 `false`（默认，用于手动合并备份与 LocalSend 同步）时，

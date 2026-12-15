@@ -115,10 +115,11 @@ class SchemaRepairAdapter {
     Database database,
   ) async {
     final masterRows = await database.rawQuery(
-      "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index')",
+      "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index', 'trigger')",
     );
     final tables = <String>{};
     final indexes = <String>{};
+    final triggers = <String>{};
     for (final row in masterRows) {
       final type = row['type'] as String?;
       final name = row['name'] as String?;
@@ -127,6 +128,8 @@ class SchemaRepairAdapter {
         tables.add(name);
       } else if (type == 'index') {
         indexes.add(name);
+      } else if (type == 'trigger') {
+        triggers.add(name);
       }
     }
 
@@ -134,6 +137,10 @@ class SchemaRepairAdapter {
       return null;
     }
     if (!DatabaseSchemaDefinitions.requiredIndexNames.every(indexes.contains)) {
+      return null;
+    }
+    if (!DatabaseSchemaDefinitions.requiredTriggerNames
+        .every(triggers.contains)) {
       return null;
     }
     if (DatabaseSchemaDefinitions.retiredIndexNames.any(indexes.contains)) {
@@ -240,6 +247,7 @@ class SchemaRepairAdapter {
     await _definitions.ensureQuoteTagsTable(executor);
     await _definitions.ensureQuoteTombstonesTable(executor);
     await _definitions.ensureMediaReferencesTable(executor);
+    await _definitions.ensureSyncChangeLogTable(executor);
     return quoteColumns.contains('tag_ids');
   }
 }
@@ -626,6 +634,7 @@ class SchemaDataBackfillAdapter {
 
   Future<void> cleanupLegacyTagIdsColumn(Database database) async {
     await _legacyTags.cleanup(database);
+    await _definitions.ensureSyncChangeLogTable(database);
   }
 
   /// 检测 `ext_attributes` 中已晋升为正式物理列的同名字段，将其无缝回填到对应正式列，

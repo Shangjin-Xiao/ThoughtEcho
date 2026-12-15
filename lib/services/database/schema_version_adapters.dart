@@ -210,6 +210,11 @@ class SchemaVersionAdapters {
       description: 'replace idx_quotes_is_deleted with partial trash index',
       apply: _upgradeToV24,
     ),
+    SchemaVersionAdapter(
+      version: 25,
+      description: 'add quotes cursor index and monotonic sync_change_log',
+      apply: _upgradeToV25,
+    ),
   ];
 
   Future<void> _upgradeToV2(Transaction transaction) => transaction.execute(
@@ -486,6 +491,15 @@ class SchemaVersionAdapters {
     await transaction.execute(
       DatabaseSchemaDefinitions.trashDeletedAtIndexSql,
     );
+  }
+
+  Future<void> _upgradeToV25(Transaction transaction) async {
+    await transaction.execute(
+      DatabaseSchemaDefinitions.quotesDateIdIndexSql,
+    );
+    await _definitions.ensureQuoteTagsTable(transaction);
+    await _definitions.ensureQuoteTombstonesTable(transaction);
+    await _definitions.ensureSyncChangeLogTable(transaction);
   }
 
   Future<bool> _hasColumn(

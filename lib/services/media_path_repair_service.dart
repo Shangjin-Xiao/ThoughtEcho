@@ -219,6 +219,125 @@ class MediaPathRepairService {
       errors: errors,
     );
   }
+
+  /// 仅对指定变更子集 [quoteIds] 执行媒体路径重定基与媒体引用同步，避免同步后全表扫描。
+  static Future<MediaPathRepairReport> repairQuotesByIds({
+    Database? database,
+    required Iterable<String> quoteIds,
+    String? appPath,
+  }) async {
+    final uniqueIds =
+        quoteIds.where((id) => id.isNotEmpty).toSet().toList(growable: false);
+    if (uniqueIds.isEmpty) {
+      return const MediaPathRepairReport.skipped();
+    }
+
+    final db = database ?? DatabaseService().database;
+    final basePath =
+        p.normalize(appPath ?? (await getApplicationDocumentsDirectory()).path);
+
+    int scanned = 0;
+    int repaired = 0;
+    final errors = <String>[];
+    const int chunkSize = 400;
+
+    try {
+      for (var i = 0; i < uniqueIds.length; i += chunkSize) {
+        final end = (i + chunkSize < uniqueIds.length)
+            ? i + chunkSize
+            : uniqueIds.length;
+        final chunk = uniqueIds.sublist(i, end);
+        final placeholders = List.filled(chunk.length, '?').join(',');
+        final rows = await db.rawQuery(
+          'SELECT id, content, date, delta_content FROM quotes '
+          "WHERE id IN ($placeholders) AND delta_content IS NOT NULL "
+          "AND delta_content LIKE '%media%'",
+          chunk,
+        );
+        if (rows.isEmpty) continue;
+
+        final updates = <String, String>{};
+        final repairedQuotes = <Quote>[];
+        for (final row in rows) {
+          scanned++;
+          final id = row['id'] as String?;
+          final deltaContent = row['delta_content'] as String?;
+          if (id == null || deltaContent == null || deltaContent.isEmpty) {
+            continue;
+          }
+          try {
+            final result = MediaPathResolver.rebaseDelta(
+              json.decode(deltaContent),
+              basePath,
+            );
+            if (!result.changed) continue;
+            final rebasedDelta = json.encode(result.delta);
+            updates[id] = rebasedDelta;
+            repairedQuotes.add(
+              Quote(
+                id: id,
+                content: (row['content'] as String?) ?? '',
+                date: (row['date'] as String?) ?? '',
+                deltaContent: rebasedDelta,
+              ),
+            );
+          } catch (e) {
+            errors.add('笔记 $id 媒体路径修复失败: $e');
+            logWarning('笔记 $id 媒体路径修复失败: $e', source: 'MediaPathRepairService');
+          }
+        }
+
+        if (updates.isNotEmpty) {
+          try {
+            await db.transaction((txn) async {
+              final batch = txn.batch();
+              for (final entry in updates.entries) {
+                batch.update(
+                  'quotes',
+                  {'delta_content': entry.value},
+                  where: 'id = ?',
+                  whereArgs: [entry.key],
+                );
+              }
+              await batch.commit(noResult: true);
+              for (final quote in repairedQuotes) {
+                final rebuilt = await MediaReferenceService
+                    .syncQuoteMediaReferencesWithTransaction(
+                  txn,
+                  quote,
+                  cachedAppPath: basePath,
+                );
+                if (!rebuilt) {
+                  throw _MediaReferenceRebuildFailure(quote.id ?? '(未知ID)');
+                }
+              }
+            });
+            repaired += updates.length;
+          } on _MediaReferenceRebuildFailure catch (e) {
+            errors.add('笔记 ${e.quoteId} 媒体引用重建失败，本批修复已回滚');
+            logWarning(
+              '笔记 ${e.quoteId} 媒体引用重建失败，本批 ${updates.length} 条修复已回滚',
+              source: 'MediaPathRepairService',
+            );
+          }
+        }
+      }
+    } catch (e, stack) {
+      errors.add('差量媒体路径修复失败: $e');
+      logError(
+        '差量媒体路径修复失败',
+        error: e,
+        stackTrace: stack,
+        source: 'MediaPathRepairService',
+      );
+    }
+
+    return MediaPathRepairReport(
+      scanned: scanned,
+      repaired: repaired,
+      errors: errors,
+    );
+  }
 }
 
 /// 媒体引用重建失败的内部信号，用于回滚当前批次的 Delta 改写。

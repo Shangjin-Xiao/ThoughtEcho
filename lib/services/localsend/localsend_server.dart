@@ -53,6 +53,8 @@ class LocalSendServer {
   void Function(String sessionId)? _onSessionFailed;
   void Function(String intentId)? _onIntentSuperseded;
   Future<MediaSyncManifest> Function()? _onMediaManifestRequested;
+  Future<Map<String, dynamic>?> Function(String? senderFingerprint)?
+      _onSyncWatermarksRequested;
   void Function(
     String sessionId,
     String? senderIp,
@@ -142,6 +144,8 @@ class LocalSendServer {
         onApprovalNeeded,
     void Function(String sessionId)? onApprovalCancelled,
     Future<MediaSyncManifest> Function()? onMediaManifestRequested,
+    Future<Map<String, dynamic>?> Function(String? senderFingerprint)?
+        onSyncWatermarksRequested,
     void Function(
       String sessionId,
       String? senderIp,
@@ -165,6 +169,7 @@ class LocalSendServer {
     _onSessionFailed = onSessionFailed;
     _onIntentSuperseded = onIntentSuperseded;
     _onMediaManifestRequested = onMediaManifestRequested;
+    _onSyncWatermarksRequested = onSyncWatermarksRequested;
     _onSenderInfoReceived = onSenderInfoReceived;
     _activeIntent = null;
     clearPeerReservation();
@@ -541,19 +546,35 @@ class LocalSendServer {
                   );
                 }
               }
+              Map<String, dynamic>? peerWatermarks;
+              if (approved && _onSyncWatermarksRequested != null) {
+                try {
+                  peerWatermarks =
+                      await _onSyncWatermarksRequested!(senderFingerprint);
+                } catch (e) {
+                  logWarning(
+                    'sync_watermarks_lookup_failed error=$e',
+                    source: 'LocalSend',
+                  );
+                }
+              }
               if (currentIntent.superseded ||
                   _cancelledIntentIps[tempId] == senderIp) {
                 _cancelledIntentIps.remove(tempId);
                 approved = false;
                 mediaManifest = null;
+                peerWatermarks = null;
                 if (!currentIntent.superseded && _reservedIntentId == tempId) {
                   clearPeerReservation();
                 }
               }
               responseData = {
                 'approved': approved,
+                if (approved) 'supportsShardedSync': true,
                 if (approved && mediaManifest != null)
                   'mediaManifest': mediaManifest.toJson(),
+                if (approved && peerWatermarks != null)
+                  'peerWatermarks': peerWatermarks,
               };
             } finally {
               if (identical(_activeIntent, currentIntent)) {

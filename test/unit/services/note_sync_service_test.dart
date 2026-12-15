@@ -29,6 +29,7 @@ import 'package:thoughtecho/services/localsend/models/device.dart';
 import 'package:thoughtecho/services/media_sync_manifest.dart';
 import 'package:thoughtecho/services/note_sync_service.dart';
 import 'package:thoughtecho/services/settings_service.dart';
+import 'package:thoughtecho/services/sync_change_log_service.dart';
 
 import '../../test_harness.dart';
 
@@ -90,6 +91,29 @@ class _StubExportBackupService implements BackupService {
     await File(outPath).writeAsBytes(zipBytes, flush: true);
     onProgress?.call(100, 100);
     return outPath;
+  }
+
+  @override
+  Future<({String filePath, ThreeDomainWatermarks watermarks, bool isDelta})>
+      exportIncrementalOrShardedSyncPackage({
+    required bool includeMediaFiles,
+    MediaSyncManifest? receiverMediaManifest,
+    ThreeDomainWatermarks? sinceWatermarks,
+    bool supportsShardedSync = true,
+    Function(int current, int total)? onProgress,
+    lfm.CancelToken? cancelToken,
+  }) async {
+    final path = await exportAllData(
+      includeMediaFiles: includeMediaFiles,
+      receiverMediaManifest: receiverMediaManifest,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
+    return (
+      filePath: path,
+      watermarks: const ThreeDomainWatermarks(),
+      isDelta: false,
+    );
   }
 
   @override

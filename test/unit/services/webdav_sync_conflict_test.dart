@@ -103,13 +103,16 @@ void main() {
       Archive()
         ..addFile(ArchiveFile('backup_data.json', jsonBytes.length, jsonBytes)),
     );
-    List<int>? uploadedZip;
+    final uploadedBaselines = <String, List<int>>{};
+    List<int>? uploadedManifest;
+    var legacyOverwriteCount = 0;
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     server.listen((request) async {
       final body = await request.fold<List<int>>([], (a, b) => a..addAll(b));
       final response = request.response;
-      if (request.uri.path.endsWith('thoughtecho_sync.zip')) {
+      final reqPath = request.uri.path;
+      if (reqPath.endsWith('thoughtecho_sync.zip')) {
         switch (request.method) {
           case 'PROPFIND':
             response.statusCode = 207;
@@ -123,13 +126,44 @@ void main() {
           case 'GET':
             response.add(remoteZip);
           case 'PUT':
-            uploadedZip = body;
+            legacyOverwriteCount++;
             response.statusCode = 204;
           default:
             response.statusCode = 405;
         }
+      } else if (reqPath.endsWith('sync_manifest.json')) {
+        switch (request.method) {
+          case 'PROPFIND':
+            if (uploadedManifest == null) {
+              response.statusCode = 404;
+            } else {
+              response.statusCode = 207;
+              response.write('''
+<d:multistatus xmlns:d="DAV:"><d:response>
+<d:href>/dav/thoughtecho/sync_manifest.json</d:href>
+<d:propstat><d:prop><d:getetag>"manifest-rev-1"</d:getetag>
+<d:getcontentlength>${uploadedManifest!.length}</d:getcontentlength>
+</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+</d:response></d:multistatus>''');
+            }
+          case 'GET':
+            if (uploadedManifest == null) {
+              response.statusCode = 404;
+            } else {
+              response.add(uploadedManifest!);
+            }
+          case 'PUT':
+            uploadedManifest = body;
+            response.headers.set('etag', '"manifest-rev-1"');
+            response.statusCode = 204;
+          default:
+            response.statusCode = 405;
+        }
+      } else if (reqPath.contains('/baselines/') && request.method == 'PUT') {
+        uploadedBaselines[reqPath] = body;
+        response.statusCode = 204;
       } else {
-        // All requests here are directory existence checks. Media is skipped.
+        // Directory existence checks. Media is skipped.
         response.statusCode = 207;
       }
       await response.close();
@@ -177,12 +211,22 @@ void main() {
         .query('quotes', where: 'id IN (?, ?)', whereArgs: ['q1', 'q2']);
     expect(originals.map((q) => q['content']),
         unorderedEquals(['Remote q1', 'Remote q2']));
-    // Confirm the persisted result also reaches the outgoing sync package.
-    expect(uploadedZip, isNotNull);
-    final uploadedData =
-        WebDAVSyncService.decodeAndValidateRemoteSyncZipForTesting(
-            uploadedZip!);
-    expect(uploadedData['quotes'] as List, hasLength(5));
+    // 旧版快照保持只读不被覆写，且冲突隔离后的 5 条笔记完整写入基线分片。
+    expect(legacyOverwriteCount, 0);
+    expect(uploadedManifest, isNotNull);
+    final notesShards = uploadedBaselines.entries
+        .where((e) => e.key.contains('notes_shard_'))
+        .toList();
+    expect(notesShards, isNotEmpty);
+    final uploadedQuotes = <dynamic>[];
+    for (final shard in notesShards) {
+      final decoded =
+          WebDAVSyncService.decodeAndValidateRemoteSyncZipForTesting(
+        shard.value,
+      );
+      uploadedQuotes.addAll(decoded['quotes'] as List);
+    }
+    expect(uploadedQuotes, hasLength(5));
   });
 }
 

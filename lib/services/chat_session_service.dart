@@ -42,12 +42,13 @@ class ChatSessionService extends ChangeNotifier {
   bool _hasOffsetlessMessageTimestamps = false;
   bool _offsetlessFlagInitialized = false;
 
-  static const int _schemaVersion = 4;
+  static const int _schemaVersion = 5;
   static const int schemaVersion = _schemaVersion;
   static const String _legacyMainDbMigrationKey =
       'legacy_main_db_chat_migration_complete';
   static const String _chatSchemaV3StateKey = 'chat_schema_v3_state';
-  static const String _chatSchemaStateKey = 'chat_schema_v4_state';
+  static const String _chatSchemaV4StateKey = 'chat_schema_v4_state';
+  static const String _chatSchemaStateKey = 'chat_schema_v5_state';
   static const Duration _emptySessionCleanupInterval = Duration(minutes: 1);
   static final Expando<bool> _schemaVerifiedConnections =
       Expando<bool>('ChatSchemaVerified');
@@ -389,8 +390,11 @@ class ChatSessionService extends ChangeNotifier {
           await _ensureChatSchema(db);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
-          if (oldVersion == 3 && newVersion == _schemaVersion) {
+          if (oldVersion == 4 && newVersion == _schemaVersion) {
+            await _upgradeChatSchemaV4ToV5(db);
+          } else if (oldVersion == 3 && newVersion == _schemaVersion) {
             await _upgradeChatSchemaV3ToV4(db);
+            await _upgradeChatSchemaV4ToV5(db);
           } else {
             await _ensureChatSchema(db, forceFullCheck: true);
           }
@@ -452,9 +456,11 @@ class ChatSessionService extends ChangeNotifier {
     'table:chat_messages',
     'table:chat_metadata',
     'table:chat_tombstones',
+    'table:chat_sync_change_log',
     'index:idx_chat_sessions_last_active',
     'index:idx_chat_messages_content',
     'index:idx_chat_messages_session_created',
+    'index:idx_chat_messages_created_id',
     'index:idx_chat_sessions_pinned_active',
     'index:idx_chat_sessions_type_active',
     'index:idx_chat_sessions_note_active',
@@ -480,6 +486,116 @@ class ChatSessionService extends ChangeNotifier {
       }
     }
     await _ensureChatSchema(db, forceFullCheck: true);
+  }
+
+  /// v4 存量库增量升级至 v5：补建 `(created_at, id)` 游标索引及 `chat_sync_change_log`
+  /// 单调变更水位表与触发器，不触发历史数据全表扫描。
+  Future<void> _upgradeChatSchemaV4ToV5(Database db) async {
+    final tables = await db.rawQuery('''
+      SELECT name
+      FROM sqlite_master
+      WHERE type = 'table'
+        AND name IN ('chat_sessions', 'chat_messages', 'chat_metadata', 'chat_tombstones')
+    ''');
+    if (tables.length == 4) {
+      await _ensureChatIndexesV4(db);
+      await _ensureChatSyncChangeLogV5(db);
+      if (await _tryFastVerifyOrIncrementalChatSchema(
+        db,
+        stateKey: _chatSchemaV4StateKey,
+      )) {
+        _schemaVerifiedConnections[db] = true;
+        return;
+      }
+    }
+    await _ensureChatSchema(db, forceFullCheck: true);
+  }
+
+  /// 幂等创建 Schema v5 游标索引与对话域单调变更水位表/触发器。
+  Future<void> _ensureChatSyncChangeLogV5(DatabaseExecutor db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_chat_messages_created_id '
+      'ON chat_messages(created_at ASC, id ASC)',
+    );
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS chat_sync_change_log(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        op TEXT NOT NULL,
+        changed_at TEXT NOT NULL,
+        UNIQUE(entity_type, entity_id)
+      )
+    ''');
+    const triggers = <String>[
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_chat_sessions_insert
+      AFTER INSERT ON chat_sessions
+      BEGIN
+        INSERT OR REPLACE INTO chat_sync_change_log(entity_type, entity_id, op, changed_at)
+        VALUES ('session', NEW.id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_chat_sessions_update
+      AFTER UPDATE ON chat_sessions
+      BEGIN
+        INSERT OR REPLACE INTO chat_sync_change_log(entity_type, entity_id, op, changed_at)
+        VALUES ('session', NEW.id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_chat_sessions_delete
+      AFTER DELETE ON chat_sessions
+      BEGIN
+        INSERT OR REPLACE INTO chat_sync_change_log(entity_type, entity_id, op, changed_at)
+        VALUES ('session', OLD.id, 'delete', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_chat_messages_insert
+      AFTER INSERT ON chat_messages
+      BEGIN
+        INSERT OR REPLACE INTO chat_sync_change_log(entity_type, entity_id, op, changed_at)
+        VALUES ('message', NEW.id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_chat_messages_update
+      AFTER UPDATE ON chat_messages
+      BEGIN
+        INSERT OR REPLACE INTO chat_sync_change_log(entity_type, entity_id, op, changed_at)
+        VALUES ('message', NEW.id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_chat_messages_delete
+      AFTER DELETE ON chat_messages
+      BEGIN
+        INSERT OR REPLACE INTO chat_sync_change_log(entity_type, entity_id, op, changed_at)
+        VALUES ('message', OLD.id, 'delete', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_chat_tombstones_insert
+      AFTER INSERT ON chat_tombstones
+      BEGIN
+        INSERT OR REPLACE INTO chat_sync_change_log(entity_type, entity_id, op, changed_at)
+        VALUES ('tombstone', NEW.entity_type || ':' || NEW.entity_id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+      '''
+      CREATE TRIGGER IF NOT EXISTS trg_sync_chat_tombstones_update
+      AFTER UPDATE ON chat_tombstones
+      BEGIN
+        INSERT OR REPLACE INTO chat_sync_change_log(entity_type, entity_id, op, changed_at)
+        VALUES ('tombstone', NEW.entity_type || ':' || NEW.entity_id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+      END
+      ''',
+    ];
+    for (final stmt in triggers) {
+      await db.execute(stmt);
+    }
   }
 
   /// 幂等创建 Schema v4 复合索引与保留索引，并移除已被最左前缀完全覆盖的冗余单列索引。
@@ -524,11 +640,12 @@ class ChatSessionService extends ChangeNotifier {
       final objects = await db.rawQuery('''
         SELECT type, name
         FROM sqlite_master
-        WHERE (type = 'table' AND name IN ('chat_sessions', 'chat_messages', 'chat_metadata', 'chat_tombstones'))
+        WHERE (type = 'table' AND name IN ('chat_sessions', 'chat_messages', 'chat_metadata', 'chat_tombstones', 'chat_sync_change_log'))
            OR (type = 'index' AND name IN (
              'idx_chat_sessions_last_active',
              'idx_chat_messages_content',
              'idx_chat_messages_session_created',
+             'idx_chat_messages_created_id',
              'idx_chat_sessions_pinned_active',
              'idx_chat_sessions_type_active',
              'idx_chat_sessions_note_active'
@@ -936,6 +1053,7 @@ class ChatSessionService extends ChangeNotifier {
     ''');
 
     await _ensureChatIndexesV4(db);
+    await _ensureChatSyncChangeLogV5(db);
 
     await _refreshOffsetlessTimestampFlag(db);
     await _persistChatSchemaState(db);

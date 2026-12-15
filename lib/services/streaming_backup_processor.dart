@@ -158,15 +158,128 @@ class StreamingBackupProcessor {
     }
   }
 
+  static const String shardedManifestEntryName = 'backup_manifest.json';
+  static final RegExp shardedEntryNamePattern = RegExp(
+    r'^backup_shard_\d+\.json$',
+  );
+
+  /// 判断 ZIP 文件是否为多条目分片同步包（含 `backup_manifest.json`）。
+  static Future<bool> isShardedZip(String filePath) async {
+    try {
+      return await Isolate.run(() => _zipContainsShardedManifest(filePath));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 在后台 Isolate 读取并校验多条目分片同步包的 `backup_manifest.json`。
+  static Future<Map<String, dynamic>> readShardedZipManifest(
+    String filePath,
+  ) async {
+    return Isolate.run(() => _decodeShardedManifestSync(filePath));
+  }
+
+  /// 在后台 Isolate 独立解压并解码多条目分片同步包中的单个分片条目（受 32 MiB 单片上限约束）。
+  static Future<Map<String, dynamic>> decodeShardedZipEntry(
+    String filePath,
+    String entryName,
+  ) async {
+    return Isolate.run(() => _decodeShardedEntrySync(filePath, entryName));
+  }
+
+  static bool _isShardedMetadataOrShardEntry(String posixName) {
+    return posixName == shardedManifestEntryName ||
+        posixName.endsWith('/$shardedManifestEntryName') ||
+        shardedEntryNamePattern.hasMatch(posixName) ||
+        shardedEntryNamePattern.hasMatch(p.posix.basename(posixName));
+  }
+
+  static ZipFile? _findShardedManifestFile(List<ZipFile> archive) {
+    for (final file in archive) {
+      final posixName = PathSecurityUtils.sanitizeZipEntryName(file.filename);
+      if (posixName == shardedManifestEntryName ||
+          posixName.endsWith('/$shardedManifestEntryName')) {
+        return file;
+      }
+    }
+    return null;
+  }
+
+  static ZipFile? _findNamedZipEntry(List<ZipFile> archive, String entryName) {
+    final normalizedTarget = PathSecurityUtils.sanitizeZipEntryName(entryName);
+    for (final file in archive) {
+      final posixName = PathSecurityUtils.sanitizeZipEntryName(file.filename);
+      if (posixName == normalizedTarget ||
+          p.posix.basename(posixName) == normalizedTarget) {
+        return file;
+      }
+    }
+    return null;
+  }
+
+  static bool _zipContainsShardedManifest(String filePath) {
+    final inputStream = InputFileStream(filePath);
+    try {
+      final archive = _readZipFiles(inputStream);
+      final manifestFile = _findShardedManifestFile(archive);
+      if (manifestFile == null ||
+          manifestFile.uncompressedSize > _BackupJsonOutput.maxBytes) {
+        return false;
+      }
+      return true;
+    } finally {
+      inputStream.closeSync();
+    }
+  }
+
+  static Map<String, dynamic> _decodeShardedManifestSync(String filePath) {
+    final inputStream = InputFileStream(filePath);
+    try {
+      final archive = _readZipFiles(inputStream);
+      final manifestFile = _findShardedManifestFile(archive);
+      if (manifestFile == null) {
+        throw Exception('分片备份缺少 $shardedManifestEntryName');
+      }
+      return _decodeZipJson(manifestFile);
+    } finally {
+      inputStream.closeSync();
+    }
+  }
+
+  static Map<String, dynamic> _decodeShardedEntrySync(
+    String filePath,
+    String entryName,
+  ) {
+    if (!shardedEntryNamePattern.hasMatch(entryName)) {
+      throw FormatException('非法的分片条目名: $entryName');
+    }
+    final inputStream = InputFileStream(filePath);
+    try {
+      final archive = _readZipFiles(inputStream);
+      final entryFile = _findNamedZipEntry(archive, entryName);
+      if (entryFile == null) {
+        throw Exception('分片备份缺少条目: $entryName');
+      }
+      return _decodeZipJson(entryFile);
+    } finally {
+      inputStream.closeSync();
+    }
+  }
+
   static void _extractZipMediaOnly(String filePath, String appDirectoryPath) {
     final inputStream = InputFileStream(filePath);
     try {
       final archive = _readZipFiles(inputStream);
       final dataFile = _findBackupDataFile(archive);
-      if (dataFile == null) {
+      final manifestFile = _findShardedManifestFile(archive);
+      if (dataFile == null && manifestFile == null) {
         throw Exception('备份文件中未找到数据文件 (backup_data.json 或 data.json)');
       }
-      _extractArchiveMediaFiles(archive, dataFile.filename, appDirectoryPath);
+      _extractArchiveMediaFiles(
+        archive,
+        dataFile?.filename ?? manifestFile!.filename,
+        appDirectoryPath,
+      );
     } finally {
       inputStream.closeSync();
     }
@@ -197,6 +310,9 @@ class StreamingBackupProcessor {
 
       try {
         final posixName = PathSecurityUtils.sanitizeZipEntryName(file.filename);
+        if (_isShardedMetadataOrShardEntry(posixName)) {
+          continue;
+        }
         final platformRelativePath = posixName.replaceAll('/', p.separator);
         final safeRelativePath = _normalizeSafeMediaPath(platformRelativePath);
         if (safeRelativePath == null) continue;
@@ -403,7 +519,8 @@ class StreamingBackupProcessor {
   static bool _zipContainsBackupData(String filePath) {
     final inputStream = InputFileStream(filePath);
     try {
-      return _readZipFiles(inputStream).any(
+      final archive = _readZipFiles(inputStream);
+      final hasSingleData = archive.any(
         (file) {
           final posixName =
               PathSecurityUtils.sanitizeZipEntryName(file.filename);
@@ -414,6 +531,30 @@ class StreamingBackupProcessor {
                   posixName.endsWith('/data.json'));
         },
       );
+      if (hasSingleData) return true;
+
+      // 多条目分片同步包：校验清单与每个分片均存在且各自不超过 32 MiB 解压上限
+      final manifestFile = _findShardedManifestFile(archive);
+      if (manifestFile == null ||
+          manifestFile.uncompressedSize > _BackupJsonOutput.maxBytes) {
+        return false;
+      }
+      final manifest = _decodeZipJson(manifestFile);
+      final shards = manifest['shards'];
+      if (shards is! List || shards.isEmpty) {
+        return false;
+      }
+      for (final item in shards) {
+        if (item is! Map) return false;
+        final entryName = item['entry']?.toString() ?? '';
+        if (!shardedEntryNamePattern.hasMatch(entryName)) return false;
+        final entryFile = _findNamedZipEntry(archive, entryName);
+        if (entryFile == null ||
+            entryFile.uncompressedSize > _BackupJsonOutput.maxBytes) {
+          return false;
+        }
+      }
+      return true;
     } finally {
       inputStream.closeSync();
     }

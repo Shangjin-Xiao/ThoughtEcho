@@ -2251,6 +2251,35 @@ extension AgentMemorySyncExtension on AgentMemoryService {
     });
   }
 
+  /// 读取长期记忆域当前单调变更水位；长期记忆关闭时返回 0 且不打开记忆库。
+  Future<int> getCurrentMemorySyncWatermark() async {
+    if (!isEnabled) return 0;
+    final db = await _db;
+    final rows = await db.rawQuery(
+      'SELECT COALESCE(MAX(seq), 0) AS max_seq '
+      'FROM ${AgentMemoryService.syncChangeLogTable}',
+    );
+    if (rows.isEmpty) return 0;
+    final raw = rows.first['max_seq'];
+    return raw is int ? raw : int.tryParse(raw?.toString() ?? '') ?? 0;
+  }
+
+  /// 仅当长期记忆开启且存在水位大于 [sinceSeq] 的变更时导出记忆增量载荷；否则返回 `null`。
+  Future<({Map<String, dynamic> section, int watermark})?>
+      exportMemoryDeltaSince(
+    int sinceSeq, {
+    CancelToken? cancelToken,
+  }) async {
+    if (!isEnabled) return null;
+    final currentSeq = await getCurrentMemorySyncWatermark();
+    if (currentSeq <= sinceSeq) return null;
+    final payload = await _buildGuardedExportMemoryPayload(
+      cancelToken: cancelToken,
+    );
+    if (payload == null) return null;
+    return (section: payload, watermark: currentSeq);
+  }
+
   /// 将远端 `agent_memory` 段按 LWW + 墓碑 + `cleared_at` 屏障 + 确定性收敛合入本地。
   Future<MemoryMergeStats> mergeMemorySection(
     Object? rawSection, {

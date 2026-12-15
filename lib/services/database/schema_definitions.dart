@@ -2,7 +2,7 @@ part of '../database_schema_manager.dart';
 
 /// The authoritative SQL definitions for the current main notes schema.
 class DatabaseSchemaDefinitions {
-  static const int schemaVersion = 24;
+  static const int schemaVersion = 25;
 
   static const String poiNameColumn = 'poi_name';
   static const String extAttributesColumn = 'ext_attributes';
@@ -12,6 +12,9 @@ class DatabaseSchemaDefinitions {
   static const String trashDeletedAtIndexSql =
       'CREATE INDEX IF NOT EXISTS idx_quotes_trash_deleted_at '
       'ON quotes(deleted_at DESC) WHERE is_deleted = 1';
+  static const String quotesDateIdIndexSql =
+      'CREATE INDEX IF NOT EXISTS idx_quotes_date_id '
+      'ON quotes(date DESC, id DESC)';
 
   static const Set<String> requiredTables = <String>{
     'quotes',
@@ -19,6 +22,7 @@ class DatabaseSchemaDefinitions {
     'quote_tags',
     'quote_tombstones',
     'media_references',
+    'sync_change_log',
   };
 
   static const Map<String, String> repairableQuoteColumns = <String, String>{
@@ -66,6 +70,7 @@ class DatabaseSchemaDefinitions {
     'CREATE INDEX IF NOT EXISTS idx_quotes_poi_name ON quotes(poi_name)',
     'CREATE INDEX IF NOT EXISTS idx_quotes_coordinates ON quotes(latitude, longitude)',
     sentimentNonEmptyIndexSql,
+    quotesDateIdIndexSql,
   ];
 
   static const List<String> requiredIndexNames = <String>[
@@ -83,6 +88,7 @@ class DatabaseSchemaDefinitions {
     'idx_quotes_poi_name',
     'idx_quotes_coordinates',
     'idx_quotes_sentiment_nonempty',
+    'idx_quotes_date_id',
     'idx_categories_last_modified',
     'idx_quote_tags_quote_id',
     'idx_quote_tags_composite',
@@ -152,6 +158,117 @@ class DatabaseSchemaDefinitions {
     )
   ''';
 
+  static const String syncChangeLogTableSql = '''
+    CREATE TABLE IF NOT EXISTS sync_change_log(
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      op TEXT NOT NULL,
+      changed_at TEXT NOT NULL,
+      UNIQUE(entity_type, entity_id)
+    )
+  ''';
+
+  static const List<String> requiredTriggerNames = <String>[
+    'trg_sync_quotes_insert',
+    'trg_sync_quotes_update',
+    'trg_sync_quotes_delete',
+    'trg_sync_categories_insert',
+    'trg_sync_categories_update',
+    'trg_sync_categories_delete',
+    'trg_sync_quote_tags_insert',
+    'trg_sync_quote_tags_delete',
+    'trg_sync_quote_tombstones_insert',
+    'trg_sync_quote_tombstones_update',
+  ];
+
+  static const List<String> syncChangeLogTriggerStatements = <String>[
+    '''
+    CREATE TRIGGER IF NOT EXISTS trg_sync_quotes_insert
+    AFTER INSERT ON quotes
+    BEGIN
+      INSERT OR REPLACE INTO sync_change_log(entity_type, entity_id, op, changed_at)
+      VALUES ('quote', NEW.id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+    END
+    ''',
+    '''
+    CREATE TRIGGER IF NOT EXISTS trg_sync_quotes_update
+    AFTER UPDATE ON quotes
+    BEGIN
+      INSERT OR REPLACE INTO sync_change_log(entity_type, entity_id, op, changed_at)
+      VALUES ('quote', NEW.id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+    END
+    ''',
+    '''
+    CREATE TRIGGER IF NOT EXISTS trg_sync_quotes_delete
+    AFTER DELETE ON quotes
+    BEGIN
+      INSERT OR REPLACE INTO sync_change_log(entity_type, entity_id, op, changed_at)
+      VALUES ('quote', OLD.id, 'delete', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+    END
+    ''',
+    '''
+    CREATE TRIGGER IF NOT EXISTS trg_sync_categories_insert
+    AFTER INSERT ON categories
+    BEGIN
+      INSERT OR REPLACE INTO sync_change_log(entity_type, entity_id, op, changed_at)
+      VALUES ('category', NEW.id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+    END
+    ''',
+    '''
+    CREATE TRIGGER IF NOT EXISTS trg_sync_categories_update
+    AFTER UPDATE ON categories
+    BEGIN
+      INSERT OR REPLACE INTO sync_change_log(entity_type, entity_id, op, changed_at)
+      VALUES ('category', NEW.id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+    END
+    ''',
+    '''
+    CREATE TRIGGER IF NOT EXISTS trg_sync_categories_delete
+    AFTER DELETE ON categories
+    BEGIN
+      INSERT OR REPLACE INTO sync_change_log(entity_type, entity_id, op, changed_at)
+      VALUES ('category', OLD.id, 'delete', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+    END
+    ''',
+    '''
+    CREATE TRIGGER IF NOT EXISTS trg_sync_quote_tags_insert
+    AFTER INSERT ON quote_tags
+    BEGIN
+      INSERT OR REPLACE INTO sync_change_log(entity_type, entity_id, op, changed_at)
+      VALUES ('quote', NEW.quote_id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+    END
+    ''',
+    '''
+    CREATE TRIGGER IF NOT EXISTS trg_sync_quote_tags_delete
+    AFTER DELETE ON quote_tags
+    WHEN NOT EXISTS (
+      SELECT 1 FROM sync_change_log
+      WHERE entity_type = 'quote' AND entity_id = OLD.quote_id AND op = 'delete'
+    )
+    BEGIN
+      INSERT OR REPLACE INTO sync_change_log(entity_type, entity_id, op, changed_at)
+      VALUES ('quote', OLD.quote_id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+    END
+    ''',
+    '''
+    CREATE TRIGGER IF NOT EXISTS trg_sync_quote_tombstones_insert
+    AFTER INSERT ON quote_tombstones
+    BEGIN
+      INSERT OR REPLACE INTO sync_change_log(entity_type, entity_id, op, changed_at)
+      VALUES ('tombstone', NEW.quote_id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+    END
+    ''',
+    '''
+    CREATE TRIGGER IF NOT EXISTS trg_sync_quote_tombstones_update
+    AFTER UPDATE ON quote_tombstones
+    BEGIN
+      INSERT OR REPLACE INTO sync_change_log(entity_type, entity_id, op, changed_at)
+      VALUES ('tombstone', NEW.quote_id, 'upsert', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+    END
+    ''',
+  ];
+
   Future<void> createCurrentSchema(Database database) async {
     await database.execute(categoriesTableSql);
     await database.execute(quotesTableSql('quotes'));
@@ -159,6 +276,7 @@ class DatabaseSchemaDefinitions {
     await ensureQuoteTagsTable(database);
     await ensureQuoteTombstonesTable(database);
     await ensureMediaReferencesTable(database);
+    await ensureSyncChangeLogTable(database);
   }
 
   Future<void> ensureCurrentIndexes(DatabaseExecutor executor) async {
@@ -195,6 +313,11 @@ class DatabaseSchemaDefinitions {
   Future<void> ensureMediaReferencesTable(DatabaseExecutor executor) async {
     await executor.execute(mediaReferencesTableSql);
     await _executeAll(executor, mediaReferenceIndexStatements);
+  }
+
+  Future<void> ensureSyncChangeLogTable(DatabaseExecutor executor) async {
+    await executor.execute(syncChangeLogTableSql);
+    await _executeAll(executor, syncChangeLogTriggerStatements);
   }
 
   Future<void> _executeAll(
