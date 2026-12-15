@@ -79,16 +79,22 @@ extension _NoteListScrollExtension on NoteListViewState {
     var rich = 0;
     var media = 0;
     var expanded = 0;
-    var keepAlive = 0;
+    var plainKeepAlive = 0;
+    var tieredKeepAlive = 0;
     var pinnedKeepAlive = 0;
-    final keepAliveCenterIndex = _estimatedScrollCenterIndex();
+    final window = _plainKeepAliveWindowNotifier.value;
+    final isKeepAll =
+        total <= NoteListViewState.plainKeepAliveWindowRadius * 2 + 1;
+    final keepAliveCenterIndex =
+        window.isKeepAll ? _estimatedScrollCenterIndex() : window.centerIndex;
     final quoteItemStats = QuoteItemWidget.getCacheStats();
     final expandable = quoteItemStats['expandableCount'] ?? 0;
 
     for (var index = 0; index < _quotes.length; index++) {
       final quote = _quotes[index];
       final quoteId = quote.id;
-      if (quoteId != null && (_expandedItems[quoteId] ?? false)) {
+      final isExpanded = quoteId != null && (_expandedItems[quoteId] ?? false);
+      if (isExpanded) {
         expanded++;
       }
       final deltaContent = quote.deltaContent;
@@ -98,19 +104,33 @@ extension _NoteListScrollExtension on NoteListViewState {
           media++;
         }
       }
-      if (NoteListView.shouldKeepAliveQuoteItem(quote)) {
+      final isRichTier = NoteListView.shouldKeepAliveQuoteItem(quote);
+      final keptAlive = NoteListView.computeKeepAliveForItem(
+        isExpanded: isExpanded,
+        isRichTier: isRichTier,
+        isKeepAll: isKeepAll,
+        itemIndex: index,
+        centerIndex: keepAliveCenterIndex,
+        currentlyKeptAlive: true,
+      );
+      if (!keptAlive) {
+        continue;
+      }
+      if (isExpanded) {
         pinnedKeepAlive++;
-        keepAlive++;
-      } else if (_quotes.length <=
-              NoteListViewState._plainKeepAliveWindowRadius * 2 + 1 ||
-          (index - keepAliveCenterIndex).abs() <=
-              NoteListViewState._plainKeepAliveWindowRadius) {
-        keepAlive++;
+      } else if (isRichTier) {
+        tieredKeepAlive++;
+      } else {
+        plainKeepAlive++;
       }
     }
 
+    final keepAlive = plainKeepAlive + tieredKeepAlive + pinnedKeepAlive;
+
     return 'total=$total, rich=$rich, media=$media, expandable=$expandable, '
         'expanded=$expanded, keepAlive=$keepAlive, '
+        'plainKeepAlive=$plainKeepAlive, '
+        'tieredKeepAlive=$tieredKeepAlive, '
         'pinnedKeepAlive=$pinnedKeepAlive, '
         'tracked=${_expandedItems.length}';
   }
