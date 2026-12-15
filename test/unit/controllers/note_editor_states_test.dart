@@ -6,6 +6,7 @@ import 'package:flutter_quill/quill_delta.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:thoughtecho/controllers/note_editor_states.dart';
 import 'package:thoughtecho/models/quote_model.dart';
+import 'package:thoughtecho/utils/draft_restore_utils.dart';
 
 void main() {
   group('NoteEditorState', () {
@@ -1545,11 +1546,11 @@ void main() {
       expect(() => (fieldsA['tagIds'] as List<String>).add('x'),
           throwsUnsupportedError);
       expect(fieldsA['colorHex'], isNull);
-      // showLocation is false, showWeather is true -> location hidden, coords kept for weather
+      // showLocation is false, showWeather is true -> location & coords omitted from draft
       expect(fieldsA['location'], isNull);
       expect(fieldsA['poiName'], isNull);
-      expect(fieldsA['latitude'], 31.2);
-      expect(fieldsA['longitude'], 121.5);
+      expect(fieldsA['latitude'], isNull);
+      expect(fieldsA['longitude'], isNull);
       expect(fieldsA['weather'], 'sunny');
       expect(fieldsA['temperature'], '22°C');
 
@@ -1565,6 +1566,180 @@ void main() {
         isTrue,
       );
 
+      metadata.dispose();
+    });
+
+    test(
+        'restoring a weather-only draft keeps showLocation disabled for new and existing notes',
+        () {
+      // New note: user fetches location+weather, then hides location while keeping weather
+      final metadata = NoteEditorMetadataState()
+        ..updateLocation(
+          location: 'City A',
+          latitude: 31.2,
+          longitude: 121.5,
+          poiName: 'Park A',
+          show: false,
+        )
+        ..updateWeather(
+          weather: 'sunny',
+          temperature: '22°C',
+          show: true,
+        );
+
+      final draftFields = metadata.captureSnapshot().toDraftMetadataFields();
+      final restoredNewQuote = buildRestoredDraftQuote(
+        draftData: {
+          'id': 'new_weather_only',
+          'plainText': 'Weather only draft',
+          ...draftFields,
+        },
+        now: DateTime.parse('2026-12-14T12:00:00.000Z'),
+      );
+
+      final restoredNewState = NoteEditorMetadataState(
+        initialQuote: restoredNewQuote,
+      );
+      expect(restoredNewState.showLocation, isFalse);
+      expect(restoredNewState.showWeather, isTrue);
+      expect(restoredNewState.location, isNull);
+      expect(restoredNewState.latitude, isNull);
+      expect(restoredNewState.longitude, isNull);
+      expect(restoredNewState.weather, 'sunny');
+      expect(restoredNewState.temperature, '22°C');
+      restoredNewState.dispose();
+
+      // Existing note that previously had location: turning location off & saving draft
+      // must keep showLocation false after restoring against the original quote
+      final originalQuote = Quote(
+        id: 'existing-1',
+        content: 'Original content',
+        date: '2026-12-01T08:00:00.000Z',
+        location: 'Old City',
+        latitude: 39.9,
+        longitude: 116.4,
+        poiName: 'Old Park',
+        weather: 'cloudy',
+        temperature: '10°C',
+      );
+      final restoredExistingQuote = buildRestoredDraftQuote(
+        draftData: {
+          'id': 'existing-1',
+          'plainText': 'Updated content',
+          ...draftFields,
+        },
+        original: originalQuote,
+      );
+
+      final restoredExistingState = NoteEditorMetadataState(
+        initialQuote: restoredExistingQuote,
+      );
+      expect(restoredExistingState.showLocation, isFalse);
+      expect(restoredExistingState.showWeather, isTrue);
+      expect(restoredExistingState.location, isNull);
+      expect(restoredExistingState.latitude, isNull);
+      expect(restoredExistingState.longitude, isNull);
+      restoredExistingState.dispose();
+      metadata.dispose();
+    });
+
+    test(
+        'draft save sequence and monotonic document version guards reject stale saves',
+        () async {
+      final state = NoteEditorState(
+        initialPlainText: '',
+        initialDeltaContent: null,
+        draftStorageKey: 'new_seq_guard',
+        restoredFromDraft: false,
+      );
+      final metadata = NoteEditorMetadataState();
+      final metaSnap = metadata.captureSnapshotToken();
+
+      state.controller.replaceText(0, 0, 'v1', null);
+      await Future<void>.delayed(Duration.zero);
+      final v1 = state.documentVersion;
+      final seq1 = state.beginDraftSaveSequence();
+
+      expect(
+        state.isDraftSaveCurrent(
+          saveSequence: seq1,
+          documentVersion: v1,
+          draftStorageKey: 'new_seq_guard',
+          expectedSessionGeneration: state.sessionGeneration,
+        ),
+        isTrue,
+      );
+
+      state.controller.replaceText(2, 0, ' v2', null);
+      await Future<void>.delayed(Duration.zero);
+      final v2 = state.documentVersion;
+      final seq2 = state.beginDraftSaveSequence();
+
+      expect(
+        state.isDraftSaveCurrent(
+          saveSequence: seq1,
+          documentVersion: v1,
+          draftStorageKey: 'new_seq_guard',
+          expectedSessionGeneration: state.sessionGeneration,
+        ),
+        isFalse,
+      );
+      expect(
+        state.isDraftSaveCurrent(
+          saveSequence: seq2,
+          documentVersion: v2,
+          draftStorageKey: 'new_seq_guard',
+          expectedSessionGeneration: state.sessionGeneration,
+        ),
+        isTrue,
+      );
+
+      // Persist v2 with seq2, then attempt stale markDraftPersisted for v1/seq1
+      state.markDraftPersisted(
+        metadataSnapshot: metaSnap,
+        documentVersion: v2,
+        expectedSessionGeneration: state.sessionGeneration,
+        expectedSaveSequence: seq2,
+      );
+      state.markDraftPersisted(
+        metadataSnapshot: metaSnap,
+        documentVersion: v1,
+        expectedSessionGeneration: state.sessionGeneration,
+        expectedSaveSequence: seq1,
+      );
+
+      expect(
+        state.matchesPersistedDraftFingerprint(
+          metadataSnapshot: metaSnap,
+          documentVersion: v2,
+        ),
+        isTrue,
+      );
+      expect(
+        state.matchesPersistedDraftFingerprint(
+          metadataSnapshot: metaSnap,
+          documentVersion: v1,
+        ),
+        isFalse,
+      );
+
+      // Even with a fresh sequence, a strictly lower documentVersion cannot regress fingerprint
+      final seq3 = state.beginDraftSaveSequence();
+      state.markDraftPersisted(
+        metadataSnapshot: metaSnap,
+        documentVersion: v1,
+        expectedSessionGeneration: state.sessionGeneration,
+        expectedSaveSequence: seq3,
+      );
+      expect(
+        state.matchesPersistedDraftFingerprint(
+          metadataSnapshot: metaSnap,
+          documentVersion: v2,
+        ),
+        isTrue,
+      );
+
+      state.dispose();
       metadata.dispose();
     });
   });

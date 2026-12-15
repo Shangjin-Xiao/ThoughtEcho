@@ -144,6 +144,7 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
 
     final hasUnsavedChanges = _hasUnsavedChanges();
     if (!hasUnsavedChanges) {
+      _editorState.beginDraftSaveSequence();
       if (_editorState.hasActiveDraftSaves) {
         await _editorState.waitForActiveDraftSaves();
       }
@@ -169,6 +170,7 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
     // 只有用户实际编写了正文内容才保存草稿
     // 自动添加的天气、位置、标签等不应该触发草稿保存
     if (plainText.isEmpty) {
+      _editorState.beginDraftSaveSequence();
       // 如果正文为空，仅在存在已持久化草稿或在途保存时等待并执行删除
       if (_editorState.hasActiveDraftSaves) {
         await _editorState.waitForActiveDraftSaves();
@@ -181,11 +183,21 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
       return;
     }
 
+    final saveSequence = _editorState.beginDraftSaveSequence();
+    bool isCurrentSave() =>
+        _isDraftSaveValid(snapshotGen) &&
+        _editorState.isDraftSaveCurrent(
+          saveSequence: saveSequence,
+          documentVersion: docSnapshot.version,
+          draftStorageKey: key,
+          expectedSessionGeneration: snapshotGen,
+        );
+
     final completer = Completer<void>();
     _editorState.registerInFlightDraftSave(completer.future);
 
     try {
-      if (!_isDraftSaveValid(snapshotGen)) return;
+      if (!isCurrentSave()) return;
 
       final baseQuote = _editorState.fullInitialQuote ?? widget.initialQuote;
       final hasMetadataChanges = _metadataState.hasChangesForSnapshot(
@@ -205,7 +217,7 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
         await serializeHook();
       }
 
-      if (!_isDraftSaveValid(snapshotGen)) return;
+      if (!isCurrentSave()) return;
 
       // 异步序列化期间用户已撤销回干净基线或清空正文：中止写盘并按需清理旧草稿
       final docChangedDuringSerialize =
@@ -231,21 +243,28 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
         'hasUserContent': hasUserContent,
       };
 
-      if (!_isDraftSaveValid(snapshotGen)) return;
+      if (!isCurrentSave()) return;
 
-      // 使用 DraftService 保存草稿
-      await DraftService().saveDraft(key, payload);
+      // 使用 DraftService 保存草稿；在写盘锁内再次校验版本与序号单调性，防止陈旧快照覆写新版本
+      final wroteDraft = await DraftService().saveDraft(
+        key,
+        payload,
+        shouldAbortWrite: () => !isCurrentSave(),
+      );
+      if (!wroteDraft || !isCurrentSave()) return;
+
       _editorState.markDraftPersisted(
         draftStorageKey: key,
         documentVersion: docSnapshot.version,
         metadataSnapshot: metadataSnapshot,
         expectedSessionGeneration: snapshotGen,
+        expectedSaveSequence: saveSequence,
       );
 
       // 若写盘期间用户已撤销回干净基线或清空正文，立即清理刚落盘的陈旧草稿，避免已撤销草稿复活
       final docChangedDuringSave =
           _editorState.documentVersion != docSnapshot.version;
-      if (_isDraftSaveValid(snapshotGen) &&
+      if (isCurrentSave() &&
           (!_hasUnsavedChanges() ||
               (docChangedDuringSave &&
                   _editorState.controller.document

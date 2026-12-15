@@ -60,6 +60,7 @@ class NoteEditorState extends ChangeNotifier {
   VoidCallback? _draftChangeListener;
   bool _disposed = false;
   int _sessionGeneration = 0;
+  int _draftSaveSequence = 0;
   final Set<Future<void>> _activeDraftSaveFutures = <Future<void>>{};
 
   bool _isDirty = false;
@@ -159,15 +160,52 @@ class NoteEditorState extends ChangeNotifier {
         persisted.metadataSnapshot == metadataSnapshot;
   }
 
+  int beginDraftSaveSequence() {
+    if (_disposed) return _draftSaveSequence;
+    return ++_draftSaveSequence;
+  }
+
+  bool isDraftSaveCurrent({
+    required int saveSequence,
+    required int documentVersion,
+    required String draftStorageKey,
+    required int expectedSessionGeneration,
+  }) {
+    if (_disposed) return false;
+    if (expectedSessionGeneration != _sessionGeneration) return false;
+    if (draftStorageKey != _draftStorageKey) return false;
+    if (saveSequence != _draftSaveSequence) return false;
+    final persisted = _lastPersistedDraftFingerprint;
+    if (_hasPersistedDraft &&
+        persisted != null &&
+        persisted.draftStorageKey == draftStorageKey &&
+        documentVersion < persisted.documentVersion) {
+      return false;
+    }
+    return true;
+  }
+
   void markDraftPersisted({
     required Object metadataSnapshot,
     required int documentVersion,
     String? draftStorageKey,
     int? expectedSessionGeneration,
+    int? expectedSaveSequence,
   }) {
     if (_disposed) return;
     final key = draftStorageKey ?? _draftStorageKey;
     if (key != _draftStorageKey) return;
+    if (expectedSaveSequence != null &&
+        expectedSaveSequence != _draftSaveSequence) {
+      return;
+    }
+    final persisted = _lastPersistedDraftFingerprint;
+    if (_hasPersistedDraft &&
+        persisted != null &&
+        persisted.draftStorageKey == key &&
+        documentVersion < persisted.documentVersion) {
+      return;
+    }
     _hasPersistedDraft = true;
     if (expectedSessionGeneration == null ||
         expectedSessionGeneration == _sessionGeneration) {
@@ -823,8 +861,6 @@ class NoteEditorMetadataSnapshot {
     required this.location,
     required this.latitude,
     required this.longitude,
-    required this.draftLatitude,
-    required this.draftLongitude,
     required this.poiName,
     required this.weather,
     required this.temperature,
@@ -856,8 +892,6 @@ class NoteEditorMetadataSnapshot {
       location: showLocation ? location : null,
       latitude: showLocation ? latitude : null,
       longitude: showLocation ? longitude : null,
-      draftLatitude: (showLocation || showWeather) ? latitude : null,
-      draftLongitude: (showLocation || showWeather) ? longitude : null,
       poiName: showLocation ? poiName : null,
       weather: showWeather ? weather : null,
       temperature: showWeather ? temperature : null,
@@ -898,8 +932,6 @@ class NoteEditorMetadataSnapshot {
   final String? location;
   final double? latitude;
   final double? longitude;
-  final double? draftLatitude;
-  final double? draftLongitude;
   final String? poiName;
   final String? weather;
   final String? temperature;
@@ -915,8 +947,6 @@ class NoteEditorMetadataSnapshot {
       location: location,
       latitude: latitude,
       longitude: longitude,
-      draftLatitude: draftLatitude,
-      draftLongitude: draftLongitude,
       poiName: poiName,
       weather: weather,
       temperature: temperature,
@@ -932,8 +962,8 @@ class NoteEditorMetadataSnapshot {
       'colorHex': colorHex,
       'location': location,
       'poiName': poiName,
-      'latitude': draftLatitude,
-      'longitude': draftLongitude,
+      'latitude': latitude,
+      'longitude': longitude,
       'weather': weather,
       'temperature': temperature,
       'aiAnalysis': aiAnalysis,
@@ -964,9 +994,7 @@ class NoteEditorMetadataSnapshot {
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
     return other is NoteEditorMetadataSnapshot &&
-        !differsFrom(other, compareLocationAndWeather: true) &&
-        draftLatitude == other.draftLatitude &&
-        draftLongitude == other.draftLongitude;
+        !differsFrom(other, compareLocationAndWeather: true);
   }
 
   @override
@@ -978,8 +1006,6 @@ class NoteEditorMetadataSnapshot {
         location,
         latitude,
         longitude,
-        draftLatitude,
-        draftLongitude,
         poiName,
         weather,
         temperature,

@@ -269,5 +269,28 @@ void main() {
       expect(remainingDraftKeys, hasLength(1));
       expect(prefsService.getBool(kDraftsSqliteMigratedKey), isNot(isTrue));
     });
+
+    test('skips database write when shouldAbortWrite returns true', () async {
+      await draftService.resetForTesting();
+      final wroteFresh = await draftService.saveDraft('race-draft', {
+        'plainText': 'Newer version',
+        'timestamp': '2026-12-14T12:00:01.000Z',
+      });
+      expect(wroteFresh, isTrue);
+
+      final wroteStale = await draftService.saveDraft(
+        'race-draft',
+        {
+          'plainText': 'Older stale version',
+          'timestamp': '2026-12-14T12:00:00.000Z',
+        },
+        shouldAbortWrite: () => true,
+      );
+      expect(wroteStale, isFalse);
+
+      final persisted = await draftService.getDraft('race-draft');
+      expect(persisted, isNotNull);
+      expect(persisted!['plainText'], 'Newer version');
+    });
   });
 }

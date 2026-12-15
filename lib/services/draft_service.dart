@@ -453,13 +453,21 @@ class DraftService {
   }
 
   /// 保存草稿
-  Future<void> saveDraft(String id, Map<String, dynamic> data) async {
+  Future<bool> saveDraft(
+    String id,
+    Map<String, dynamic> data, {
+    bool Function()? shouldAbortWrite,
+  }) async {
     _debugSaveDraftCallCount++;
     final hook = debugBeforeSaveDraftHook;
     if (hook != null) {
       await hook();
     }
     return _withDbLock(() async {
+      if (shouldAbortWrite != null && shouldAbortWrite()) {
+        logDebug('跳过陈旧草稿写盘: $id');
+        return false;
+      }
       try {
         final db = await _ensureDatabaseAndMigrated();
         final normalizedId = _normalizeId(id);
@@ -472,6 +480,7 @@ class DraftService {
           await _removeMatchingPendingKvDrafts(normalizedId);
         }
         logDebug('草稿已保存: $id (SQLite)');
+        return true;
       } catch (e, stackTrace) {
         logError(
           '保存草稿失败: $id',
