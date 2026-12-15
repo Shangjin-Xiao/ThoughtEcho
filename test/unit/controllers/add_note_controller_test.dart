@@ -86,10 +86,10 @@ void main() {
         id: '11',
         content: 'Hydrate guard test',
         date: DateTime.now().toIso8601String(),
-        location: '上海市',
+        location: '示例省·示例市',
         latitude: 31.23,
         longitude: 121.47,
-        poiName: '人民广场',
+        poiName: 'MockPOI',
         weather: '多云',
         temperature: '22°C',
       );
@@ -118,10 +118,10 @@ void main() {
         id: '12',
         content: 'Hydrate poi guard test',
         date: DateTime.now().toIso8601String(),
-        location: '上海市',
+        location: '示例省·示例市',
         latitude: 31.23,
         longitude: 121.47,
-        poiName: '人民广场',
+        poiName: 'MockPOI',
       );
       final fullQuote = initialQuote.copyWith(
         weather: '晴',
@@ -136,7 +136,7 @@ void main() {
       controller.hydrateFromQuote(fullQuote);
 
       expect(controller.includeLocation, isTrue);
-      expect(controller.originalLocation, equals('上海市'));
+      expect(controller.originalLocation, equals('示例省·示例市'));
       expect(controller.originalPoiName, isNull);
       expect(controller.includeWeather, isTrue);
       expect(controller.originalWeather, equals('晴'));

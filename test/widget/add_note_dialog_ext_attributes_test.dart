@@ -863,10 +863,10 @@ void main() {
       id: 'ext-retry-loc-remove-1',
       content: '带位置和天气的原始内容',
       date: '2026-12-01T08:00:00.000Z',
-      location: '中国,上海,黄浦区',
+      location: '示例国,示例省,示例市',
       latitude: 31.2304,
       longitude: 121.4737,
-      poiName: '人民广场',
+      poiName: 'MockPOI',
       weather: 'cloudy',
       temperature: '22°C',
     );
@@ -971,10 +971,10 @@ void main() {
       id: 'ext-retry-poi-clear-1',
       content: '带地点名的原始内容',
       date: '2026-12-01T08:00:00.000Z',
-      location: '中国,上海,黄浦区',
+      location: '示例国,示例省,示例市',
       latitude: 31.2304,
       longitude: 121.4737,
-      poiName: '人民广场',
+      poiName: 'MockPOI',
       weather: 'cloudy',
       temperature: '22°C',
     );
@@ -1050,7 +1050,7 @@ void main() {
     expect(mockDatabase.getQuoteByIdCallCount, equals(2));
     expect(savedQuote, isNotNull);
     expect(savedQuote!.poiName, isNull);
-    expect(savedQuote!.location, equals('中国,上海,黄浦区'));
+    expect(savedQuote!.location, equals('示例国,示例省,示例市'));
     expect(savedQuote!.latitude, equals(31.2304));
     expect(savedQuote!.longitude, equals(121.4737));
     expect(savedQuote!.weather, equals('cloudy'));
