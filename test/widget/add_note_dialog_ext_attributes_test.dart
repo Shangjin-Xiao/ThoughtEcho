@@ -1154,4 +1154,90 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     await tester.runAsync(() => DraftService().deleteAllDrafts());
   });
+
+  testWidgets('AddNoteDialog 首次补全失败后用户删除 AI 分析，重试补全保存保持 aiAnalysis 为 null',
+      (WidgetTester tester) async {
+    final projectedQuote = Quote(
+      id: 'ext-retry-ai-delete-1',
+      content: '带 AI 分析的原始内容',
+      date: '2026-12-01T08:00:00.000Z',
+      aiAnalysis: '待删除的旧 AI 分析内容',
+    );
+    final hydratedQuote = projectedQuote.copyWith(
+      summary: '重试补全保留的摘要',
+      extAttributes: const {'reading_progress': 0.85},
+    );
+
+    var shouldFail = true;
+    Quote? savedQuote;
+    final mockDatabase = _TestDatabaseService(
+      hydratedQuote,
+      onGetQuoteById: (_) async {
+        if (shouldFail) {
+          throw StateError('db busy');
+        }
+        return hydratedQuote;
+      },
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<SettingsService>.value(
+            value: _TestSettingsService(),
+          ),
+          ChangeNotifierProvider<LocationService>.value(
+            value: _TestLocationService(),
+          ),
+          ChangeNotifierProvider<WeatherService>.value(
+            value: _TestWeatherService(),
+          ),
+          ChangeNotifierProvider<DatabaseService>.value(value: mockDatabase),
+          ChangeNotifierProvider<FeatureGuideService>.value(
+            value: _TestFeatureGuideService(),
+          ),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: Scaffold(
+            body: AddNoteDialog(
+              initialQuote: projectedQuote,
+              tags: const [],
+              onSave: (quote) => savedQuote = quote,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+    expect(mockDatabase.getQuoteByIdCallCount, equals(1));
+    expect(find.text('待删除的旧 AI 分析内容'), findsOneWidget);
+
+    // 用户点击 AI 分析卡片关闭按钮删除已有分析
+    final closeAiButton = find.byIcon(Icons.close);
+    expect(closeAiButton, findsOneWidget);
+    await tester.ensureVisible(closeAiButton);
+    await tester.tap(closeAiButton);
+    await tester.pumpAndSettle();
+    expect(find.text('待删除的旧 AI 分析内容'), findsNothing);
+
+    // 数据库恢复后点击保存触发重试补全，保存结果应保持 aiAnalysis 为 null
+    shouldFail = false;
+    final saveButton = find.byKey(const ValueKey('add_note_save_button'));
+    await tester.ensureVisible(saveButton);
+    await tester.tap(saveButton);
+    await tester.pumpAndSettle();
+
+    expect(mockDatabase.getQuoteByIdCallCount, equals(2));
+    expect(savedQuote, isNotNull);
+    expect(savedQuote!.aiAnalysis, isNull);
+    expect(savedQuote!.summary, equals('重试补全保留的摘要'));
+    expect(savedQuote!.extAttributes, equals({'reading_progress': 0.85}));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+  });
 }

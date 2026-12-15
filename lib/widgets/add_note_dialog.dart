@@ -168,6 +168,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       ValueNotifier<String?>(null);
   String? get _aiSummary => _aiSummaryNotifier.value;
   set _aiSummary(String? value) => _aiSummaryNotifier.value = value;
+  bool _aiSummaryModified = false;
 
   Quote? _fullInitialQuote;
   Future<void>? _fullQuoteFetchFuture;
@@ -840,8 +841,11 @@ class _AddNoteDialogState extends State<AddNoteDialog>
         }
         if (!mounted) return;
         _fullInitialQuote = fullQuote;
-        // 如果列表页传递的对象缺少 AI 分析等大字段，这里补全
-        if (_aiSummary == null && fullQuote.aiAnalysis != null) {
+        // 如果列表页传递的对象缺少 AI 分析等大字段，这里补全；
+        // 若用户已主动删除或修改 AI 分析，则不再用数据库旧值覆盖
+        if (!_aiSummaryModified &&
+            _aiSummary == null &&
+            fullQuote.aiAnalysis != null) {
           _aiSummary = fullQuote.aiAnalysis;
         }
       }
@@ -2364,8 +2368,10 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                                             : null,
                                         weather: currentWeather,
                                         temperature: currentTemperature,
-                                        aiAnalysis: _aiSummary ??
-                                            hydratedQuote?.aiAnalysis,
+                                        aiAnalysis: _aiSummaryModified
+                                            ? _aiSummary
+                                            : (_aiSummary ??
+                                                hydratedQuote?.aiAnalysis),
                                         sentiment: hydratedQuote?.sentiment,
                                         keywords: hydratedQuote?.keywords,
                                         summary: hydratedQuote?.summary,
@@ -2673,6 +2679,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                                         AppShapeTokens.of(context).buttonRadius,
                                       ),
                                       onTap: () {
+                                        _aiSummaryModified = true;
                                         _aiSummary = null;
                                       },
                                       child: Icon(
