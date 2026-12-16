@@ -337,6 +337,7 @@ class BackupService {
               limit: pageSize,
               excludeHiddenNotes: false,
               includeDeleted: true,
+              includeExtAttributes: true,
             );
             rawRowCount = quotes.length;
             nextCursorDate = null;
@@ -349,6 +350,7 @@ class BackupService {
             limit: pageSize,
             excludeHiddenNotes: false, // 备份包含隐藏笔记
             includeDeleted: true,
+            includeExtAttributes: true,
           );
           rawRowCount = quotes.length;
           nextCursorDate = null;

@@ -78,14 +78,14 @@ Quote? _tryParseQuoteRow(
   }
 
   if (tagsByQuoteId == null) {
-    return Quote.fromJson(Map<String, dynamic>.from(map));
+    return Quote.fromDatabaseRow(map);
   }
 
-  final mutableMap = Map<String, dynamic>.from(map);
-  mutableMap['tag_ids'] = (tagsByQuoteId[quoteId] ?? const <String>[]).join(
-    ',',
+  final tags = tagsByQuoteId[quoteId];
+  return Quote.fromDatabaseRow(
+    map,
+    tagIds: tags == null || tags.isEmpty ? const <String>[] : tags,
   );
-  return Quote.fromJson(mutableMap);
 }
 
 /// 汇总日志里最多列几个行 id。

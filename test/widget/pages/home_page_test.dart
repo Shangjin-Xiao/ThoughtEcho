@@ -920,5 +920,177 @@ void main() {
       expect(find.text(l10n.noTodayThoughts), findsNothing);
       expect(find.text(l10n.waitingForTodayThoughts), findsNothing);
     });
+
+    testWidgets(
+        'isolates all four IndexedStack tabs, bottomNavigationBar, and FAB in distinct RepaintBoundary layers without repainting tabs during NavigationBar transition',
+        (WidgetTester tester) async {
+      await pumpHomePage(tester);
+
+      Finder navIcon(IconData icon) => find.descendant(
+            of: find.byType(NavigationBar),
+            matching: find.byIcon(icon),
+          );
+
+      // Visit all four tabs so every IndexedStack slot is activated and painted
+      await tester.tap(navIcon(Icons.book_outlined));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 1500));
+      await tester.pumpAndSettle();
+
+      await tester.tap(navIcon(Icons.auto_awesome_outlined));
+      await tester.pumpAndSettle();
+
+      await tester.tap(navIcon(Icons.settings_outlined));
+      await tester.pumpAndSettle();
+
+      await tester.tap(navIcon(Icons.home_outlined));
+      await tester.pumpAndSettle();
+
+      final indexedStackFinder = find
+          .descendant(
+            of: find.byType(HomePage),
+            matching: find.byType(IndexedStack),
+          )
+          .first;
+      final renderIndexedStack =
+          tester.renderObject<RenderIndexedStack>(indexedStackFinder);
+
+      final tabBoundaries = <RenderRepaintBoundary>[];
+      renderIndexedStack.visitChildren((child) {
+        expect(child, isA<RenderRepaintBoundary>());
+        tabBoundaries.add(child as RenderRepaintBoundary);
+      });
+      expect(tabBoundaries, hasLength(4));
+
+      final navBarFinder = find.descendant(
+        of: find.byType(HomePage),
+        matching: find.byType(NavigationBar),
+      );
+      expect(navBarFinder, findsOneWidget);
+      final navBarDecoratedBox = find.ancestor(
+        of: navBarFinder,
+        matching: find.byType(DecoratedBox),
+      );
+      final navBarBoundaryRender =
+          tester.renderObject(navBarDecoratedBox.first).parent;
+      expect(navBarBoundaryRender, isA<RenderRepaintBoundary>());
+      final navBarBoundary = navBarBoundaryRender! as RenderRepaintBoundary;
+
+      final fabBoundaryFinder = find.ancestor(
+        of: find.byType(FloatingActionButton),
+        matching: find.byType(RepaintBoundary),
+      );
+      expect(fabBoundaryFinder, findsWidgets);
+      final fabBoundary =
+          tester.renderObject<RenderRepaintBoundary>(fabBoundaryFinder.first);
+
+      // Verify all four tab boundaries, bottomNavigationBar, and FAB own distinct boundaries and OffsetLayers
+      final allBoundaries = <RenderRepaintBoundary>[
+        ...tabBoundaries,
+        navBarBoundary,
+        fabBoundary,
+      ];
+      expect(allBoundaries.toSet(), hasLength(6));
+      final layers = <Layer?>[];
+      for (final boundary in allBoundaries) {
+        expect(boundary.isRepaintBoundary, isTrue);
+        expect(boundary.debugLayer, isA<OffsetLayer>());
+        layers.add(boundary.debugLayer);
+      }
+      expect(layers.toSet(), hasLength(6));
+
+      // Switch tab (Home -> Settings) and let the switch frame + post-frame
+      // activation settle, then advance through the remaining 500ms NavigationBar
+      // indicator transition; tab boundaries must not repaint per animation frame.
+      await tester.tap(navIcon(Icons.settings_outlined));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+
+      final initialSymCounts =
+          tabBoundaries.map((b) => b.debugSymmetricPaintCount).toList();
+      final initialAsymCounts =
+          tabBoundaries.map((b) => b.debugAsymmetricPaintCount).toList();
+      final initialNavPaintCount = navBarBoundary.debugSymmetricPaintCount +
+          navBarBoundary.debugAsymmetricPaintCount;
+
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        // Active tab boundary (index 3, Settings) must not be marked dirty by
+        // the NavigationBar animation frames.
+        expect(tabBoundaries[3].debugNeedsPaint, isFalse);
+      }
+
+      for (var i = 0; i < tabBoundaries.length; i++) {
+        expect(
+          tabBoundaries[i].debugSymmetricPaintCount,
+          equals(initialSymCounts[i]),
+        );
+        expect(
+          tabBoundaries[i].debugAsymmetricPaintCount,
+          equals(initialAsymCounts[i]),
+        );
+      }
+
+      // Confirm NavigationBar actually animated inside its own isolated boundary
+      final finalNavPaintCount = navBarBoundary.debugSymmetricPaintCount +
+          navBarBoundary.debugAsymmetricPaintCount;
+      expect(finalNavPaintCount, greaterThan(initialNavPaintCount));
+
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets(
+        'enables TickerMode only for the active tab across all four visited tabs',
+        (WidgetTester tester) async {
+      await pumpHomePage(tester);
+
+      Finder navIcon(IconData icon) => find.descendant(
+            of: find.byType(NavigationBar),
+            matching: find.byIcon(icon),
+          );
+
+      // Activate all four tabs
+      await tester.tap(navIcon(Icons.book_outlined));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 1500));
+      await tester.pumpAndSettle();
+
+      await tester.tap(navIcon(Icons.auto_awesome_outlined));
+      await tester.pumpAndSettle();
+
+      await tester.tap(navIcon(Icons.settings_outlined));
+      await tester.pumpAndSettle();
+
+      void expectOnlyTabTickerEnabled(int activeIndex) {
+        final tabContexts = [
+          tester.element(find.byType(DailyQuoteView, skipOffstage: false)),
+          tester.element(find.byType(NoteListView, skipOffstage: false)),
+          tester.element(find.byType(ExplorePage, skipOffstage: false)),
+          tester.element(find.byType(SettingsPage, skipOffstage: false)),
+        ];
+        for (var i = 0; i < tabContexts.length; i++) {
+          expect(
+            TickerMode.of(tabContexts[i]),
+            equals(i == activeIndex),
+            reason:
+                'Tab $i TickerMode should be ${i == activeIndex} when active tab is $activeIndex',
+          );
+        }
+      }
+
+      expectOnlyTabTickerEnabled(3);
+
+      await tester.tap(navIcon(Icons.home_outlined));
+      await tester.pumpAndSettle();
+      expectOnlyTabTickerEnabled(0);
+
+      await tester.tap(navIcon(Icons.book_outlined));
+      await tester.pumpAndSettle();
+      expectOnlyTabTickerEnabled(1);
+
+      await tester.tap(navIcon(Icons.auto_awesome_outlined));
+      await tester.pumpAndSettle();
+      expectOnlyTabTickerEnabled(2);
+    });
   });
 }

@@ -1,16 +1,24 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:thoughtecho/controllers/search_controller.dart';
 import 'package:thoughtecho/gen_l10n/app_localizations.dart';
 import 'package:thoughtecho/models/app_settings.dart';
+import 'package:thoughtecho/models/local_ai_settings.dart';
 import 'package:thoughtecho/models/note_tag.dart';
 import 'package:thoughtecho/models/quote_model.dart';
+import 'package:thoughtecho/services/database_service.dart';
 import 'package:thoughtecho/services/settings_service.dart';
+import 'package:thoughtecho/theme/app_semantic_colors.dart';
+import 'package:thoughtecho/theme/theme_style.dart';
 import 'package:thoughtecho/utils/delta_media_extractor.dart';
 import 'package:thoughtecho/widgets/note_list/collapsed_media_banner.dart';
+import 'package:thoughtecho/widgets/note_list_view.dart';
 import 'package:thoughtecho/widgets/quote_content_widget.dart';
 import 'package:thoughtecho/widgets/quote_item_widget.dart';
 
@@ -54,8 +62,64 @@ class _FakeSettingsService extends ChangeNotifier implements SettingsService {
   String get noteCardMediaStyle => mediaStyle;
 
   @override
+  AppSettings get appSettings => AppSettings.defaultSettings();
+
+  @override
+  LocalAISettings get localAISettings => LocalAISettings.defaultSettings();
+
+  @override
+  bool get requireBiometricForHidden => false;
+
+  @override
+  bool get showFavoriteButton => true;
+
+  @override
+  bool get enableFirstOpenScrollPerfMonitor => false;
+
+  @override
+  String get noteInsertAnimationType => 'none';
+
+  @override
   noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('SettingsService.${invocation.memberName} 未实现');
+}
+
+class _FakeRowBudgetDb extends DatabaseService {
+  _FakeRowBudgetDb(this._quotes) : super.forTesting();
+
+  final List<Quote> _quotes;
+  final StreamController<List<Quote>> _controller =
+      StreamController<List<Quote>>.broadcast();
+
+  @override
+  bool get isInitialized => true;
+
+  @override
+  bool get hasMoreQuotes => false;
+
+  @override
+  Stream<List<Quote>> watchQuotes({
+    List<String>? tagIds,
+    String? categoryId,
+    int limit = 20,
+    String orderBy = 'date DESC',
+    String? searchQuery,
+    List<String>? selectedWeathers,
+    List<String>? selectedDayPeriods,
+    bool includeDeleted = false,
+  }) {
+    scheduleMicrotask(() {
+      if (!_controller.isClosed) {
+        _controller.add(List<Quote>.of(_quotes));
+      }
+    });
+    return _controller.stream;
+  }
+
+  @override
+  Future<List<NoteTag>> getTags() async => const [];
+
+  Future<void> disposeStream() => _controller.close();
 }
 
 const String _longChunk = '这是一段足够长的正文，用来把折叠盒撑满，好让卡片进入可展开状态。';
@@ -465,5 +529,123 @@ void main() {
             'locale=${s.locale}, trash=${s.isTrashMode}) 不应产生布局溢出异常',
       );
     }
+  });
+
+  testWidgets('NoteListView 非多选常态下列表行外层包装不含冗余 Stack/Semantics 且元素增量不超预算',
+      (tester) async {
+    final quotes = [
+      _quote(id: 'row-min', content: '短笔记'),
+    ];
+    final db = _FakeRowBudgetDb(quotes);
+    addTearDown(db.disposeStream);
+    final settings = _FakeSettingsService();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<DatabaseService>.value(value: db),
+          ChangeNotifierProvider<SettingsService>.value(value: settings),
+          ChangeNotifierProvider<NoteSearchController>(
+            create: (_) => NoteSearchController(),
+          ),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: const [
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          theme: ThemeData(
+            useMaterial3: true,
+            extensions: [
+              AppShapeTokens.fromForm(
+                  ThemeStyleForm.material, Brightness.light),
+              AppSemanticColors.light,
+            ],
+          ),
+          home: Scaffold(
+            body: NoteListView(
+              tags: const [],
+              selectedTagIds: const [],
+              onTagSelectionChanged: (_) {},
+              searchQuery: '',
+              sortType: 'time',
+              sortAscending: false,
+              onSortChanged: (_, __) {},
+              onSearchChanged: (_) {},
+              onEdit: (_) {},
+              onDelete: (_) {},
+              onAskAI: (_) {},
+              onFilterChanged: (_, __) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final rowFinder =
+        find.byKey(const ValueKey<String>('note-list-row-row-min'));
+    final cardFinder = find.descendant(
+      of: rowFinder,
+      matching: find.byType(QuoteItemWidget),
+    );
+    expect(rowFinder, findsOneWidget);
+    expect(cardFinder, findsOneWidget);
+
+    final rowElement = tester.element(rowFinder);
+    final cardElement = tester.element(cardFinder);
+
+    var outerElementCount = 0;
+    final outerRenderObjects = <RenderObject>[];
+    void walkOuter(Element element) {
+      if (identical(element, cardElement)) {
+        return;
+      }
+      outerElementCount++;
+      if (element is RenderObjectElement) {
+        outerRenderObjects.add(element.renderObject);
+      }
+      element.visitChildren(walkOuter);
+    }
+
+    walkOuter(rowElement);
+
+    expect(
+      outerRenderObjects.whereType<RenderStack>(),
+      isEmpty,
+      reason: '非多选常态下列表行外层不应挂载单子项 RenderStack',
+    );
+    expect(
+      outerRenderObjects.whereType<RenderSemanticsAnnotations>(),
+      isEmpty,
+      reason: '非多选常态下列表行外层不应挂载空载 RenderSemanticsAnnotations',
+    );
+    expect(
+      outerRenderObjects.whereType<RenderSemanticsGestureHandler>(),
+      isEmpty,
+      reason: '非多选常态下长按手势应排除语义，避免分配 RenderSemanticsGestureHandler',
+    );
+    // 外层行壳（KeyedSubtree/AutomaticKeepAlive/RepaintBoundary/Motion/KeepAlive/SelectionScope/GestureDetector/ValueListenableBuilder）
+    // 消除 Semantics + _GestureSemantics + Stack 后，增量元素数稳定在 14 以内。
+    expect(
+      outerElementCount,
+      lessThanOrEqualTo(14),
+      reason: '非多选常态下列表行外层包装元素增量（实测 $outerElementCount）超过预算 14',
+    );
+
+    final listState =
+        tester.state<NoteListViewState>(find.byType(NoteListView));
+    final statsText = listState.debugQuoteMixStatsText();
+    expect(statsText, contains('keepAlive=1'));
+    expect(statsText, contains('plainKeepAlive=1'));
+    expect(statsText, contains('tieredKeepAlive=0'));
+    expect(statsText, contains('pinnedKeepAlive=0'));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 2));
   });
 }

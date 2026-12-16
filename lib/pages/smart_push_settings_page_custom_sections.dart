@@ -280,11 +280,6 @@ extension _SmartPushSettingsPageCustomSections on _SmartPushSettingsPageState {
                   showAdvancedOptions: !_settings.showAdvancedOptions,
                 );
               });
-              if (_settings.showAdvancedOptions) {
-                _animationController.forward();
-              } else {
-                _animationController.reverse();
-              }
             },
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -311,152 +306,158 @@ extension _SmartPushSettingsPageCustomSections on _SmartPushSettingsPageState {
               ),
             ),
           ),
-          SizeTransition(
-            sizeFactor: _fadeAnimation,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Divider(),
-                  const SizedBox(height: 8),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeInOut,
+            alignment: Alignment.topCenter,
+            child: _settings.showAdvancedOptions
+                ? Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Divider(),
+                        const SizedBox(height: 8),
 
-                  // 回顾类型（仅在过去笔记模式下显示）
-                  if (_settings.pushMode != PushMode.dailyQuote) ...[
-                    Text(
-                      l10n.smartPushPastNoteTypes,
-                      style: theme.textTheme.bodyMedium,
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: PastNoteType.values.map((type) {
-                        final isSelected =
-                            _settings.enabledPastNoteTypes.contains(type);
-                        return FilterChip(
-                          avatar: Icon(_getPastNoteTypeIcon(type), size: 16),
-                          label: Text(_getPastNoteTypeLabel(l10n, type)),
-                          selected: isSelected,
-                          onSelected: (selected) {
-                            final types = Set<PastNoteType>.from(
-                              _settings.enabledPastNoteTypes,
-                            );
-                            if (selected) {
-                              types.add(type);
-                            } else if (types.length > 1) {
-                              types.remove(type);
-                            }
-                            _updateState(() {
-                              _settings = _settings.copyWith(
-                                enabledPastNoteTypes: types,
+                        // 回顾类型（仅在过去笔记模式下显示）
+                        if (_settings.pushMode != PushMode.dailyQuote) ...[
+                          Text(
+                            l10n.smartPushPastNoteTypes,
+                            style: theme.textTheme.bodyMedium,
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: PastNoteType.values.map((type) {
+                              final isSelected =
+                                  _settings.enabledPastNoteTypes.contains(type);
+                              return FilterChip(
+                                avatar:
+                                    Icon(_getPastNoteTypeIcon(type), size: 16),
+                                label: Text(_getPastNoteTypeLabel(l10n, type)),
+                                selected: isSelected,
+                                onSelected: (selected) {
+                                  final types = Set<PastNoteType>.from(
+                                    _settings.enabledPastNoteTypes,
+                                  );
+                                  if (selected) {
+                                    types.add(type);
+                                  } else if (types.length > 1) {
+                                    types.remove(type);
+                                  }
+                                  _updateState(() {
+                                    _settings = _settings.copyWith(
+                                      enabledPastNoteTypes: types,
+                                    );
+                                  });
+                                },
                               );
-                            });
-                          },
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 16),
-                  ],
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 16),
+                        ],
 
-                  // 天气筛选
-                  if (_settings.enabledPastNoteTypes.contains(
-                    PastNoteType.sameWeather,
-                  )) ...[
-                    Text(
-                      l10n.smartPushWeatherFilter,
-                      style: theme.textTheme.bodyMedium,
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: WeatherFilterType.values.map((weather) {
-                        final isSelected =
-                            _settings.filterWeatherTypes.contains(weather);
-                        return FilterChip(
-                          avatar: Text(_getWeatherEmoji(weather)),
-                          label: Text(_getWeatherLabel(l10n, weather)),
-                          selected: isSelected,
-                          onSelected: (selected) {
-                            final types = Set<WeatherFilterType>.from(
-                              _settings.filterWeatherTypes,
-                            );
-                            if (selected) {
-                              types.add(weather);
-                            } else {
-                              types.remove(weather);
-                            }
-                            _updateState(() {
-                              _settings = _settings.copyWith(
-                                filterWeatherTypes: types,
+                        // 天气筛选
+                        if (_settings.enabledPastNoteTypes.contains(
+                          PastNoteType.sameWeather,
+                        )) ...[
+                          Text(
+                            l10n.smartPushWeatherFilter,
+                            style: theme.textTheme.bodyMedium,
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: WeatherFilterType.values.map((weather) {
+                              final isSelected = _settings.filterWeatherTypes
+                                  .contains(weather);
+                              return FilterChip(
+                                avatar: Text(_getWeatherEmoji(weather)),
+                                label: Text(_getWeatherLabel(l10n, weather)),
+                                selected: isSelected,
+                                onSelected: (selected) {
+                                  final types = Set<WeatherFilterType>.from(
+                                    _settings.filterWeatherTypes,
+                                  );
+                                  if (selected) {
+                                    types.add(weather);
+                                  } else {
+                                    types.remove(weather);
+                                  }
+                                  _updateState(() {
+                                    _settings = _settings.copyWith(
+                                      filterWeatherTypes: types,
+                                    );
+                                  });
+                                },
                               );
-                            });
-                          },
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 16),
-                  ],
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 16),
+                        ],
 
-                  // 标签筛选
-                  Text(
-                    l10n.smartPushTagFilter,
-                    style: theme.textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    l10n.smartPushTagFilterDesc,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  if (_availableTags.isEmpty)
-                    Text(
-                      l10n.noTagsAvailable,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    )
-                  else
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _availableTags.map((tag) {
-                        final isSelected = _settings.filterTagIds.contains(
-                          tag.id,
-                        );
-                        return FilterChip(
-                          avatar: tag.icon != null && tag.icon!.isNotEmpty
-                              ? Text(
-                                  tag.icon!,
-                                  style: const TextStyle(fontSize: 14),
-                                )
-                              : null,
-                          label: Text(tag.localizedName(l10n)),
-                          selected: isSelected,
-                          onSelected: (selected) {
-                            final tagIds = List<String>.from(
-                              _settings.filterTagIds,
-                            );
-                            if (selected) {
-                              tagIds.add(tag.id);
-                            } else {
-                              tagIds.remove(tag.id);
-                            }
-                            _updateState(() {
-                              _settings = _settings.copyWith(
-                                filterTagIds: tagIds,
+                        // 标签筛选
+                        Text(
+                          l10n.smartPushTagFilter,
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          l10n.smartPushTagFilterDesc,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        if (_availableTags.isEmpty)
+                          Text(
+                            l10n.noTagsAvailable,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          )
+                        else
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: _availableTags.map((tag) {
+                              final isSelected =
+                                  _settings.filterTagIds.contains(
+                                tag.id,
                               );
-                            });
-                          },
-                        );
-                      }).toList(),
+                              return FilterChip(
+                                avatar: tag.icon != null && tag.icon!.isNotEmpty
+                                    ? Text(
+                                        tag.icon!,
+                                        style: theme.textTheme.bodyMedium,
+                                      )
+                                    : null,
+                                label: Text(tag.localizedName(l10n)),
+                                selected: isSelected,
+                                onSelected: (selected) {
+                                  final tagIds = List<String>.from(
+                                    _settings.filterTagIds,
+                                  );
+                                  if (selected) {
+                                    tagIds.add(tag.id);
+                                  } else {
+                                    tagIds.remove(tag.id);
+                                  }
+                                  _updateState(() {
+                                    _settings = _settings.copyWith(
+                                      filterTagIds: tagIds,
+                                    );
+                                  });
+                                },
+                              );
+                            }).toList(),
+                          ),
+                      ],
                     ),
-                ],
-              ),
-            ),
+                  )
+                : const SizedBox.shrink(),
           ),
         ],
       ),

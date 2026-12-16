@@ -155,10 +155,10 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
       );
       final tags = tagMaps.map((t) => t['tag_id']).whereType<String>().toList();
 
-      final mutableMap = Map<String, dynamic>.from(maps.first);
-      mutableMap['tag_ids'] = tags.join(',');
-
-      return _tryParseQuoteRow(mutableMap);
+      return _tryParseQuoteRow(
+        maps.first,
+        tagsByQuoteId: <String, List<String>>{id: tags},
+      );
     } catch (e, stackTrace) {
       logError(
         '获取指定ID笔记失败',

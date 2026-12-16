@@ -57,6 +57,7 @@ class _ExportDatabase extends Fake implements DatabaseService {
     String? dateStart,
     String? dateEnd,
     bool includeDeleted = false,
+    bool includeExtAttributes = false,
   }) async =>
       offset == 0 ? [hiddenNote] : [];
 

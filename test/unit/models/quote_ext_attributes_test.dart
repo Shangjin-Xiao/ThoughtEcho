@@ -196,5 +196,142 @@ void main() {
       );
       expect(sanitized.extAttributes, equals({'valid_key': 'ok'}));
     });
+
+    test('fromJson 与 copyWith 单次清洗/零重洗快路径验证', () {
+      // 1. 仅含 ext_attributes 列（无未知顶层键）：仅清洗 1 次
+      Quote.resetDebugExtAttributesSanitizeCountForTest();
+      final fromColumnOnly = Quote.fromJson({
+        ...baseJson(),
+        'ext_attributes': jsonEncode({
+          'reading_progress': 0.5,
+          'nested': {'step': 2},
+        }),
+      });
+      expect(Quote.debugExtAttributesSanitizeCountForTest, equals(1));
+      expect(fromColumnOnly.extAttributes, isNotNull);
+      expect(
+        () => fromColumnOnly.extAttributes!['x'] = 1,
+        throwsUnsupportedError,
+      );
+
+      // 2. 同时含 ext_attributes 列与未知顶层键：合并后仅清洗 1 次
+      Quote.resetDebugExtAttributesSanitizeCountForTest();
+      final fromMerged = Quote.fromJson({
+        ...baseJson(),
+        'ext_attributes': jsonEncode({'a': 1, 'b': 2}),
+        'b': 20,
+        'c': 3,
+      });
+      expect(Quote.debugExtAttributesSanitizeCountForTest, equals(1));
+      expect(fromMerged.extAttributes, equals({'a': 1, 'b': 20, 'c': 3}));
+
+      // 3. copyWith 未修改 extAttributes：0 次清洗且直接复用同一不可变引用
+      Quote.resetDebugExtAttributesSanitizeCountForTest();
+      final copied = fromMerged.copyWith(content: '仅修改正文');
+      expect(Quote.debugExtAttributesSanitizeCountForTest, equals(0));
+      expect(identical(copied.extAttributes, fromMerged.extAttributes), isTrue);
+
+      // 4. copyWith 显式修改 extAttributes：清洗 1 次
+      Quote.resetDebugExtAttributesSanitizeCountForTest();
+      final updatedExt = fromMerged.copyWith(extAttributes: {'new_k': 'v'});
+      expect(Quote.debugExtAttributesSanitizeCountForTest, equals(1));
+      expect(updatedExt.extAttributes, equals({'new_k': 'v'}));
+
+      // 5. toDatabaseMap 对已冻结实例不触发二次清洗
+      Quote.resetDebugExtAttributesSanitizeCountForTest();
+      final dbMap = updatedExt.toDatabaseMap();
+      expect(Quote.debugExtAttributesSanitizeCountForTest, equals(0));
+      expect(dbMap['ext_attributes'], equals(jsonEncode({'new_k': 'v'})));
+    });
+
+    test('fromDatabaseRow 零拷贝解析、标签直传与异常日志脱敏', () {
+      // 1. 无 ext_attributes 列：0 次清洗，直接保留传入 tagIds
+      Quote.resetDebugExtAttributesSanitizeCountForTest();
+      final listRow = <String, Object?>{
+        'id': 'row-fast-1',
+        'content': '数据库行直读',
+        'date': '2026-12-01T08:00:00.000Z',
+        'favorite_count': 3,
+        'is_deleted': 0,
+      };
+      final withoutExt = Quote.fromDatabaseRow(
+        listRow,
+        tagIds: const ['tag-1', 'tag-2'],
+      );
+      expect(Quote.debugExtAttributesSanitizeCountForTest, equals(0));
+      expect(withoutExt.tagIds, equals(['tag-1', 'tag-2']));
+      expect(withoutExt.extAttributes, isNull);
+      expect(withoutExt.hasCachedParsedDateForTest, isTrue);
+
+      // 2. 含 ext_attributes 列：单次清洗且结果不可变
+      Quote.resetDebugExtAttributesSanitizeCountForTest();
+      final withExt = Quote.fromDatabaseRow(
+        <String, Object?>{
+          ...listRow,
+          'ext_attributes': jsonEncode({'tier': 'pro', 'rank': 7}),
+        },
+        tagIds: const <String>[],
+      );
+      expect(Quote.debugExtAttributesSanitizeCountForTest, equals(1));
+      expect(withExt.tagIds, isEmpty);
+      expect(withExt.extAttributes, equals({'tier': 'pro', 'rank': 7}));
+      expect(
+        () => withExt.extAttributes!['mutate'] = true,
+        throwsUnsupportedError,
+      );
+
+      // 3. 异常时不泄露 content / delta_content / ext_attributes 明文
+      const secretBody = 'PRIVATE_SECRET_NOTE_BODY_999';
+      const secretExt = 'PRIVATE_SECRET_EXT_999';
+      expect(
+        () => Quote.fromDatabaseRow(<String, Object?>{
+          'id': 'row-bad-type',
+          'content': secretBody,
+          'date': '2026-12-01T08:00:00.000Z',
+          'latitude': 'not-a-num',
+          'ext_attributes': jsonEncode({'secret': secretExt}),
+        }),
+        throwsA(
+          isA<FormatException>()
+              .having(
+                (e) => e.message,
+                'does not leak content',
+                isNot(contains(secretBody)),
+              )
+              .having(
+                (e) => e.message,
+                'does not leak ext_attributes',
+                isNot(contains(secretExt)),
+              ),
+        ),
+      );
+    });
+
+    test('多字节 UTF-8（中文与 Emoji）严格按 64KB 字节上限判定', () {
+      // 每个中文字符占 3 字节 UTF-8：21846 个中文字符 = 65538 字节 > 65536 字节（尽管字符数 < 65536）
+      final cjkOverLimit = '字' * 21846;
+      expect(
+        Quote.encodeExtAttributesColumn({'text': cjkOverLimit}),
+        isNull,
+      );
+      expect(
+        Quote.parseExtAttributesColumn(jsonEncode({'text': cjkOverLimit})),
+        isNull,
+      );
+
+      // 代理对 Emoji（4 字节 UTF-8）：16385 个 Emoji = 65540 字节 > 65536 字节
+      final emojiOverLimit = '😀' * 16385;
+      expect(
+        Quote.encodeExtAttributesColumn({'text': emojiOverLimit}),
+        isNull,
+      );
+
+      // 在上限内应正常编码与解析
+      final cjkWithinLimit = '字' * 20000;
+      final encoded = Quote.encodeExtAttributesColumn({'text': cjkWithinLimit});
+      expect(encoded, isNotNull);
+      expect(Quote.parseExtAttributesColumn(encoded),
+          equals({'text': cjkWithinLimit}));
+    });
   });
 }

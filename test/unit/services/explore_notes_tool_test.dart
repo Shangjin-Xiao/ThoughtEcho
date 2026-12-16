@@ -53,6 +53,7 @@ class _TestDatabaseService extends DatabaseService {
     String? dateStart,
     String? dateEnd,
     bool includeDeleted = false,
+    bool includeExtAttributes = false,
   }) async {
     final rows = _filteredAndSorted(searchQuery: searchQuery);
     if (offset >= rows.length) {

@@ -815,13 +815,13 @@ void main() {
       final firstMotionBefore =
           tester.widget<NoteItemMotion>(find.byType(NoteItemMotion).first);
 
-      // 静止期：预热测量后一级一级把缓存区往外撑（0 -> 400 -> 800 -> 1200 -> 1600）
+      // 静止期：预热测量后一级一级把缓存区往外撑（0 -> 400 -> 800）
       for (var i = 0; i < 60; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
 
-      // 验证 ValueNotifier 扩充至上限 1600px
-      expect(state.idleCacheExtentBoostNotifierForTest.value, 1600.0);
+      // 验证 ValueNotifier 扩充至上限 800px
+      expect(state.idleCacheExtentBoostNotifierForTest.value, 800.0);
 
       // 验证全量 state 更新次数在缓存区扩充期间保持不变（0 次新增）
       expect(
@@ -830,7 +830,7 @@ void main() {
         reason: '_growIdleCacheExtent 步进期间 _stateUpdateCount 不应递增',
       );
 
-      // 验证在 _idleCacheExtentBoostNotifier 从 0 逐步递增至 1600px 的 4 轮步进过程中，
+      // 验证在 _idleCacheExtentBoostNotifier 从 0 逐步递增至 800px 的 2 轮步进过程中，
       // 已挂载卡片的 itemBuilder 触发计数为 0
       expect(
         state.mountedItemRebuildCountForTest,
@@ -846,14 +846,14 @@ void main() {
         reason: '已挂载的首张卡片在缓存区步进期间不应重新构造',
       );
 
-      // 验证 ListView 仍正常匹配且 scrollCacheExtent 随 ValueNotifier 正确扩充至基础高度 + 1600px
+      // 验证 ListView 仍正常匹配且 scrollCacheExtent 随 ValueNotifier 正确扩充至基础高度 + 800px
       expect(find.byType(ListView), findsOneWidget);
       final finalListView = tester.widget<ListView>(find.byType(ListView));
       expect(
         finalListView.scrollCacheExtent!.value,
-        equals(initialCacheExtent + 1600.0),
+        equals(initialCacheExtent + 800.0),
         reason:
-            'ListView 的 scrollCacheExtent 随 ValueNotifier 正确递增至基础高度 + 1600px',
+            'ListView 的 scrollCacheExtent 随 ValueNotifier 正确递增至基础高度 + 800px',
       );
 
       // 回归断言：局部扩充缓存区后，首张卡片的引导 GlobalKey 必须始终保留有效上下文，不得被赋空脱落

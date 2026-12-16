@@ -168,8 +168,10 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       ValueNotifier<String?>(null);
   String? get _aiSummary => _aiSummaryNotifier.value;
   set _aiSummary(String? value) => _aiSummaryNotifier.value = value;
+  bool _aiSummaryModified = false;
 
   Quote? _fullInitialQuote;
+  Future<void>? _fullQuoteFetchFuture;
   final ValueNotifier<bool> _isLoadingFullQuoteNotifier =
       ValueNotifier<bool>(false);
   bool get _isLoadingFullQuote => _isLoadingFullQuoteNotifier.value;
@@ -626,13 +628,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       _captureInitialState();
 
       // 异步获取完整的 Quote 信息（防止列表页传递的是不完整的对象）
-      _isLoadingFullQuote = true;
-      _fetchFullQuote().whenComplete(() {
-        if (mounted) {
-          _recordDialogPerfStateChange('fullQuoteLoadingDone');
-          _isLoadingFullQuote = false;
-        }
-      });
+      unawaited(_ensureFullQuoteFetch());
     }
 
     // 优化：完全异步执行重量级操作，不阻塞 UI
@@ -834,22 +830,70 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       if (fullQuote != null && mounted) {
         _recordDialogPerfStateChange('fullQuoteLoaded');
         _controller.hydrateFromQuote(fullQuote);
-        if (fullQuote.categoryId != null) {
+        if (_controller.selectedCategory == null &&
+            fullQuote.categoryId != null) {
           final category = await db.getTagById(fullQuote.categoryId!);
-          if (category != null && mounted) {
+          if (category != null &&
+              mounted &&
+              _controller.selectedCategory == null) {
             _controller.selectedCategory = category;
           }
         }
         if (!mounted) return;
         _fullInitialQuote = fullQuote;
-        // 如果列表页传递的对象缺少 AI 分析等大字段，这里补全
-        if (_aiSummary == null && fullQuote.aiAnalysis != null) {
+        // 如果列表页传递的对象缺少 AI 分析等大字段，这里补全；
+        // 若用户已主动删除或修改 AI 分析，则不再用数据库旧值覆盖
+        if (!_aiSummaryModified &&
+            _aiSummary == null &&
+            fullQuote.aiAnalysis != null) {
           _aiSummary = fullQuote.aiAnalysis;
         }
       }
     } catch (e) {
       logDebug('获取完整笔记详情失败: $e');
     }
+  }
+
+  Future<void> _ensureFullQuoteFetch() {
+    final existing = _fullQuoteFetchFuture;
+    if (existing != null) return existing;
+    if (!mounted || widget.initialQuote?.id == null) {
+      return Future<void>.value();
+    }
+    _isLoadingFullQuote = true;
+    final future = _fetchFullQuote().whenComplete(() {
+      if (_fullInitialQuote == null) {
+        _fullQuoteFetchFuture = null;
+      }
+      if (mounted) {
+        _recordDialogPerfStateChange('fullQuoteLoadingDone');
+        _isLoadingFullQuote = false;
+      }
+    });
+    _fullQuoteFetchFuture = future;
+    return future;
+  }
+
+  /// 等待编辑模式下的 `getQuoteById` 补全完成（带短超时兜底）。
+  ///
+  /// 返回 `true` 表示无需补全或已成功补全完整记录，可安全执行整行保存；
+  /// 返回 `false` 表示补全超时、失败或记录不存在，调用方必须中止整行写回以免覆盖
+  /// 数据库中的 `ext_attributes`、`ai_analysis` 与 `summary`。
+  Future<bool> _awaitFullQuoteHydration({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    if (widget.initialQuote?.id == null) return true;
+    if (_fullInitialQuote != null) return true;
+    try {
+      await _ensureFullQuoteFetch().timeout(timeout);
+    } on TimeoutException {
+      logDebug('等待完整笔记详情超时，中止整行写回以防覆盖未加载字段');
+      return false;
+    } catch (_) {
+      // _fetchFullQuote 内部已兜底记录异常
+      return false;
+    }
+    return mounted && _fullInitialQuote != null;
   }
 
   // 优化：数据库变化监听回调 - 自动更新标签列表（带防抖）
@@ -1881,6 +1925,23 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     final navigator = Navigator.of(context);
 
     try {
+      if (widget.initialQuote?.id != null) {
+        final hydrated = await _awaitFullQuoteHydration();
+        if (!mounted) {
+          _isSaving = false;
+          return null;
+        }
+        if (!hydrated) {
+          logDebug('完整笔记详情尚未就绪，中止保存以防覆盖数据库已有字段');
+          AppSnackBar.warning(
+            context,
+            AppLocalizations.of(context).loadingDataPleaseWait,
+          );
+          _isSaving = false;
+          return null;
+        }
+      }
+
       // 获取当前时间段
       final String currentDayPeriodKey = TimeUtils.getCurrentDayPeriodKey();
 
@@ -2260,6 +2321,22 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                                                       .currentPosition
                                                       ?.longitude;
 
+                                      if (widget.initialQuote?.id != null) {
+                                        final hydrated =
+                                            await _awaitFullQuoteHydration();
+                                        if (!context.mounted) return;
+                                        if (!hydrated) {
+                                          AppSnackBar.warning(
+                                            context,
+                                            AppLocalizations.of(context)
+                                                .loadingDataPleaseWait,
+                                          );
+                                          return;
+                                        }
+                                      }
+                                      final hydratedQuote = _fullInitialQuote ??
+                                          widget.initialQuote;
+
                                       final tempQuote = Quote(
                                         id: widget.initialQuote
                                             ?.id, // 保持原有ID（如果是编辑模式）
@@ -2291,23 +2368,22 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                                             : null,
                                         weather: currentWeather,
                                         temperature: currentTemperature,
-                                        aiAnalysis:
-                                            widget.initialQuote?.aiAnalysis,
-                                        sentiment:
-                                            widget.initialQuote?.sentiment,
-                                        keywords: widget.initialQuote?.keywords,
-                                        summary: widget.initialQuote?.summary,
-                                        categoryId:
-                                            widget.initialQuote?.categoryId,
+                                        aiAnalysis: _aiSummaryModified
+                                            ? _aiSummary
+                                            : (_aiSummary ??
+                                                hydratedQuote?.aiAnalysis),
+                                        sentiment: hydratedQuote?.sentiment,
+                                        keywords: hydratedQuote?.keywords,
+                                        summary: hydratedQuote?.summary,
+                                        categoryId: hydratedQuote?.categoryId,
                                         editSource:
                                             widget.initialQuote?.editSource,
                                         deltaContent:
                                             widget.initialQuote?.deltaContent,
                                         dayPeriod:
                                             widget.initialQuote?.dayPeriod,
-                                        extAttributes: (_fullInitialQuote ??
-                                                widget.initialQuote)
-                                            ?.extAttributes,
+                                        extAttributes:
+                                            hydratedQuote?.extAttributes,
                                       );
 
                                       if (!context.mounted) return;
@@ -2603,6 +2679,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                                         AppShapeTokens.of(context).buttonRadius,
                                       ),
                                       onTap: () {
+                                        _aiSummaryModified = true;
                                         _aiSummary = null;
                                       },
                                       child: Icon(

@@ -33,6 +33,7 @@ mixin _DatabasePaginationMixin on _DatabaseServiceBase, _DatabaseQueryMixin {
       dateEnd: null,
       includeDeleted: includeDeleted,
       enforceForegroundLifecycle: true,
+      includeExtAttributes: false,
     );
 
     return _coalesceInFlightQuoteQuery(

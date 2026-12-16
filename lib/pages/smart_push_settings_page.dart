@@ -31,14 +31,11 @@ class SmartPushSettingsPage extends StatefulWidget {
   State<SmartPushSettingsPage> createState() => _SmartPushSettingsPageState();
 }
 
-class _SmartPushSettingsPageState extends State<SmartPushSettingsPage>
-    with SingleTickerProviderStateMixin {
+class _SmartPushSettingsPageState extends State<SmartPushSettingsPage> {
   SmartPushSettings _settings = SmartPushSettings.defaultSettings();
   List<NoteTag> _availableTags = [];
   bool _isLoading = true;
   bool _isTesting = false;
-  late AnimationController _animationController;
-  late Animation<double> _fadeAnimation;
 
   void _updateState(VoidCallback fn) {
     if (!mounted) return;
@@ -49,21 +46,7 @@ class _SmartPushSettingsPageState extends State<SmartPushSettingsPage>
   void initState() {
     super.initState();
     AptabaseHelper.trackPageView('smart_push_settings');
-    _animationController = AnimationController(
-      duration: const Duration(milliseconds: 300),
-      vsync: this,
-    );
-    _fadeAnimation = CurvedAnimation(
-      parent: _animationController,
-      curve: Curves.easeInOut,
-    );
     _loadData();
-  }
-
-  @override
-  void dispose() {
-    _animationController.dispose();
-    super.dispose();
   }
 
   Future<void> _loadData() async {
@@ -80,9 +63,6 @@ class _SmartPushSettingsPageState extends State<SmartPushSettingsPage>
           _availableTags = tags;
           _isLoading = false;
         });
-        if (_settings.showAdvancedOptions) {
-          _animationController.forward();
-        }
 
         // 检查是否有精确闹钟权限（如果已启用功能但缺少权限）
         // 延迟执行以确保页面已构建完成
