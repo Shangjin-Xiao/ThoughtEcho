@@ -61,6 +61,7 @@ class _EmptyPeriodDatabaseService extends DatabaseService {
     String? dateStart,
     String? dateEnd,
     bool includeDeleted = false,
+    bool includeExtAttributes = false,
   }) async {
     return const [];
   }
@@ -243,6 +244,7 @@ class _DelayedEmptyPeriodDatabaseService extends _EmptyPeriodDatabaseService {
     String? dateStart,
     String? dateEnd,
     bool includeDeleted = false,
+    bool includeExtAttributes = false,
   }) async {
     getUserQuotesCalls++;
     if (getUserQuotesCalls == 1 && firstLookupCompleter != null) {

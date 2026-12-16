@@ -774,6 +774,129 @@ void main() {
     );
 
     testWidgets(
+      'QuoteListViewByConflict 保留冲突笔记前通过 getQuoteById 补全完整记录，保留 extAttributes/aiAnalysis/summary',
+      (tester) async {
+        final databaseService = _StreamingFakeDatabaseService();
+        final projectedConflict = Quote(
+          id: 'conflict-ext-1',
+          content: '[冲突备份] 冲突正文',
+          date: DateTime(2026, 8, 20).toIso8601String(),
+          categoryId: 'sync_conflict',
+          lastModified: '2026-08-20T10:00:00.000Z',
+        );
+        final fullConflict = projectedConflict.copyWith(
+          aiAnalysis: '冲突笔记完整 AI 分析',
+          summary: '冲突笔记完整摘要',
+          extAttributes: const {
+            'reading_progress': 0.66,
+            'future_meta': {'pinned': true},
+          },
+        );
+        databaseService.fullQuotesById['conflict-ext-1'] = fullConflict;
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider<DatabaseService>.value(
+            value: databaseService,
+            child: MaterialApp(
+              theme: ThemeData(
+                useMaterial3: true,
+                extensions: [
+                  AppShapeTokens.fromForm(
+                    ThemeStyleForm.material,
+                    Brightness.light,
+                  ),
+                  AppSemanticColors.light,
+                ],
+              ),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              locale: const Locale('zh'),
+              home: const Scaffold(body: QuoteListViewByConflict()),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        databaseService.emit([projectedConflict], hasMore: false);
+        await tester.pump();
+
+        await tester.tap(find.byIcon(Icons.check));
+        await tester.pumpAndSettle();
+
+        expect(databaseService.getQuoteByIdCalls, equals(['conflict-ext-1']));
+        expect(databaseService.updatedQuotes, hasLength(1));
+        final saved = databaseService.updatedQuotes.single;
+        expect(saved.id, equals('conflict-ext-1'));
+        expect(saved.categoryId, equals(''));
+        expect(saved.content, equals('冲突正文'));
+        expect(saved.aiAnalysis, equals('冲突笔记完整 AI 分析'));
+        expect(saved.summary, equals('冲突笔记完整摘要'));
+        expect(
+          saved.extAttributes,
+          equals({
+            'reading_progress': 0.66,
+            'future_meta': {'pinned': true},
+          }),
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await databaseService.disposeStream();
+      },
+    );
+
+    testWidgets(
+      'QuoteListViewByConflict 保留冲突笔记时 getQuoteById 返回 null 则中止写回，不覆盖数据库',
+      (tester) async {
+        final databaseService = _StreamingFakeDatabaseService();
+        final projectedConflict = Quote(
+          id: 'conflict-missing-1',
+          content: '[冲突备份] 已被删除的冲突笔记',
+          date: DateTime(2026, 8, 20).toIso8601String(),
+          categoryId: 'sync_conflict',
+          lastModified: '2026-08-20T10:00:00.000Z',
+        );
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider<DatabaseService>.value(
+            value: databaseService,
+            child: MaterialApp(
+              theme: ThemeData(
+                useMaterial3: true,
+                extensions: [
+                  AppShapeTokens.fromForm(
+                    ThemeStyleForm.material,
+                    Brightness.light,
+                  ),
+                  AppSemanticColors.light,
+                ],
+              ),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              locale: const Locale('zh'),
+              home: const Scaffold(body: QuoteListViewByConflict()),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        databaseService.emit([projectedConflict], hasMore: false);
+        await tester.pump();
+
+        await tester.tap(find.byIcon(Icons.check));
+        await tester.pumpAndSettle();
+
+        expect(
+          databaseService.getQuoteByIdCalls,
+          equals(['conflict-missing-1']),
+        );
+        expect(databaseService.updatedQuotes, isEmpty);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await databaseService.disposeStream();
+      },
+    );
+
+    testWidgets(
       '非活动标签页期间门控数据流事件不重建列表，重新激活后立即应用最新数据',
       (tester) async {
         final databaseService = _StreamingFakeDatabaseService();
@@ -903,6 +1026,21 @@ class _StreamingFakeDatabaseService extends DatabaseService {
   String? lastSearchQuery;
   Object? loadMoreError;
   VoidCallback? onLoadMoreSuccess;
+  final Map<String, Quote> fullQuotesById = <String, Quote>{};
+  final List<String> getQuoteByIdCalls = <String>[];
+  final List<Quote> updatedQuotes = <Quote>[];
+
+  @override
+  Future<Quote?> getQuoteById(String id, {bool includeDeleted = false}) async {
+    getQuoteByIdCalls.add(id);
+    return fullQuotesById[id];
+  }
+
+  @override
+  Future<QuoteUpdateResult> updateQuote(Quote quote) async {
+    updatedQuotes.add(quote);
+    return QuoteUpdateResult.updated;
+  }
 
   @override
   bool get isInitialized => true;
@@ -997,6 +1135,7 @@ class _LifecycleAwareRealPaginationDbService extends DatabaseService {
     String? dateStart,
     String? dateEnd,
     bool includeDeleted = false,
+    bool includeExtAttributes = false,
   }) async {
     final gate = queryGate;
     if (gate != null) {

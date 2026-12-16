@@ -3,8 +3,20 @@ part of '../note_full_editor_page.dart';
 /// Document initialization, content processing, and memory-safe content
 /// retrieval for the rich text editor.
 extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
-  /// 异步获取完整笔记数据
-  Future<void> _fetchFullQuote() async {
+  /// 异步获取完整笔记数据（去重保存 Future，供快速保存与 AI 入口等待补全）
+  Future<void> _fetchFullQuote() {
+    final existing = _editorState.fullQuoteFetchFuture;
+    if (existing != null) return existing;
+    if (!mounted || widget.initialQuote?.id == null) {
+      return Future<void>.value();
+    }
+
+    final future = _runFetchFullQuote();
+    _editorState.fullQuoteFetchFuture = future;
+    return future;
+  }
+
+  Future<void> _runFetchFullQuote() async {
     if (!mounted || widget.initialQuote?.id == null) return;
 
     try {
@@ -12,6 +24,7 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
       final fullQuote = await db.getQuoteById(widget.initialQuote!.id!);
       if (fullQuote != null && mounted) {
         _updateState(() {
+          _editorState.isFullQuoteHydrated = true;
           _editorState.fullInitialQuote = fullQuote;
           // 如果列表页传入的是精简版 Quote，这里的补全不应被算作用户修改。
           _metadataState.hydrateAiAnalysisIfUnchanged(fullQuote.aiAnalysis);
@@ -21,12 +34,41 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
     } catch (e) {
       logDebug('获取完整笔记数据失败: $e');
     } finally {
+      if (!_editorState.isFullQuoteHydrated) {
+        _editorState.fullQuoteFetchFuture = null;
+      }
       if (mounted) {
         _updateState(() {
           _editorState.isLoadingFullQuote = false;
         });
       }
     }
+  }
+
+  /// 等待编辑模式下的 `getQuoteById` 补全完成（带短超时兜底）。
+  ///
+  /// 返回 `true` 表示无需补全或已完成完整记录补全，可安全执行整行保存；
+  /// 返回 `false` 表示补全超时、失败或记录不存在，调用方必须中止整行写回以免覆盖
+  /// 数据库中的 `ext_attributes`、`ai_analysis` 与 `summary`。
+  Future<bool> _awaitFullQuoteHydration({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    if (widget.initialQuote?.id == null) {
+      return true;
+    }
+    if (_editorState.isFullQuoteHydrated) {
+      return true;
+    }
+    try {
+      await _fetchFullQuote().timeout(timeout);
+    } on TimeoutException {
+      logDebug('等待完整笔记数据超时，中止整行写回以防覆盖未加载字段');
+      return false;
+    } catch (_) {
+      // _runFetchFullQuote 内部已兜底记录异常
+      return false;
+    }
+    return mounted && _editorState.isFullQuoteHydrated;
   }
 
   /// 显示编辑器功能引导：元数据和工具栏两个候选里只放一个。

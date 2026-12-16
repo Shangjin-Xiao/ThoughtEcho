@@ -85,6 +85,7 @@ class _TempPathProvider extends Fake
 class _FakeExportDb extends Fake implements DatabaseService {
   _FakeExportDb(this.quotes);
   final List<Quote> quotes;
+  bool? lastIncludeExtAttributes;
 
   @override
   Future<List<Map<String, dynamic>>> getAllTagMaps() async => [];
@@ -117,8 +118,11 @@ class _FakeExportDb extends Fake implements DatabaseService {
     String? dateStart,
     String? dateEnd,
     bool includeDeleted = false,
-  }) async =>
-      offset == 0 ? quotes : const <Quote>[];
+    bool includeExtAttributes = false,
+  }) async {
+    lastIncludeExtAttributes = includeExtAttributes;
+    return offset == 0 ? quotes : const <Quote>[];
+  }
 
   @override
   Future<List<Map<String, dynamic>>> getTombstonesForBackup() async => [];
@@ -276,14 +280,16 @@ void main() {
         equals({'source_app': 'v25', 'pinned_rank': 1}),
       );
 
+      final fakeExportDb = _FakeExportDb([finalQuote]);
       final exportService = BackupService(
-        databaseService: _FakeExportDb([finalQuote]),
+        databaseService: fakeExportDb,
         settingsService: _FakeExportSettings(),
         aiAnalysisDbService: _FakeExportAnalyses(),
       );
       final exportedPath = await exportService.exportAllData(
         includeMediaFiles: false,
       );
+      expect(fakeExportDb.lastIncludeExtAttributes, isTrue);
       final exportedJson = jsonDecode(
         await File(exportedPath).readAsString(),
       ) as Map<String, dynamic>;
@@ -395,9 +401,17 @@ void main() {
           ),
         );
 
+        final defaultListedQuotes = await realDbService.getUserQuotes(
+          excludeHiddenNotes: false,
+          includeDeleted: true,
+        );
+        expect(defaultListedQuotes, hasLength(1));
+        expect(defaultListedQuotes.first.extAttributes, isNull);
+
         final listedQuotes = await realDbService.getUserQuotes(
           excludeHiddenNotes: false,
           includeDeleted: true,
+          includeExtAttributes: true,
         );
         expect(listedQuotes, hasLength(1));
         expect(
@@ -457,6 +471,7 @@ void main() {
         final mergedList = await peerDbService.getUserQuotes(
           excludeHiddenNotes: false,
           includeDeleted: true,
+          includeExtAttributes: true,
         );
         expect(mergedList, hasLength(1));
         expect(mergedList.first.content, equals('远端更新后的正文'));

@@ -105,9 +105,13 @@ class _TestWeatherService extends ChangeNotifier implements WeatherService {
 }
 
 class _TestDatabaseService extends ChangeNotifier implements DatabaseService {
+  _TestDatabaseService([this._quote]);
+
+  final Quote? _quote;
+
   @override
   Future<Quote?> getQuoteById(String id, {bool includeDeleted = false}) async =>
-      null;
+      _quote?.id == id ? _quote : null;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -166,7 +170,7 @@ void main() {
             value: _TestWeatherService(),
           ),
           ChangeNotifierProvider<DatabaseService>.value(
-            value: _TestDatabaseService(),
+            value: _TestDatabaseService(initialQuote),
           ),
           ChangeNotifierProvider<FeatureGuideService>.value(
             value: _TestFeatureGuideService(),
@@ -247,7 +251,7 @@ void main() {
             value: _TestWeatherService(),
           ),
           ChangeNotifierProvider<DatabaseService>.value(
-            value: _TestDatabaseService(),
+            value: _TestDatabaseService(initialQuote),
           ),
           ChangeNotifierProvider<FeatureGuideService>.value(
             value: _TestFeatureGuideService(),

@@ -135,6 +135,7 @@ class _FakeDatabaseService extends DatabaseService {
     String? dateStart,
     String? dateEnd,
     bool includeDeleted = false,
+    bool includeExtAttributes = false,
   }) async =>
       _quotes.take(limit).toList(growable: false);
 }

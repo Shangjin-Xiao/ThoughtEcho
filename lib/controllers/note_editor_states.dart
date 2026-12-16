@@ -56,6 +56,8 @@ class NoteEditorState extends ChangeNotifier {
   bool _isLoadingFullQuote = false;
   bool _richTextLoadFailed = false;
   Quote? _fullInitialQuote;
+  bool isFullQuoteHydrated = false;
+  Future<void>? fullQuoteFetchFuture;
   Timer? _draftSaveTimer;
   VoidCallback? _draftChangeListener;
   bool _disposed = false;

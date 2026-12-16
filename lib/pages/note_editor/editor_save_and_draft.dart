@@ -371,7 +371,7 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
   Future<bool> _saveContent({bool popOnSuccess = true}) async {
     // Set the guard before the first await so every save entry point, including
     // the app-bar action, is protected from rapid repeated taps.
-    if (_mediaState.isSaving || _editorState.isLoadingFullQuote) return false;
+    if (_mediaState.isSaving) return false;
 
     _editorState.cancelDraftSave();
     _editorState.draftLoaded = false;
@@ -383,6 +383,22 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
     logDebug('开始保存笔记内容...');
     if (mounted) {
       _mediaState.beginSave(status: l10n.preparingProcess);
+    }
+
+    if (widget.initialQuote?.id != null) {
+      final hydrated = await _awaitFullQuoteHydration();
+      if (!mounted) {
+        _resetSaveUiAfterFailure();
+        return false;
+      }
+      if (!hydrated) {
+        logDebug('完整笔记数据尚未就绪，中止保存以防覆盖数据库已有字段');
+        AppSnackBar.warning(context, l10n.loadingDataPleaseWait);
+        _editorState.draftLoaded = true;
+        _resetSaveUiAfterFailure();
+        _onDraftChanged();
+        return false;
+      }
     }
 
     try {
