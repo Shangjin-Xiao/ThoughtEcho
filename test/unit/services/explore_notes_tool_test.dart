@@ -382,6 +382,7 @@ class _MalformedPageDatabaseService extends _TestDatabaseService {
     String? dateStart,
     String? dateEnd,
     bool includeDeleted = false,
+    bool includeExtAttributes = false,
   }) async {
     final rows = await super.getUserQuotes(
       tagIds: tagIds,
@@ -396,6 +397,7 @@ class _MalformedPageDatabaseService extends _TestDatabaseService {
       dateStart: dateStart,
       dateEnd: dateEnd,
       includeDeleted: includeDeleted,
+      includeExtAttributes: includeExtAttributes,
     );
     if (offset == 0 && rows.length > skippedCountOnFirstPage) {
       return rows.sublist(0, rows.length - skippedCountOnFirstPage);
