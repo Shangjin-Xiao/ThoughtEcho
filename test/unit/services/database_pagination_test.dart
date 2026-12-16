@@ -766,6 +766,68 @@ void main() {
     );
 
     test(
+      '单航班签名隔离：相同筛选条件下 includeExtAttributes=false 与 true 并发不共享在途结果',
+      () async {
+        await service.addQuote(
+          Quote(
+            id: 'ext-flight-1',
+            content: '带扩展属性的并发查询笔记',
+            date: DateTime(2026, 8, 2).toIso8601String(),
+            extAttributes: const {
+              'future_flag': true,
+              'nested': {'rank': 42},
+            },
+          ),
+        );
+
+        final gate = Completer<void>();
+        proxyDb.quotesQueryCount = 0;
+        proxyDb.onQueryQuotes = (proceed) async {
+          await gate.future;
+          return proceed();
+        };
+
+        final listFuture = service.getUserQuotes(
+          offset: 0,
+          limit: 20,
+          includeExtAttributes: false,
+        );
+        final backupFuture = service.getUserQuotes(
+          offset: 0,
+          limit: 20,
+          includeExtAttributes: true,
+        );
+
+        await _drainEventLoop();
+        expect(
+          proxyDb.quotesQueryCount,
+          2,
+          reason: 'includeExtAttributes 不同时必须各自起飞，不能共享同一在途单航班查询',
+        );
+
+        gate.complete();
+        final listQuotes = await listFuture;
+        final backupQuotes = await backupFuture;
+        proxyDb.onQueryQuotes = null;
+
+        expect(listQuotes, hasLength(1));
+        expect(listQuotes.first.extAttributes, isNull);
+        expect(backupQuotes, hasLength(1));
+        expect(
+          backupQuotes.first.extAttributes,
+          equals({
+            'future_flag': true,
+            'nested': {'rank': 42},
+          }),
+        );
+        expect(
+          () => backupQuotes.first.extAttributes!['mutate'] = 1,
+          throwsUnsupportedError,
+        );
+      },
+    );
+
+    test(
       '多页列表在后台连续触发两次 refreshQuotes 时保留已投递快照与回填深度，回到前台后完整恢复不塌缩',
       () async {
         await seedQuotes(6);
@@ -1707,6 +1769,7 @@ class _PagedDatabaseService extends DatabaseService {
     List<String>? selectedDayPeriods,
     bool excludeHiddenNotes = true,
     bool includeDeleted = false,
+    bool includeExtAttributes = false,
   }) async {
     requestedPages.add((offset: offset, limit: limit));
     final hook = onBeforePage;
@@ -1775,6 +1838,7 @@ class _DuplicatePageDatabaseService extends DatabaseService {
     List<String>? selectedDayPeriods,
     bool excludeHiddenNotes = true,
     bool includeDeleted = false,
+    bool includeExtAttributes = false,
   }) async {
     requestedOffsets.add(offset);
     return switch (offset) {

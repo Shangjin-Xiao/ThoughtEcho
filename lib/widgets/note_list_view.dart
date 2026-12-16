@@ -123,13 +123,10 @@ class NoteListView extends StatefulWidget {
   @override
   State<NoteListView> createState() => NoteListViewState();
 
-  /// Returns whether a note-list item should be kept alive after it scrolls off
-  /// screen.
+  /// 返回笔记是否属于富媒体/可展开分级保活档位。
   ///
-  /// Rich/media/expandable notes are expensive to lay out and should keep their
-  /// measured extent. Plain notes are handled by a viewport-relative keep-alive
-  /// window in [NoteListViewState] so a parent rebuild does not sweep the whole
-  /// loaded list.
+  /// 折叠态的富媒体或可展开全屏富文本笔记使用更宽的有界分级保活窗口（而非永久保活），
+  /// 处于展开态的笔记优先维持保活；普通笔记使用更紧的视口保活窗口。
   @visibleForTesting
   static bool shouldKeepAliveQuoteItem(Quote quote) {
     final deltaContent = quote.deltaContent;
@@ -138,7 +135,7 @@ class NoteListView extends StatefulWidget {
     }
 
     // 走缓存，**不要**退回 `deltaContent.contains('"image"')` 那一套。
-    // 这个方法在 `_shouldKeepAliveNoteListItem` 里被每次条目构建调一次，
+    // 这个方法在 `_obtainNoteListRow` 里被每次条目构建调一次，
     // 三次 `contains` 就是三次全量扫描整份 delta JSON，正文越长越贵，
     // 而且每次构建都要重扫一遍——结果一次都不复用。
     if (DeltaMediaCache.hasMediaOf(deltaContent)) {
@@ -146,6 +143,30 @@ class NoteListView extends StatefulWidget {
     }
 
     return QuoteItemWidget.needsExpansionFor(quote);
+  }
+
+  /// 计算单个列表行在分级有界保活策略下的保活状态（含滞回边界与展开态优先）。
+  @visibleForTesting
+  static bool computeKeepAliveForItem({
+    required bool isExpanded,
+    required bool isRichTier,
+    required bool isKeepAll,
+    required int itemIndex,
+    required int centerIndex,
+    required bool currentlyKeptAlive,
+  }) {
+    if (isExpanded || isKeepAll) {
+      return true;
+    }
+    final distance = (itemIndex - centerIndex).abs();
+    final baseRadius = isRichTier
+        ? NoteListViewState.richKeepAliveWindowRadius
+        : NoteListViewState.plainKeepAliveWindowRadius;
+    final hysteresis = isRichTier
+        ? NoteListViewState.richKeepAliveHysteresis
+        : NoteListViewState.plainKeepAliveHysteresis;
+    final limit = currentlyKeptAlive ? baseRadius + hysteresis : baseRadius;
+    return distance <= limit;
   }
 }
 
@@ -376,13 +397,24 @@ class NoteListViewState extends State<NoteListView>
   /// 数据事件里「内容没变、于是沿用旧实例」的行数，
   /// 见 `_reuseUnchangedQuoteInstances`。日志里的 `reuse=`。
   int _quoteInstanceReuseCount = 0;
-  static const int _plainKeepAliveWindowRadius = 18;
-  static const int _plainKeepAliveHysteresis = 4;
-  static const int _plainKeepAliveWindowStep = 4;
+  @visibleForTesting
+  static const int plainKeepAliveWindowRadius = 6;
+  @visibleForTesting
+  static const int plainKeepAliveHysteresis = 2;
+  @visibleForTesting
+  static const int plainKeepAliveWindowStep = 2;
+  @visibleForTesting
+  static const int richKeepAliveWindowRadius = 10;
+  @visibleForTesting
+  static const int richKeepAliveHysteresis = 2;
 
-  /// 普通笔记行视口相对保活窗口的独立通知通道，解耦保活状态更新与行根组件重建。
+  /// 笔记行视口相对保活窗口的独立通知通道，解耦保活状态更新与行根组件重建。
   final ValueNotifier<_PlainKeepAliveWindow> _plainKeepAliveWindowNotifier =
       ValueNotifier<_PlainKeepAliveWindow>(_PlainKeepAliveWindow.keepAll);
+
+  /// 当前实际处于保活状态的笔记 ID 到行保活状态实例的映射，由各行 [_NoteListItemKeepAliveState] 实时维护。
+  /// 记录归属实例可避免定位更换 GlobalKey 时旧实例 `dispose()` 误删新实例已登记的 ID。
+  final Map<String, Object> _activeKeepAliveQuoteOwners = <String, Object>{};
 
   // 空闲预取：首屏就绪后趁列表静止把后续几页提前取好，
   // 让首次快速下滑不在滚动帧内触发分页（数据事件→整列表重建的级联）。
@@ -470,6 +502,9 @@ class NoteListViewState extends State<NoteListView>
   @visibleForTesting
   int get stateUpdateCountForTest => _stateUpdateCount;
 
+  @visibleForTesting
+  String debugQuoteMixStatsText() => _quoteMixStatsText();
+
   _NoteListChildBuilderDelegate? _currentChildDelegate;
 
   @visibleForTesting
@@ -481,7 +516,9 @@ class NoteListViewState extends State<NoteListView>
   static const double _idleCacheExtentStepPx = 400;
 
   /// 撑开的上限。缓存区是**上下对称**的，所以这个数要按「两侧各多留这么多」来读。
-  static const double _maxIdleCacheExtentBoostPx = 1600;
+  @visibleForTesting
+  static const double maxIdleCacheExtentBoostPx = 800;
+  static const double _maxIdleCacheExtentBoostPx = maxIdleCacheExtentBoostPx;
 
   // 修复：添加等待服务初始化的标志
   bool _waitingForServices = true;
@@ -1320,6 +1357,7 @@ class NoteListViewState extends State<NoteListView>
       notifier.dispose();
     }
     _expansionNotifiers.clear();
+    _activeKeepAliveQuoteOwners.clear();
     for (final notifier in _motionNotifiers.values) {
       notifier.dispose();
     }

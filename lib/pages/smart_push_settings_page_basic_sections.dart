@@ -271,7 +271,6 @@ extension _SmartPushSettingsPageBasicSections on _SmartPushSettingsPageState {
                     pushMode: PushMode.smart,
                     showAdvancedOptions: false,
                   );
-                  _animationController.reverse();
                 });
               },
             ),

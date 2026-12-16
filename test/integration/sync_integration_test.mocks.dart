@@ -481,6 +481,7 @@ class MockDatabaseService extends _i1.Mock implements _i15.DatabaseService {
     String? dateStart,
     String? dateEnd,
     bool? includeDeleted = false,
+    bool? includeExtAttributes = false,
   }) =>
       (super.noSuchMethod(
         Invocation.method(
@@ -499,6 +500,7 @@ class MockDatabaseService extends _i1.Mock implements _i15.DatabaseService {
             #dateStart: dateStart,
             #dateEnd: dateEnd,
             #includeDeleted: includeDeleted,
+            #includeExtAttributes: includeExtAttributes,
           },
         ),
         returnValue: _i5.Future<List<_i17.Quote>>.value(<_i17.Quote>[]),

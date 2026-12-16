@@ -304,6 +304,7 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
     List<String>? selectedDayPeriods,
     bool excludeHiddenNotes = true,
     bool includeDeleted = false,
+    bool includeExtAttributes = false,
   });
   Future<List<Quote>> getQuotesForSmartPush({
     int limit = 200,

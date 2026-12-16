@@ -717,15 +717,15 @@ extension _NoteListItemsExtension on NoteListViewState {
           () => expansionNotifier.value,
         );
         final motionNotifier = _obtainMotionNotifier(quoteId);
-        final pinnedKeepAlive = NoteListView.shouldKeepAliveQuoteItem(quote);
+        final isRichKeepAlive = NoteListView.shouldKeepAliveQuoteItem(quote);
 
         Widget itemWidget = _NoteRowSelectionScope(
           quoteId: quoteId,
           controller: _selectionController,
-          builder: (context, selectionMode, isSelected) {
+          builder: (context, selectionMode, isSelected, cardSubtreeKey) {
             debugOnSelectionRowBuild?.call(quoteId);
-            final l10n = AppLocalizations.of(context);
             final card = ValueListenableBuilder<bool>(
+              key: cardSubtreeKey,
               valueListenable: expansionNotifier,
               builder: (context, isExpanded, child) => _obtainQuoteItem(
                 quoteId: quoteId,
@@ -742,56 +742,67 @@ extension _NoteListItemsExtension on NoteListViewState {
               ),
             );
 
-            // 保持外层 wrapper 与 Stack/card 槽位在普通态与多选态完全同构，
-            // 避免切换多选模式时卸载重建每张可见 QuoteItemWidget（保留展开等内部状态）。
-            return Semantics(
-              selected: selectionMode ? isSelected : null,
-              value: selectionMode
-                  ? (isSelected
-                      ? l10n.selectionCardSelectedSemantic
-                      : l10n.selectionCardUnselectedSemantic)
-                  : null,
-              child: GestureDetector(
+            // 非多选常态下不挂载外层 Semantics 与单子项 Stack，
+            // 通过行级独占 GlobalKey 在切换多选模式时原位复用卡片子树与内部 State。
+            if (!selectionMode) {
+              return GestureDetector(
                 behavior: HitTestBehavior.translucent,
+                excludeFromSemantics: true,
                 supportedDevices: _touchLongPressDevices,
-                onLongPress:
-                    selectionMode ? null : () => _enterSelectionMode(quoteId),
-                child: Stack(
-                  children: [
-                    card,
-                    if (selectionMode)
-                      Positioned.fill(
-                        child: Padding(
-                          padding: EdgeInsets.only(
-                            left: 12,
-                            right: 12,
-                            top: isFirstItem
-                                ? QuoteItemWidget.firstItemTopMargin
-                                : QuoteItemWidget.defaultCardMarginVertical,
-                            bottom: QuoteItemWidget.defaultCardMarginVertical,
-                          ),
-                          child: Material(
-                            type: MaterialType.transparency,
-                            child: InkWell(
-                              onTap: () => _toggleSelection(quoteId),
-                              borderRadius: BorderRadius.circular(
-                                AppShapeTokens.of(context).cardRadius,
-                              ),
-                            ),
+                onLongPress: () => _enterSelectionMode(quoteId),
+                child: card,
+              );
+            }
+
+            final l10n = AppLocalizations.of(context);
+            return Semantics(
+              selected: isSelected,
+              value: isSelected
+                  ? l10n.selectionCardSelectedSemantic
+                  : l10n.selectionCardUnselectedSemantic,
+              child: Stack(
+                children: [
+                  card,
+                  Positioned.fill(
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        left: 12,
+                        right: 12,
+                        top: isFirstItem
+                            ? QuoteItemWidget.firstItemTopMargin
+                            : QuoteItemWidget.defaultCardMarginVertical,
+                        bottom: QuoteItemWidget.defaultCardMarginVertical,
+                      ),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: InkWell(
+                          onTap: () => _toggleSelection(quoteId),
+                          borderRadius: BorderRadius.circular(
+                            AppShapeTokens.of(context).cardRadius,
                           ),
                         ),
                       ),
-                  ],
-                ),
+                    ),
+                  ),
+                ],
               ),
             );
           },
         );
 
         itemWidget = _NoteListItemKeepAlive(
-          pinnedKeepAlive: pinnedKeepAlive,
+          quoteId: quoteId,
+          isRichTier: isRichKeepAlive,
+          expansionListenable: expansionNotifier,
           windowListenable: _plainKeepAliveWindowNotifier,
           resolveIndex: () => _rowIndexByKey['note-list-row-$quoteId'] ?? index,
+          onKeepAliveChanged: (id, owner, keptAlive) {
+            if (keptAlive) {
+              _activeKeepAliveQuoteOwners[id] = owner;
+            } else if (identical(_activeKeepAliveQuoteOwners[id], owner)) {
+              _activeKeepAliveQuoteOwners.remove(id);
+            }
+          },
           child: itemWidget,
         );
 
@@ -1006,7 +1017,7 @@ extension _NoteListItemsExtension on NoteListViewState {
   void _updatePlainKeepAliveWindow({bool force = false}) {
     if (!mounted) return;
     if (_quotes.length <=
-        NoteListViewState._plainKeepAliveWindowRadius * 2 + 1) {
+        NoteListViewState.plainKeepAliveWindowRadius * 2 + 1) {
       if (!_plainKeepAliveWindowNotifier.value.isKeepAll) {
         _plainKeepAliveWindowNotifier.value = _PlainKeepAliveWindow.keepAll;
       }
@@ -1018,7 +1029,7 @@ extension _NoteListItemsExtension on NoteListViewState {
     if (force ||
         current.isKeepAll ||
         (centerIndex - current.centerIndex).abs() >=
-            NoteListViewState._plainKeepAliveWindowStep) {
+            NoteListViewState.plainKeepAliveWindowStep) {
       _plainKeepAliveWindowNotifier.value = _PlainKeepAliveWindow(
         isKeepAll: false,
         centerIndex: centerIndex,
@@ -1379,6 +1390,7 @@ class _NoteRowSelectionScope extends StatefulWidget {
     BuildContext context,
     bool selectionMode,
     bool isSelected,
+    GlobalKey cardSubtreeKey,
   ) builder;
 
   @override
@@ -1386,6 +1398,8 @@ class _NoteRowSelectionScope extends StatefulWidget {
 }
 
 class _NoteRowSelectionScopeState extends State<_NoteRowSelectionScope> {
+  /// 行级独占 GlobalKey，用于在进出多选模式时原位重挂卡片子树，避免重建与丢失状态。
+  final GlobalKey _cardSubtreeKey = GlobalKey();
   late bool _selectionMode;
   late bool _isSelected;
 
@@ -1448,21 +1462,33 @@ class _NoteRowSelectionScopeState extends State<_NoteRowSelectionScope> {
 
   @override
   Widget build(BuildContext context) {
-    return widget.builder(context, _selectionMode, _isSelected);
+    return widget.builder(
+      context,
+      _selectionMode,
+      _isSelected,
+      _cardSubtreeKey,
+    );
   }
 }
 
 class _NoteListItemKeepAlive extends StatefulWidget {
   const _NoteListItemKeepAlive({
-    required this.pinnedKeepAlive,
+    required this.quoteId,
+    required this.isRichTier,
+    required this.expansionListenable,
     required this.windowListenable,
     required this.resolveIndex,
+    required this.onKeepAliveChanged,
     required this.child,
   });
 
-  final bool pinnedKeepAlive;
+  final String quoteId;
+  final bool isRichTier;
+  final ValueListenable<bool> expansionListenable;
   final ValueListenable<_PlainKeepAliveWindow> windowListenable;
   final int Function() resolveIndex;
+  final void Function(String quoteId, Object owner, bool keptAlive)
+      onKeepAliveChanged;
   final Widget child;
 
   @override
@@ -1478,69 +1504,68 @@ class _NoteListItemKeepAliveState extends State<_NoteListItemKeepAlive>
 
   @override
   void initState() {
-    _keepAlive = _computeInitialKeepAlive();
+    _keepAlive = _computeKeepAlive(currentlyKeptAlive: false);
     super.initState();
-    if (!widget.pinnedKeepAlive) {
-      widget.windowListenable.addListener(_handleWindowChanged);
-    }
+    widget.onKeepAliveChanged(widget.quoteId, this, _keepAlive);
+    widget.windowListenable.addListener(_handleKeepAliveInputsChanged);
+    widget.expansionListenable.addListener(_handleKeepAliveInputsChanged);
   }
 
   @override
   void didUpdateWidget(covariant _NoteListItemKeepAlive oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final listenerChanged =
-        oldWidget.pinnedKeepAlive != widget.pinnedKeepAlive ||
-            !identical(oldWidget.windowListenable, widget.windowListenable);
-    if (listenerChanged) {
-      if (!oldWidget.pinnedKeepAlive) {
-        oldWidget.windowListenable.removeListener(_handleWindowChanged);
-      }
-      if (!widget.pinnedKeepAlive) {
-        widget.windowListenable.addListener(_handleWindowChanged);
-      }
+    if (!identical(oldWidget.windowListenable, widget.windowListenable)) {
+      oldWidget.windowListenable.removeListener(_handleKeepAliveInputsChanged);
+      widget.windowListenable.addListener(_handleKeepAliveInputsChanged);
     }
-    final nextKeepAlive = _computeKeepAliveWithHysteresis();
+    if (!identical(oldWidget.expansionListenable, widget.expansionListenable)) {
+      oldWidget.expansionListenable
+          .removeListener(_handleKeepAliveInputsChanged);
+      widget.expansionListenable.addListener(_handleKeepAliveInputsChanged);
+    }
+    final quoteIdChanged = oldWidget.quoteId != widget.quoteId;
+    if (quoteIdChanged) {
+      oldWidget.onKeepAliveChanged(oldWidget.quoteId, this, false);
+    }
+    final nextKeepAlive = _computeKeepAlive(
+      currentlyKeptAlive: quoteIdChanged ? false : _keepAlive,
+    );
     if (nextKeepAlive != _keepAlive) {
       _keepAlive = nextKeepAlive;
+      widget.onKeepAliveChanged(widget.quoteId, this, _keepAlive);
       updateKeepAlive();
+    } else if (quoteIdChanged) {
+      widget.onKeepAliveChanged(widget.quoteId, this, _keepAlive);
     }
   }
 
-  bool _computeInitialKeepAlive() {
-    if (widget.pinnedKeepAlive) return true;
+  bool _computeKeepAlive({required bool currentlyKeptAlive}) {
     final window = widget.windowListenable.value;
-    if (window.isKeepAll) return true;
-    final distance = (widget.resolveIndex() - window.centerIndex).abs();
-    return distance <= NoteListViewState._plainKeepAliveWindowRadius;
+    return NoteListView.computeKeepAliveForItem(
+      isExpanded: widget.expansionListenable.value,
+      isRichTier: widget.isRichTier,
+      isKeepAll: window.isKeepAll,
+      itemIndex: widget.resolveIndex(),
+      centerIndex: window.centerIndex,
+      currentlyKeptAlive: currentlyKeptAlive,
+    );
   }
 
-  bool _computeKeepAliveWithHysteresis() {
-    if (widget.pinnedKeepAlive) return true;
-    final window = widget.windowListenable.value;
-    if (window.isKeepAll) return true;
-    final distance = (widget.resolveIndex() - window.centerIndex).abs();
-    if (_keepAlive) {
-      return distance <=
-          NoteListViewState._plainKeepAliveWindowRadius +
-              NoteListViewState._plainKeepAliveHysteresis;
-    }
-    return distance <= NoteListViewState._plainKeepAliveWindowRadius;
-  }
-
-  void _handleWindowChanged() {
-    if (!mounted || widget.pinnedKeepAlive) return;
-    final nextKeepAlive = _computeKeepAliveWithHysteresis();
+  void _handleKeepAliveInputsChanged() {
+    if (!mounted) return;
+    final nextKeepAlive = _computeKeepAlive(currentlyKeptAlive: _keepAlive);
     if (nextKeepAlive != _keepAlive) {
       _keepAlive = nextKeepAlive;
+      widget.onKeepAliveChanged(widget.quoteId, this, _keepAlive);
       updateKeepAlive();
     }
   }
 
   @override
   void dispose() {
-    if (!widget.pinnedKeepAlive) {
-      widget.windowListenable.removeListener(_handleWindowChanged);
-    }
+    widget.windowListenable.removeListener(_handleKeepAliveInputsChanged);
+    widget.expansionListenable.removeListener(_handleKeepAliveInputsChanged);
+    widget.onKeepAliveChanged(widget.quoteId, this, false);
     super.dispose();
   }
 

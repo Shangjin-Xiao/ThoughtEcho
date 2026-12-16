@@ -22,6 +22,8 @@ class AddNoteController extends ChangeNotifier {
   // 位置和天气相关
   bool includeLocation = false;
   bool includeWeather = false;
+  bool _locationMetadataModified = false;
+  bool _weatherMetadataModified = false;
 
   // 保存原始笔记的位置和天气信息（用于编辑模式）
   String? originalLocation;
@@ -249,6 +251,7 @@ class AddNoteController extends ChangeNotifier {
 
   void removeNewLocation() {
     _locationFetchEpoch++;
+    _locationMetadataModified = true;
     includeLocation = false;
     _clearNewLocation();
     // 用户主动移除，在途/预约的抓取就没有意义了，别让保存继续等它。
@@ -259,40 +262,52 @@ class AddNoteController extends ChangeNotifier {
   /// 新建笔记时用户主动移除天气。
   void removeNewWeather() {
     _weatherFetchEpoch++;
+    _weatherMetadataModified = true;
     includeWeather = false;
     isFetchingWeather = false;
     notifyListeners();
   }
 
   void removeOriginalLocation() {
+    _locationMetadataModified = true;
     includeLocation = false;
     _clearOriginalLocation();
     notifyListeners();
   }
 
   void clearOriginalPoiName() {
+    _locationMetadataModified = true;
     originalPoiName = null;
     notifyListeners();
   }
 
   void hydrateFromQuote(Quote quote) {
-    final rawLoc = quote.location;
-    originalLocation =
-        LocationService.isNonDisplayMarker(rawLoc) ? null : rawLoc;
-    originalLatitude = quote.latitude;
-    originalLongitude = quote.longitude;
-    originalPoiName = quote.poiName;
-    originalWeather = quote.weather;
-    originalTemperature = quote.temperature;
-
-    includeLocation = quote.location != null ||
-        (quote.latitude != null && quote.longitude != null);
-    includeWeather = quote.weather != null;
-    notifyListeners();
+    bool changed = false;
+    if (!_locationMetadataModified) {
+      final rawLoc = quote.location;
+      originalLocation =
+          LocationService.isNonDisplayMarker(rawLoc) ? null : rawLoc;
+      originalLatitude = quote.latitude;
+      originalLongitude = quote.longitude;
+      originalPoiName = quote.poiName;
+      includeLocation = quote.location != null ||
+          (quote.latitude != null && quote.longitude != null);
+      changed = true;
+    }
+    if (!_weatherMetadataModified) {
+      originalWeather = quote.weather;
+      originalTemperature = quote.temperature;
+      includeWeather = quote.weather != null;
+      changed = true;
+    }
+    if (changed) {
+      notifyListeners();
+    }
   }
 
   void setIncludeLocation(bool value) {
     _locationFetchEpoch++;
+    _locationMetadataModified = true;
     includeLocation = value;
     if (!value) {
       _clearNewLocation();
@@ -302,6 +317,7 @@ class AddNoteController extends ChangeNotifier {
 
   void setIncludeWeather(bool value) {
     _weatherFetchEpoch++;
+    _weatherMetadataModified = true;
     includeWeather = value;
     notifyListeners();
   }
@@ -313,6 +329,7 @@ class AddNoteController extends ChangeNotifier {
     String? poiName,
   }) {
     _locationFetchEpoch++;
+    _locationMetadataModified = true;
     newLocation = location;
     newLatitude = lat;
     newLongitude = lon;
@@ -326,6 +343,7 @@ class AddNoteController extends ChangeNotifier {
     double? lon, {
     String? poiName,
   }) {
+    _locationMetadataModified = true;
     originalLocation = location;
     originalLatitude = lat;
     originalLongitude = lon;
