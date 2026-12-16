@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -16,6 +17,7 @@ import 'package:thoughtecho/theme/app_semantic_colors.dart';
 import 'package:thoughtecho/theme/theme_style.dart';
 import 'package:thoughtecho/widgets/note_list/note_item_motion.dart';
 import 'package:thoughtecho/widgets/note_list_view.dart';
+import 'package:thoughtecho/widgets/quote_item_widget.dart';
 
 class _FakeSettingsService extends ChangeNotifier implements SettingsService {
   _FakeSettingsService({this.exportFormatValue = 'image'});
@@ -340,6 +342,107 @@ void main() {
       expect(db.tagUpdateCalls.single['quoteIds'], ['q3']);
       expect(db.tagUpdateCalls.single['addTagIds'], ['t1']);
       expect(db.tagUpdateCalls.single['removeTagIds'], isEmpty);
+    },
+  );
+
+  testWidgets(
+    'normal browsing elides outer Stack and Semantics, and toggling multi-select preserves QuoteItemWidget State identity',
+    (tester) async {
+      final db = _FakeNoteListDb(makeSampleQuotes());
+      addTearDown(db.disposeStream);
+      final settings = _FakeSettingsService(exportFormatValue: 'image');
+
+      await tester.pumpWidget(
+        _buildTestApp(
+          db: db,
+          settings: settings,
+          tags: tags,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      List<RenderObject> outerRenderObjectsForRow(String quoteId) {
+        final rowElement = tester.element(
+          find.byKey(ValueKey<String>('note-list-row-$quoteId')),
+        );
+        final cardElement = tester.element(
+          find.descendant(
+            of: find.byKey(ValueKey<String>('note-list-row-$quoteId')),
+            matching: find.byType(QuoteItemWidget),
+          ),
+        );
+        final collected = <RenderObject>[];
+        void walk(Element element) {
+          if (identical(element, cardElement)) {
+            return;
+          }
+          if (element is RenderObjectElement) {
+            collected.add(element.renderObject);
+          }
+          element.visitChildren(walk);
+        }
+
+        walk(rowElement);
+        return collected;
+      }
+
+      // 1. 非多选常态：行外层包装不含 RenderStack、RenderSemanticsAnnotations 与 RenderSemanticsGestureHandler
+      final outerBefore = outerRenderObjectsForRow('q1');
+      expect(outerBefore.whereType<RenderStack>(), isEmpty);
+      expect(outerBefore.whereType<RenderSemanticsAnnotations>(), isEmpty);
+      expect(outerBefore.whereType<RenderSemanticsGestureHandler>(), isEmpty);
+
+      final q1CardFinder = find.descendant(
+        of: find.byKey(const ValueKey<String>('note-list-row-q1')),
+        matching: find.byType(QuoteItemWidget),
+      );
+      final q1StateBefore = tester.state(q1CardFinder);
+      final q1MotionBefore = tester.widget<NoteItemMotion>(
+        find.byKey(const ValueKey('note_item_motion_q1')),
+      );
+
+      // 2. 长按进入多选：按需挂载外层 Semantics 与 Stack，同时原位复用同一 QuoteItemWidget State
+      await tester.longPress(find.text('第一条多选测试笔记'));
+      await tester.pumpAndSettle();
+
+      final outerInSelection = outerRenderObjectsForRow('q1');
+      expect(outerInSelection.whereType<RenderStack>(), hasLength(1));
+      expect(
+        outerInSelection.whereType<RenderSemanticsAnnotations>(),
+        isNotEmpty,
+      );
+      expect(identical(tester.state(q1CardFinder), q1StateBefore), isTrue);
+      expect(
+        identical(
+          tester.widget<NoteItemMotion>(
+            find.byKey(const ValueKey('note_item_motion_q1')),
+          ),
+          q1MotionBefore,
+        ),
+        isTrue,
+      );
+
+      // 3. 退出多选：卸载外层 Semantics 与 Stack，同时再次原位复用同一 QuoteItemWidget State
+      final listState =
+          tester.state<NoteListViewState>(find.byType(NoteListView));
+      listState.exitSelectionMode();
+      await tester.pumpAndSettle();
+
+      final outerAfterExit = outerRenderObjectsForRow('q1');
+      expect(outerAfterExit.whereType<RenderStack>(), isEmpty);
+      expect(outerAfterExit.whereType<RenderSemanticsAnnotations>(), isEmpty);
+      expect(
+          outerAfterExit.whereType<RenderSemanticsGestureHandler>(), isEmpty);
+      expect(identical(tester.state(q1CardFinder), q1StateBefore), isTrue);
+      expect(
+        identical(
+          tester.widget<NoteItemMotion>(
+            find.byKey(const ValueKey('note_item_motion_q1')),
+          ),
+          q1MotionBefore,
+        ),
+        isTrue,
+      );
     },
   );
 }
