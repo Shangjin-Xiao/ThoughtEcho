@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +11,7 @@ import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/pages/trash_page.dart';
 import 'package:thoughtecho/services/database_service.dart';
 import 'package:thoughtecho/services/settings_service.dart';
+import 'package:thoughtecho/widgets/quote_item_widget.dart';
 
 import '../../test_harness.dart';
 
@@ -262,5 +265,104 @@ void main() {
     expect(find.text('回收站笔记一'), findsNothing);
     expect(find.text('回收站笔记二'), findsOneWidget);
     expect(find.text('已永久删除 0 条笔记'), findsOneWidget);
+  });
+
+  testWidgets(
+      'expanding a trash card and toggling multi-select preserves QuoteItemWidget element identity and expanded state',
+      (tester) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    final longContent = List.filled(
+      8,
+      '这是一段足够长的回收站笔记正文，用于验证展开后进出多选模式不重置展开状态且保持子树恒等。',
+    ).join('\n');
+    final db = _FakeBatchTrashDb([
+      Quote(
+        id: 'long-trash-1',
+        content: longContent,
+        date: now,
+        isDeleted: true,
+        deletedAt: now,
+      ),
+      Quote(
+        id: 'short-trash-2',
+        content: '回收站短笔记二',
+        date: now,
+        isDeleted: true,
+        deletedAt: now,
+      ),
+    ]);
+    final settings = _FakeSettingsService();
+
+    await tester.pumpWidget(_wrapTrashPage(db: db, settings: settings));
+    await tester.pumpAndSettle();
+
+    final firstQuoteFinder = find.byType(QuoteItemWidget).first;
+    final firstLayoutBuilderFinder = find.descendant(
+      of: firstQuoteFinder,
+      matching: find.byType(LayoutBuilder),
+    );
+
+    // 双击展开首条长笔记卡片
+    final doubleTapRegion =
+        find.byKey(const ValueKey('quote_item.double_tap_region')).first;
+    await tester.tap(doubleTapRegion);
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tap(doubleTapRegion);
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<QuoteItemWidget>(firstQuoteFinder).isExpanded, isTrue);
+    final quoteElementBefore = tester.element(firstQuoteFinder);
+    final layoutBuilderBefore = tester.element(firstLayoutBuilderFinder);
+
+    // 进入多选模式
+    await tester.tap(find.byKey(const ValueKey('trash_select_mode_button')));
+    await tester.pumpAndSettle();
+
+    expect(
+      identical(quoteElementBefore, tester.element(firstQuoteFinder)),
+      isTrue,
+    );
+    expect(
+      identical(layoutBuilderBefore, tester.element(firstLayoutBuilderFinder)),
+      isTrue,
+    );
+    expect(tester.widget<QuoteItemWidget>(firstQuoteFinder).isExpanded, isTrue);
+
+    // 退出多选模式（点击关闭按钮）
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pumpAndSettle();
+
+    expect(
+      identical(quoteElementBefore, tester.element(firstQuoteFinder)),
+      isTrue,
+    );
+    expect(
+      identical(layoutBuilderBefore, tester.element(firstLayoutBuilderFinder)),
+      isTrue,
+    );
+    expect(tester.widget<QuoteItemWidget>(firstQuoteFinder).isExpanded, isTrue);
+  });
+
+  testWidgets('mouse long-press on trash card does not enter multi-select',
+      (tester) async {
+    final db = _FakeBatchTrashDb(sampleQuotes());
+    final settings = _FakeSettingsService();
+
+    await tester.pumpWidget(_wrapTrashPage(db: db, settings: settings));
+    await tester.pumpAndSettle();
+
+    final center = tester.getCenter(find.text('回收站笔记一'));
+    final gesture = await tester.startGesture(
+      center,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump(const Duration(milliseconds: 700));
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('trash_selection_count_text')),
+      findsNothing,
+    );
   });
 }

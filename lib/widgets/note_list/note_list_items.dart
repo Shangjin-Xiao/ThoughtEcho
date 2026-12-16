@@ -9,12 +9,8 @@ const double _loadMoreFooterHeight = 80.0;
 const double _selectionBottomBarClearance = 96.0;
 
 /// 卡片长按进入多选仅响应触控/手写笔，避免在桌面端与 [AppScrollBehavior] 的鼠标拖拽滚动抢占手势竞技场。
-const Set<PointerDeviceKind> _touchLongPressDevices = {
-  PointerDeviceKind.touch,
-  PointerDeviceKind.stylus,
-  PointerDeviceKind.invertedStylus,
-  PointerDeviceKind.unknown,
-};
+const Set<PointerDeviceKind> _touchLongPressDevices =
+    QuoteItemWidget.touchLongPressDevices;
 
 /// List building, search, and item rendering for NoteListViewState.
 extension _NoteListItemsExtension on NoteListViewState {
@@ -939,26 +935,13 @@ extension _NoteListItemsExtension on NoteListViewState {
 
         final bool requiresAlignment = QuoteItemWidget.needsExpansionFor(quote);
 
-        if (!expanded && requiresAlignment) {
-          final waitDuration = QuoteItemWidget.expandCollapseDuration +
-              const Duration(milliseconds: 80);
-          Future.delayed(waitDuration, () {
-            if (!mounted) return;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (!mounted) return;
-              final dynamicIndex = _quotes.indexWhere((q) => q.id == quoteId);
-              final targetIndex = dynamicIndex != -1 ? dynamicIndex : index;
-              unawaited(
-                _positionAndAlignQuote(
-                  quoteId,
-                  targetIndex,
-                  forceAlignToTop: false,
-                ),
-              );
-            });
-          });
+        if (expanded) {
+          _collapseAlignFallbackTimers.remove(quoteId)?.cancel();
+        } else if (requiresAlignment) {
+          _scheduleCollapseAlignment(quoteId, index);
         }
       },
+      onCollapseCompleted: () => _triggerCollapseAlignment(quoteId, index),
       onEdit: () => widget.onEdit(quote),
       // 折叠动画播完后才真正删除：时序由 [NoteItemMotion] 的完成
       // 回调驱动，不再用挂钟定时器猜动画什么时候结束。
@@ -996,6 +979,39 @@ extension _NoteListItemsExtension on NoteListViewState {
       foldGuideKey: foldGuideKey,
     );
     return built;
+  }
+
+  /// 登记收起对齐的超时兜底：优先等待 [QuoteItemWidget.onCollapseCompleted] 在
+  /// 170ms 尺寸补间结束时即刻触发对齐，超时后自动补齐并避免重复执行。
+  void _scheduleCollapseAlignment(String quoteId, int fallbackIndex) {
+    _collapseAlignFallbackTimers.remove(quoteId)?.cancel();
+    final fallbackDuration = QuoteItemWidget.expandCollapseDuration +
+        const Duration(milliseconds: 80);
+    _collapseAlignFallbackTimers[quoteId] = Timer(
+      fallbackDuration,
+      () => _triggerCollapseAlignment(quoteId, fallbackIndex),
+    );
+  }
+
+  void _triggerCollapseAlignment(String quoteId, int fallbackIndex) {
+    final pendingTimer = _collapseAlignFallbackTimers.remove(quoteId);
+    if (pendingTimer == null) {
+      return;
+    }
+    pendingTimer.cancel();
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final dynamicIndex = _quotes.indexWhere((q) => q.id == quoteId);
+      final targetIndex = dynamicIndex != -1 ? dynamicIndex : fallbackIndex;
+      unawaited(
+        _positionAndAlignQuote(
+          quoteId,
+          targetIndex,
+          forceAlignToTop: false,
+        ),
+      );
+    });
   }
 
   void _updatePlainKeepAliveWindow({bool force = false}) {

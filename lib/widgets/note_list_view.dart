@@ -240,6 +240,10 @@ class NoteListViewState extends State<NoteListView>
       ValueNotifier<bool>(false);
   bool _pendingExitAfterBatch = false;
 
+  /// 收起对齐的超时兜底定时器：优先由 [QuoteItemWidget.onCollapseCompleted] 驱动，
+  /// 若因异常路径未回调则由兜底定时器触发并清理。
+  final Map<String, Timer> _collapseAlignFallbackTimers = <String, Timer>{};
+
   /// 当前是否处于笔记多选模式。
   bool get isSelectionMode => _selectionController.isSelectionMode;
 
@@ -1318,6 +1322,10 @@ class NoteListViewState extends State<NoteListView>
       timer.cancel();
     }
     _animationTimers.clear();
+    for (final timer in _collapseAlignFallbackTimers.values) {
+      timer.cancel();
+    }
+    _collapseAlignFallbackTimers.clear();
     // 折叠动画期间页面被销毁：删除请求不能丢。定时器作废，但待删除的笔记
     // 立刻补执行（脱离 dispose 所在的帧，避免在卸载过程中触发上层 setState）。
     for (final timer in _deleteSafetyTimers.values) {

@@ -12,6 +12,7 @@ import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/services/settings_service.dart';
 import 'package:thoughtecho/widgets/note_list/collapsed_media_thumbnail.dart';
 import 'package:thoughtecho/widgets/note_list/collapsed_rich_text.dart';
+import 'package:thoughtecho/widgets/quote_content_widget.dart';
 import 'package:thoughtecho/widgets/quote_item_widget.dart';
 import 'package:thoughtecho/gen_l10n/app_localizations.dart';
 
@@ -1327,7 +1328,7 @@ void main() {
       expect(find.byType(AnimatedContainer), findsNothing);
     });
 
-    testWidgets('外部直接变更 isExpanded 时短时激活过渡守卫并在下一帧安全卸载', (tester) async {
+    testWidgets('外部直接变更 isExpanded 时帧后平滑高度补间并保持核心子树恒等后安全卸载', (tester) async {
       final quote = _buildQuote(
         content: List.filled(6, _longContentChunk).join('\n'),
         editSource: 'inline',
@@ -1349,13 +1350,305 @@ void main() {
             supportedLocales: AppLocalizations.supportedLocales,
             locale: const Locale('zh'),
             home: Material(
+              child: SingleChildScrollView(
+                child: StatefulBuilder(
+                  builder: (context, setState) {
+                    parentSetState = setState;
+                    return QuoteItemWidget(
+                      quote: quote,
+                      tagMap: const {},
+                      isExpanded: expanded,
+                      onToggleExpanded: (_) {},
+                      onEdit: () {},
+                      onDelete: () {},
+                      onAskAI: () {},
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(AnimatedSize), findsNothing);
+
+      final collapsedHeight =
+          tester.getSize(find.byType(QuoteItemWidget)).height;
+      final layoutBuilderBefore = tester.element(
+        find.descendant(
+          of: find.byType(QuoteItemWidget),
+          matching: find.byType(LayoutBuilder),
+        ),
+      );
+      final contentStackFinder = find.ancestor(
+        of: find.byType(AnimatedSwitcher),
+        matching: find.byType(Stack),
+      );
+      final contentStackBefore = tester.element(contentStackFinder.first);
+
+      // 外部直接更新 isExpanded：首帧维持旧高度并挂载 AnimatedSize 捕获起始尺寸
+      parentSetState(() {
+        expanded = true;
+      });
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(find.byType(AnimatedSize), findsOneWidget);
+      expect(
+        tester.getSize(find.byType(QuoteItemWidget)).height,
+        closeTo(collapsedHeight, 0.5),
+      );
+
+      // 帧后提交新展开态，推进至 170ms 补间中段（约 64ms）验证产生中间过渡高度
+      for (int i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(find.byType(AnimatedSize), findsOneWidget);
+      final midHeight = tester.getSize(find.byType(QuoteItemWidget)).height;
+      expect(midHeight, greaterThan(collapsedHeight));
+
+      // 三路动画全部结束后安全卸载 AnimatedSize，且核心子树 Element 恒等
+      await tester.pumpAndSettle();
+      expect(find.byType(AnimatedSize), findsNothing);
+      final expandedHeight =
+          tester.getSize(find.byType(QuoteItemWidget)).height;
+      expect(expandedHeight, greaterThan(midHeight));
+
+      final layoutBuilderAfter = tester.element(
+        find.descendant(
+          of: find.byType(QuoteItemWidget),
+          matching: find.byType(LayoutBuilder),
+        ),
+      );
+      expect(identical(layoutBuilderBefore, layoutBuilderAfter), isTrue);
+      expect(
+        identical(contentStackBefore, tester.element(contentStackFinder.first)),
+        isTrue,
+      );
+      expect(find.byType(QuoteContent), findsOneWidget);
+    });
+
+    testWidgets(
+      '双击展开与收起富文本卡片保持核心子树 Element 恒等、三路动画播完才复位守卫且交叉切换无重复 GlobalKey',
+      (tester) async {
+        final richParagraph = List.filled(8, _longContentChunk).join('\n');
+        final richQuote = _buildQuote(
+          content: richParagraph,
+          deltaContent: jsonEncode([
+            {'insert': '$richParagraph\n'},
+          ]),
+          editSource: 'fullscreen',
+        );
+
+        bool expanded = false;
+        bool selectionMode = false;
+        bool isSelected = false;
+        int collapseCompletedCount = 0;
+        late StateSetter parentSetState;
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider<SettingsService>.value(
+            value: _FakeSettingsService(),
+            child: MaterialApp(
+              localizationsDelegates: const [
+                AppLocalizations.delegate,
+                GlobalMaterialLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                quill.FlutterQuillLocalizations.delegate,
+              ],
+              supportedLocales: AppLocalizations.supportedLocales,
+              locale: const Locale('zh'),
+              home: Material(
+                child: SingleChildScrollView(
+                  child: StatefulBuilder(
+                    builder: (context, setState) {
+                      parentSetState = setState;
+                      return QuoteItemWidget(
+                        quote: richQuote,
+                        tagMap: const {},
+                        isExpanded: expanded,
+                        selectionMode: selectionMode,
+                        isSelected: isSelected,
+                        onToggleExpanded: (next) {
+                          setState(() {
+                            expanded = next;
+                          });
+                        },
+                        onCollapseCompleted: () {
+                          collapseCompletedCount++;
+                        },
+                        onEdit: () {},
+                        onDelete: () {},
+                        onAskAI: () {},
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final layoutBuilderFinder = find.descendant(
+          of: find.byType(QuoteItemWidget),
+          matching: find.byType(LayoutBuilder),
+        );
+        final layoutBuilderInitial = tester.element(layoutBuilderFinder);
+        final contentGesture = find.byKey(
+          const ValueKey('quote_item.double_tap_region'),
+        );
+
+        // 1. 双击展开富文本卡片
+        await tester.tap(contentGesture);
+        await tester.pump(const Duration(milliseconds: 40));
+        await tester.tap(contentGesture);
+        await tester.pump(const Duration(milliseconds: 16)); // 阶段一挂载
+        expect(
+          identical(layoutBuilderInitial, tester.element(layoutBuilderFinder)),
+          isTrue,
+        );
+
+        await tester.pump(const Duration(milliseconds: 16)); // 阶段二切为展开
+        expect(expanded, isTrue);
+        expect(find.byType(quill.QuillEditor), findsOneWidget);
+        final quillElementDuringExpand =
+            tester.element(find.byType(quill.QuillEditor));
+
+        // 推进至 180ms（超过 170ms 尺寸动画，但早于 200ms 阴影与 240ms 双击反馈）
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(find.byType(AnimatedSize), findsOneWidget);
+        expect(
+          identical(
+            quillElementDuringExpand,
+            tester.element(find.byType(quill.QuillEditor)),
+          ),
+          isTrue,
+        );
+
+        // 等待 200ms 阴影与 240ms 双击反馈全部播完，验证 QuillEditor 无二次重建
+        await tester.pumpAndSettle();
+        expect(find.byType(AnimatedSize), findsNothing);
+        expect(
+          identical(layoutBuilderInitial, tester.element(layoutBuilderFinder)),
+          isTrue,
+        );
+        expect(
+          identical(
+            quillElementDuringExpand,
+            tester.element(find.byType(quill.QuillEditor)),
+          ),
+          isTrue,
+        );
+
+        // 2. 展开态下进出多选模式，验证 LayoutBuilder 与 QuillEditor 均保活
+        parentSetState(() {
+          selectionMode = true;
+          isSelected = true;
+        });
+        await tester.pumpAndSettle();
+        expect(
+          identical(layoutBuilderInitial, tester.element(layoutBuilderFinder)),
+          isTrue,
+        );
+        expect(
+          identical(
+            quillElementDuringExpand,
+            tester.element(find.byType(quill.QuillEditor)),
+          ),
+          isTrue,
+        );
+
+        parentSetState(() {
+          selectionMode = false;
+          isSelected = false;
+        });
+        await tester.pumpAndSettle();
+        expect(
+          identical(layoutBuilderInitial, tester.element(layoutBuilderFinder)),
+          isTrue,
+        );
+        expect(
+          identical(
+            quillElementDuringExpand,
+            tester.element(find.byType(quill.QuillEditor)),
+          ),
+          isTrue,
+        );
+
+        // 3. 双击收起：170ms 尺寸结束时触发 onCollapseCompleted，但 200ms 阴影/240ms 双击未结束前不卸壳
+        await tester.tap(contentGesture);
+        await tester.pump(const Duration(milliseconds: 40));
+        await tester.tap(contentGesture);
+        await tester.pump(const Duration(milliseconds: 16)); // 阶段一
+        await tester.pump(const Duration(milliseconds: 16)); // 阶段二收起
+        expect(expanded, isFalse);
+
+        // 推进至 186ms：AnimatedSize 已完成并通知收起对齐，但 AnimatedContainer/双击动画尚未结束
+        await tester.pump(const Duration(milliseconds: 170));
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(collapseCompletedCount, 1);
+        expect(find.byType(AnimatedContainer), findsOneWidget);
+
+        await tester.pumpAndSettle();
+        expect(find.byType(AnimatedSize), findsNothing);
+        expect(find.byType(AnimatedContainer), findsNothing);
+        expect(
+          identical(layoutBuilderInitial, tester.element(layoutBuilderFinder)),
+          isTrue,
+        );
+
+        // 4. 快速连续双击与多选切换交叉场景：不得抛出 Duplicate GlobalKey 异常
+        await tester.tap(contentGesture);
+        await tester.pump(const Duration(milliseconds: 40));
+        await tester.tap(contentGesture);
+        await tester.pump(const Duration(milliseconds: 16));
+        parentSetState(() {
+          selectionMode = true;
+          isSelected = true;
+        });
+        await tester.pump(const Duration(milliseconds: 16));
+        parentSetState(() {
+          selectionMode = false;
+          isSelected = false;
+        });
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          identical(layoutBuilderInitial, tester.element(layoutBuilderFinder)),
+          isTrue,
+        );
+      },
+    );
+
+    testWidgets('多选模式首帧不创建勾选徽章 AnimatedSwitcher，仅单卡选中态翻转时按需启用', (tester) async {
+      final shortQuote = _buildQuote(content: '短笔记无需展开', editSource: 'inline');
+      bool selectionMode = false;
+      bool isSelected = false;
+      late StateSetter parentSetState;
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _FakeSettingsService(),
+          child: MaterialApp(
+            localizationsDelegates: const [
+              AppLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+            ],
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: const Locale('zh'),
+            home: Material(
               child: StatefulBuilder(
                 builder: (context, setState) {
                   parentSetState = setState;
                   return QuoteItemWidget(
-                    quote: quote,
+                    quote: shortQuote,
                     tagMap: const {},
-                    isExpanded: expanded,
+                    isExpanded: false,
+                    selectionMode: selectionMode,
+                    isSelected: isSelected,
                     onToggleExpanded: (_) {},
                     onEdit: () {},
                     onDelete: () {},
@@ -1368,19 +1661,23 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byType(AnimatedSize), findsNothing);
 
-      // 外部更新 isExpanded
+      // 进入多选模式首帧：短卡片不含正文 AnimatedSwitcher，勾选徽章亦不创建 AnimatedSwitcher
       parentSetState(() {
-        expanded = true;
+        selectionMode = true;
+        isSelected = false;
       });
       await tester.pump();
-      // 在当帧短时激活过渡守卫
-      expect(find.byType(AnimatedSize), findsOneWidget);
+      expect(find.byType(AnimatedSwitcher), findsNothing);
 
-      // 下一帧 postFrameCallback 之后安全卸载
+      // 单卡实际翻转选中态：此时才按需挂载 AnimatedSwitcher 播放缩放淡入动效
+      parentSetState(() {
+        isSelected = true;
+      });
+      await tester.pump();
+      expect(find.byType(AnimatedSwitcher), findsOneWidget);
       await tester.pumpAndSettle();
-      expect(find.byType(AnimatedSize), findsNothing);
+      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
     });
 
     testWidgets('双击时显示高亮反馈', (tester) async {

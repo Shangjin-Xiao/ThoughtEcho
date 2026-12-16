@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_quill/flutter_quill.dart' as quill;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:thoughtecho/controllers/search_controller.dart';
@@ -167,7 +169,10 @@ Widget _buildTestApp({
           AppSemanticColors.light,
         ],
       ),
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localizationsDelegates: const [
+        ...AppLocalizations.localizationsDelegates,
+        quill.FlutterQuillLocalizations.delegate,
+      ],
       supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
         body: NoteListView(
@@ -342,6 +347,153 @@ void main() {
       expect(db.tagUpdateCalls.single['quoteIds'], ['q3']);
       expect(db.tagUpdateCalls.single['addTagIds'], ['t1']);
       expect(db.tagUpdateCalls.single['removeTagIds'], isEmpty);
+    },
+  );
+
+  testWidgets(
+    'entering and exiting multi-select with 40+ notes preserves QuoteItemWidget, LayoutBuilder, and expanded QuillEditor elements without creating badge AnimatedSwitchers',
+    (tester) async {
+      final richLongText = List.filled(
+        8,
+        '这是一段用于验证多选进出保活与富文本编辑器复用的较长段落内容。',
+      ).join('\n');
+      final manyQuotes = <Quote>[
+        Quote(
+          id: 'rich-0',
+          content: richLongText,
+          deltaContent: jsonEncode([
+            {'insert': '$richLongText\n'},
+          ]),
+          editSource: 'fullscreen',
+          date: '2026-08-20T09:00:00Z',
+          tagIds: const ['t1'],
+        ),
+        for (int i = 1; i <= 42; i++)
+          Quote(
+            id: 'short-$i',
+            content: '短笔记条目 $i',
+            date: DateTime.utc(2026, 8, 19)
+                .subtract(Duration(hours: i))
+                .toIso8601String(),
+            tagIds: const ['t1'],
+          ),
+      ];
+
+      final db = _FakeNoteListDb(manyQuotes);
+      addTearDown(db.disposeStream);
+      final settings = _FakeSettingsService(exportFormatValue: 'image');
+
+      await tester.pumpWidget(
+        _buildTestApp(
+          db: db,
+          settings: settings,
+          tags: tags,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 展开首条富文本卡片以挂载 QuillEditor
+      final firstDoubleTapRegion =
+          find.byKey(const ValueKey('quote_item.double_tap_region')).first;
+      await tester.tap(firstDoubleTapRegion);
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.tap(firstDoubleTapRegion);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(quill.QuillEditor), findsOneWidget);
+
+      final firstQuoteItemFinder = find.byType(QuoteItemWidget).first;
+      final secondQuoteItemFinder = find.byType(QuoteItemWidget).at(1);
+      final quoteItemBefore = tester.element(firstQuoteItemFinder);
+      final layoutBuilderBefore = tester.element(
+        find.descendant(
+          of: firstQuoteItemFinder,
+          matching: find.byType(LayoutBuilder),
+        ),
+      );
+      final quillEditorBefore = tester.element(find.byType(quill.QuillEditor));
+
+      // 长按第二条短卡片进入多选模式
+      await tester.longPress(find.text('短笔记条目 1'));
+      await tester.pump();
+
+      // 进入多选首帧：未勾选短卡片不创建 AnimatedSwitcher
+      final thirdQuoteItemFinder = find.byType(QuoteItemWidget).at(2);
+      expect(
+        find.descendant(
+          of: thirdQuoteItemFinder,
+          matching: find.byType(AnimatedSwitcher),
+        ),
+        findsNothing,
+      );
+
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // 进入多选后：首条已展开富文本卡片的 QuoteItemWidget、LayoutBuilder 与 QuillEditor 均保持 identical
+      expect(
+        identical(quoteItemBefore, tester.element(firstQuoteItemFinder)),
+        isTrue,
+      );
+      expect(
+        identical(
+          layoutBuilderBefore,
+          tester.element(
+            find.descendant(
+              of: firstQuoteItemFinder,
+              matching: find.byType(LayoutBuilder),
+            ),
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        identical(
+          quillEditorBefore,
+          tester.element(find.byType(quill.QuillEditor)),
+        ),
+        isTrue,
+      );
+
+      // 多选态内单卡勾选仍保持 PR #967 单行隔离
+      final rebuiltRows = <String>[];
+      final listState =
+          tester.state<NoteListViewState>(find.byType(NoteListView));
+      listState.debugOnSelectionRowBuild = rebuiltRows.add;
+      addTearDown(() => listState.debugOnSelectionRowBuild = null);
+
+      await tester.tap(find.text('短笔记条目 1'), warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(rebuiltRows, ['short-1']);
+
+      // 退出多选模式，确认 QuoteItemWidget、LayoutBuilder 与 QuillEditor 仍保持 identical
+      listState.exitSelectionMode();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        identical(quoteItemBefore, tester.element(firstQuoteItemFinder)),
+        isTrue,
+      );
+      expect(
+        identical(
+          layoutBuilderBefore,
+          tester.element(
+            find.descendant(
+              of: firstQuoteItemFinder,
+              matching: find.byType(LayoutBuilder),
+            ),
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        identical(
+          quillEditorBefore,
+          tester.element(find.byType(quill.QuillEditor)),
+        ),
+        isTrue,
+      );
+      expect(secondQuoteItemFinder, findsOneWidget);
     },
   );
 
