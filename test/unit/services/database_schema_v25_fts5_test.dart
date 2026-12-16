@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/services/database/fts5_search_query.dart';
+import 'package:thoughtecho/services/database_backup_service.dart';
 import 'package:thoughtecho/services/database_health_service.dart';
 import 'package:thoughtecho/services/database_schema_manager.dart';
 import 'package:thoughtecho/services/database_service.dart';
@@ -652,6 +653,129 @@ void main() {
           isReadOnlyConnection: false,
         ),
         isFalse,
+      );
+    });
+
+    test('缺失 FTS5 同步触发器修复时必须重建 quotes_fts 索引，确保缺失期间的更新可被检索', () async {
+      final db = await openIsolatedMemoryDb();
+      addTearDown(() async => db.close());
+
+      final manager = DatabaseSchemaManager();
+      await manager.createTables(db);
+      DatabaseService.setTestDatabase(db);
+
+      await db.insert('quotes', <String, Object?>{
+        'id': 'q-stale-trigger',
+        'content': '原始触发器测试内容',
+        'date': '2026-11-12T10:00:00.000Z',
+        'is_deleted': 0,
+      });
+
+      // 模拟 quotes_fts_au 缺失期间发生正文更新（此时 quotes_fts 虚拟表仍存在）
+      await db.execute('DROP TRIGGER quotes_fts_au');
+      await db.update(
+        'quotes',
+        <String, Object?>{'content': '触发器缺失期间改写后的全新关键词'},
+        where: 'id = ?',
+        whereArgs: <Object?>['q-stale-trigger'],
+      );
+
+      // 修复前：quotes_fts 未同步新内容
+      final beforeRepair =
+          await DatabaseService().getUserQuotes(searchQuery: '全新关键词');
+      expect(beforeRepair, isEmpty);
+
+      // 执行结构修复：应补建缺失触发器并自动 rebuild quotes_fts
+      await manager.checkAndFixDatabaseStructure(db);
+
+      final triggers = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'quotes_fts_au'",
+      );
+      expect(triggers, hasLength(1));
+
+      final afterRepair =
+          await DatabaseService().getUserQuotes(searchQuery: '全新关键词');
+      expect(afterRepair.map((q) => q.id), equals(<String>['q-stale-trigger']));
+
+      // 旧词条已从 quotes_fts 清除且 integrity-check 通过
+      final oldFtsHits = await db.rawQuery(
+        'SELECT rowid FROM quotes_fts WHERE quotes_fts MATCH ?',
+        <Object?>['"原始触发"'],
+      );
+      expect(oldFtsHits, isEmpty);
+      await db.execute(
+        "INSERT INTO quotes_fts(quotes_fts) VALUES('integrity-check')",
+      );
+    });
+
+    test('addQuote 与增量导入覆盖已有 ID 时不会在 quotes_fts 遗留旧词条且通过 integrity-check',
+        () async {
+      final db = await openIsolatedMemoryDb();
+      addTearDown(() async => db.close());
+
+      await DatabaseSchemaManager().createTables(db);
+      final dbService = DatabaseService();
+      DatabaseService.setTestDatabase(db);
+
+      // 1. addQuote 覆盖已有 ID
+      await dbService.addQuote(
+        Quote(
+          id: 'q-overwrite-1',
+          content: '第一版独有词条alpha_old_token',
+          date: '2026-11-12T10:00:00.000Z',
+        ),
+      );
+      await dbService.addQuote(
+        Quote(
+          id: 'q-overwrite-1',
+          content: '第二版独有词条beta_new_token',
+          date: '2026-11-12T10:05:00.000Z',
+        ),
+      );
+
+      final oldTokenDirectFts = await db.rawQuery(
+        'SELECT rowid FROM quotes_fts WHERE quotes_fts MATCH ?',
+        <Object?>['"alpha_old_token"'],
+      );
+      expect(oldTokenDirectFts, isEmpty);
+
+      final newTokenHits =
+          await dbService.getUserQuotes(searchQuery: 'beta_new_token');
+      expect(newTokenHits.map((q) => q.id), equals(<String>['q-overwrite-1']));
+
+      await db.execute(
+        "INSERT INTO quotes_fts(quotes_fts) VALUES('integrity-check')",
+      );
+
+      // 2. importDataFromMap(clearExisting: false) 覆盖已有 ID
+      final backupService = DatabaseBackupService();
+      await backupService.importDataFromMap(
+        db,
+        <String, dynamic>{
+          'categories': <Map<String, dynamic>>[],
+          'quotes': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'id': 'q-overwrite-1',
+              'content': '第三版增量导入词条gamma_imported_token',
+              'date': '2026-11-12T10:10:00.000Z',
+            },
+          ],
+        },
+        clearExisting: false,
+      );
+
+      final secondTokenDirectFts = await db.rawQuery(
+        'SELECT rowid FROM quotes_fts WHERE quotes_fts MATCH ?',
+        <Object?>['"beta_new_token"'],
+      );
+      expect(secondTokenDirectFts, isEmpty);
+
+      final importedHits =
+          await dbService.getUserQuotes(searchQuery: 'gamma_imported_token');
+      expect(importedHits.map((q) => q.id), equals(<String>['q-overwrite-1']));
+
+      await db.execute(
+        "INSERT INTO quotes_fts(quotes_fts) VALUES('integrity-check')",
       );
     });
   });

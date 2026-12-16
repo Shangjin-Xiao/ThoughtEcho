@@ -254,13 +254,9 @@ class DatabaseBackupService {
           // 白名单过滤：去除本地 schema 不认识的字段，防止恶意备份字段影响 SQL 结构
           final filteredQuoteData = _filterKnownQuoteColumns(quoteData);
 
-          // 添加到batch
+          // 添加到batch（使用原地 UPSERT 避免 REPLACE 跳过 AFTER DELETE 触发器导致 FTS 残留）
           processedQuotes.add(filteredQuoteData);
-          quoteBatch.insert(
-            'quotes',
-            filteredQuoteData,
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
+          _enqueueQuoteUpsert(quoteBatch, filteredQuoteData);
         }
 
         _logSanitizedValues(
@@ -284,11 +280,7 @@ class DatabaseBackupService {
           logError('批量插入笔记失败，降级为逐条插入: $e', error: e, source: 'BackupRestore');
           final fallbackQuoteBatch = txn.batch();
           for (final filteredQuoteData in processedQuotes) {
-            fallbackQuoteBatch.insert(
-              'quotes',
-              filteredQuoteData,
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
+            _enqueueQuoteUpsert(fallbackQuoteBatch, filteredQuoteData);
           }
           try {
             await fallbackQuoteBatch.commit(noResult: true);
@@ -1680,6 +1672,28 @@ class DatabaseBackupService {
     }
 
     await batch.commit(noResult: true);
+  }
+
+  /// 使用 `ON CONFLICT(id) DO UPDATE` 执行原地 UPSERT，避免 `ConflictAlgorithm.replace`
+  /// 触发 SQLite 隐式删除却跳过 `AFTER DELETE` 触发器，导致 `quotes_fts` 遗留旧词条。
+  static void _enqueueQuoteUpsert(
+    Batch batch,
+    Map<String, dynamic> quoteData,
+  ) {
+    final columns = quoteData.keys.toList(growable: false);
+    final placeholders = List<String>.filled(columns.length, '?').join(', ');
+    final args = <Object?>[for (final col in columns) quoteData[col]];
+    final updateAssignments = columns
+        .where((col) => col != 'id')
+        .map((col) => '$col = excluded.$col')
+        .join(', ');
+    final conflictClause = updateAssignments.isEmpty
+        ? 'ON CONFLICT(id) DO NOTHING'
+        : 'ON CONFLICT(id) DO UPDATE SET $updateAssignments';
+    batch.rawInsert(
+      'INSERT INTO quotes (${columns.join(', ')}) VALUES ($placeholders) $conflictClause',
+      args,
+    );
   }
 
   /// 保证软删除笔记的 deleted_at 元数据完整性。

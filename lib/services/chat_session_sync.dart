@@ -1249,11 +1249,16 @@ extension ChatSessionSyncExtension on ChatSessionService {
         }
 
         if (localRow == null && remoteRow != null) {
-          await txn.insert(
+          // 使用原地 UPDATE + INSERT 避免 ConflictAlgorithm.replace 跳过 AFTER DELETE 触发器
+          final updated = await txn.update(
             'chat_sessions',
             remoteRow,
-            conflictAlgorithm: ConflictAlgorithm.replace,
+            where: 'id = ?',
+            whereArgs: <Object?>[sessionId],
           );
+          if (updated == 0) {
+            await txn.insert('chat_sessions', remoteRow);
+          }
           survivingSessionIds.add(sessionId);
           sessionsAdded++;
         } else if (localRow != null && remoteRow != null) {
@@ -1624,11 +1629,16 @@ extension ChatSessionSyncExtension on ChatSessionService {
 
           if (!localAlive && remoteAlive) {
             if (localUpdated == null) {
-              await txn.insert(
+              // 使用原地 UPDATE + INSERT 避免 ConflictAlgorithm.replace 跳过 AFTER DELETE 触发器
+              final updated = await txn.update(
                 'chat_messages',
                 validRemoteRow,
-                conflictAlgorithm: ConflictAlgorithm.replace,
+                where: 'id = ?',
+                whereArgs: <Object?>[msgId],
               );
+              if (updated == 0) {
+                await txn.insert('chat_messages', validRemoteRow);
+              }
               messagesAdded++;
             } else {
               await txn.update(
@@ -2044,11 +2054,7 @@ extension ChatSessionSyncExtension on ChatSessionService {
             : sessionList.length;
         final batch = txn.batch();
         for (var j = i; j < end; j++) {
-          batch.insert(
-            'chat_sessions',
-            sessionList[j],
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
+          batch.insert('chat_sessions', sessionList[j]);
         }
         await batch.commit(noResult: true);
       }
@@ -2059,11 +2065,7 @@ extension ChatSessionSyncExtension on ChatSessionService {
             : messagesToInsert.length;
         final batch = txn.batch();
         for (var j = i; j < end; j++) {
-          batch.insert(
-            'chat_messages',
-            messagesToInsert[j],
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
+          batch.insert('chat_messages', messagesToInsert[j]);
         }
         await batch.commit(noResult: true);
       }

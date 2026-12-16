@@ -162,49 +162,29 @@ class ExploreNotesTool extends AgentTool {
       final normalizedDateStart = dateStart.isEmpty ? null : dateStart;
       final normalizedDateEnd = dateEnd.isEmpty ? null : dateEnd;
 
-      final quotesFuture = _db.getUserQuotes(
-        searchQuery: normalizedQuery,
-        tagIds: tagIds,
-        categoryId: normalizedCategoryId,
-        dateStart: normalizedDateStart,
-        dateEnd: normalizedDateEnd,
-        selectedWeathers: weathers,
-        selectedDayPeriods: dayPeriods,
-        offset: offset,
-        limit: limit,
-      );
-      final categoriesFuture = _db.getTags();
-
-      final (quotes, total, categories) = offset == 0
-          ? await () async {
-              final (fetchedQuotes, fetchedCategories) =
-                  await (quotesFuture, categoriesFuture).wait;
-              final fetchedTotal = fetchedQuotes.length < limit
-                  ? fetchedQuotes.length
-                  : await _db.getQuotesCount(
-                      searchQuery: normalizedQuery,
-                      tagIds: tagIds,
-                      categoryId: normalizedCategoryId,
-                      dateStart: normalizedDateStart,
-                      dateEnd: normalizedDateEnd,
-                      selectedWeathers: weathers,
-                      selectedDayPeriods: dayPeriods,
-                    );
-              return (fetchedQuotes, fetchedTotal, fetchedCategories);
-            }()
-          : await (
-              quotesFuture,
-              _db.getQuotesCount(
-                searchQuery: normalizedQuery,
-                tagIds: tagIds,
-                categoryId: normalizedCategoryId,
-                dateStart: normalizedDateStart,
-                dateEnd: normalizedDateEnd,
-                selectedWeathers: weathers,
-                selectedDayPeriods: dayPeriods,
-              ),
-              categoriesFuture,
-            ).wait;
+      final (quotes, total, categories) = await (
+        _db.getUserQuotes(
+          searchQuery: normalizedQuery,
+          tagIds: tagIds,
+          categoryId: normalizedCategoryId,
+          dateStart: normalizedDateStart,
+          dateEnd: normalizedDateEnd,
+          selectedWeathers: weathers,
+          selectedDayPeriods: dayPeriods,
+          offset: offset,
+          limit: limit,
+        ),
+        _db.getQuotesCount(
+          searchQuery: normalizedQuery,
+          tagIds: tagIds,
+          categoryId: normalizedCategoryId,
+          dateStart: normalizedDateStart,
+          dateEnd: normalizedDateEnd,
+          selectedWeathers: weathers,
+          selectedDayPeriods: dayPeriods,
+        ),
+        _db.getTags(),
+      ).wait;
 
       final tagNameMap = <String, String>{
         for (final category in categories) category.id: category.name,

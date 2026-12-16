@@ -530,6 +530,8 @@ class ChatSessionService extends ChangeNotifier {
   Future<void> _ensureChatFtsV5(
     DatabaseExecutor db, {
     bool rebuild = false,
+    bool rebuildSessions = false,
+    bool rebuildMessages = false,
   }) async {
     await db.execute('''
       CREATE VIRTUAL TABLE IF NOT EXISTS $_chatSessionsFtsTable USING fts5(
@@ -602,10 +604,12 @@ class ChatSessionService extends ChangeNotifier {
       END
     ''');
 
-    if (rebuild) {
+    if (rebuild || rebuildSessions) {
       await db.execute(
         "INSERT INTO $_chatSessionsFtsTable($_chatSessionsFtsTable) VALUES('rebuild')",
       );
+    }
+    if (rebuild || rebuildMessages) {
       await db.execute(
         "INSERT INTO $_chatMessagesFtsTable($_chatMessagesFtsTable) VALUES('rebuild')",
       );
@@ -1054,13 +1058,43 @@ class ChatSessionService extends ChangeNotifier {
       WHERE updated_at IS NULL OR updated_at = ''
     ''');
 
-    final existingFtsTables = await db.rawQuery('''
-      SELECT name FROM sqlite_master
-      WHERE type = 'table' AND name IN ('$_chatSessionsFtsTable', '$_chatMessagesFtsTable')
+    final existingFtsObjects = await db.rawQuery('''
+      SELECT type, name FROM sqlite_master
+      WHERE (type = 'table' AND name IN ('$_chatSessionsFtsTable', '$_chatMessagesFtsTable'))
+         OR (type = 'trigger' AND name IN (
+           'chat_sessions_fts_ai',
+           'chat_sessions_fts_ad',
+           'chat_sessions_fts_au',
+           'chat_messages_fts_ai',
+           'chat_messages_fts_ad',
+           'chat_messages_fts_au'
+         ))
     ''');
-    final hadBothFts = existingFtsTables.length == 2;
+    final existingFtsSet = <String>{
+      for (final row in existingFtsObjects) '${row['type']}:${row['name']}',
+    };
+    const requiredSessionFtsObjects = <String>{
+      'table:$_chatSessionsFtsTable',
+      'trigger:chat_sessions_fts_ai',
+      'trigger:chat_sessions_fts_ad',
+      'trigger:chat_sessions_fts_au',
+    };
+    const requiredMessageFtsObjects = <String>{
+      'table:$_chatMessagesFtsTable',
+      'trigger:chat_messages_fts_ai',
+      'trigger:chat_messages_fts_ad',
+      'trigger:chat_messages_fts_au',
+    };
+    final rebuildSessionsFts =
+        !existingFtsSet.containsAll(requiredSessionFtsObjects);
+    final rebuildMessagesFts =
+        !existingFtsSet.containsAll(requiredMessageFtsObjects);
     await _ensureChatIndexesV5(db);
-    await _ensureChatFtsV5(db, rebuild: !hadBothFts);
+    await _ensureChatFtsV5(
+      db,
+      rebuildSessions: rebuildSessionsFts,
+      rebuildMessages: rebuildMessagesFts,
+    );
 
     await _refreshOffsetlessTimestampFlag(db);
     await _persistChatSchemaState(db);

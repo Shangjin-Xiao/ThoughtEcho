@@ -252,9 +252,19 @@ class SchemaRepairAdapter {
 
     final hadQuotesFts =
         tables.contains(DatabaseSchemaDefinitions.quotesFtsTableName);
+    final existingTriggers = hadQuotesFts
+        ? await _definitions.triggerNames(executor)
+        : const <String>{};
+    final hadAllQuotesFtsTriggers = hadQuotesFts &&
+        DatabaseSchemaDefinitions.requiredTriggerNames.every(
+          existingTriggers.contains,
+        );
     await _definitions.dropRetiredIndexes(executor);
     await _definitions.ensureCurrentIndexes(executor);
-    await _definitions.ensureQuotesFts(executor, rebuild: !hadQuotesFts);
+    await _definitions.ensureQuotesFts(
+      executor,
+      rebuild: !hadAllQuotesFtsTriggers,
+    );
     await _definitions.ensureQuoteTagsTable(executor);
     await _definitions.ensureQuoteTombstonesTable(executor);
     await _definitions.ensureMediaReferencesTable(executor);

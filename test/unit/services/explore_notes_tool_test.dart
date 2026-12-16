@@ -284,19 +284,21 @@ void main() {
       expect(note['match_start'], prefix.length + 1);
     });
 
-    test('offset 为 0 且首屏返回不足 limit 时直接推导 total，免除重复 getQuotesCount 查询',
-        () async {
-      final db = _TestDatabaseService(quotes.take(3).toList());
+    test('首屏因跳过损坏行导致返回不足 limit 时仍查询总数，不提前结束翻页', () async {
+      final db = _MalformedPageDatabaseService(
+        quotes.take(10).toList(),
+        skippedCountOnFirstPage: 1,
+      );
       final localTool = ExploreNotesTool(db);
 
       final result = await localTool.execute(
         ToolCall(
-          id: 'call_short_first_page',
+          id: 'call_malformed_first_page',
           name: 'explore_notes',
           arguments: const {
             'query': 'keyword',
             'offset': 0,
-            'limit': 10,
+            'limit': 5,
           },
         ),
       );
@@ -304,12 +306,13 @@ void main() {
       expect(result.isError, isFalse);
       final data = jsonDecode(result.content) as Map<String, dynamic>;
       final pagination = data['pagination'] as Map<String, dynamic>;
-      expect(pagination['total_count'], equals(3));
-      expect((data['notes'] as List).length, equals(3));
-      expect(db.getQuotesCountCalls, equals(0));
+      expect((data['notes'] as List).length, equals(4));
+      expect(pagination['total_count'], equals(10));
+      expect(pagination['has_more'], isTrue);
+      expect(db.getQuotesCountCalls, equals(1));
     });
 
-    test('首屏满页或 offset > 0 时正常调用 getQuotesCount 获取准确总数', () async {
+    test('首屏满页、不满页及 offset > 0 时均调用 getQuotesCount 获取准确总数', () async {
       final db = _TestDatabaseService(quotes);
       final localTool = ExploreNotesTool(db);
 
@@ -354,4 +357,48 @@ void main() {
       expect(db.getQuotesCountCalls, equals(2));
     });
   });
+}
+
+class _MalformedPageDatabaseService extends _TestDatabaseService {
+  _MalformedPageDatabaseService(
+    super.quotes, {
+    required this.skippedCountOnFirstPage,
+  });
+
+  final int skippedCountOnFirstPage;
+
+  @override
+  Future<List<Quote>> getUserQuotes({
+    List<String>? tagIds,
+    String? categoryId,
+    int offset = 0,
+    int limit = 10,
+    String orderBy = 'date DESC',
+    String? searchQuery,
+    List<String>? selectedWeathers,
+    List<String>? selectedDayPeriods,
+    bool excludeHiddenNotes = true,
+    String? dateStart,
+    String? dateEnd,
+    bool includeDeleted = false,
+  }) async {
+    final rows = await super.getUserQuotes(
+      tagIds: tagIds,
+      categoryId: categoryId,
+      offset: offset,
+      limit: limit,
+      orderBy: orderBy,
+      searchQuery: searchQuery,
+      selectedWeathers: selectedWeathers,
+      selectedDayPeriods: selectedDayPeriods,
+      excludeHiddenNotes: excludeHiddenNotes,
+      dateStart: dateStart,
+      dateEnd: dateEnd,
+      includeDeleted: includeDeleted,
+    );
+    if (offset == 0 && rows.length > skippedCountOnFirstPage) {
+      return rows.sublist(0, rows.length - skippedCountOnFirstPage);
+    }
+    return rows;
+  }
 }

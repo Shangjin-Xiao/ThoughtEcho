@@ -78,12 +78,17 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
           }
         }
 
-        // 插入笔记
-        await txn.insert(
+        // 使用原地 UPDATE + INSERT 而非 ConflictAlgorithm.replace，避免 SQLite 隐式
+        // REPLACE 跳过 AFTER DELETE 触发器导致 quotes_fts 遗留旧 rowid 词条。
+        final updated = await txn.update(
           'quotes',
           quoteMap,
-          conflictAlgorithm: ConflictAlgorithm.replace,
+          where: 'id = ?',
+          whereArgs: [newQuoteId],
         );
+        if (updated == 0) {
+          await txn.insert('quotes', quoteMap);
+        }
 
         // 修复：插入标签关联，避免事务嵌套
         if (quote.tagIds.isNotEmpty) {

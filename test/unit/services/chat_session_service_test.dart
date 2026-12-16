@@ -1963,5 +1963,89 @@ void main() {
         }
       }
     });
+
+    test('缺失聊天 FTS5 同步触发器修复时一并重建索引，确保缺失期间的标题与消息修改可被检索', () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('chat_fts_trigger_repair_');
+      final dbPath = path.join(tempDir.path, 'chat.db');
+      ChatSessionService? service;
+      ChatSessionService? reopenedService;
+      Database? rawDb;
+
+      try {
+        service = ChatSessionService(
+          databasePath: dbPath,
+          openOwnDatabase: true,
+        );
+        final session = await service.createSession(
+          sessionType: 'agent',
+          title: '原始会话标题',
+        );
+        await service.addMessage(
+          session.id,
+          ChatMessage(
+            id: 'msg-repair-1',
+            isUser: true,
+            content: '原始消息正文内容',
+            timestamp: DateTime.utc(2026, 11, 12, 10, 0),
+          ),
+        );
+        await service.close();
+        service = null;
+
+        // 模拟 chat_sessions_fts_au 与 chat_messages_fts_au 缺失期间发生正文与标题修改
+        rawDb = await openDatabase(dbPath);
+        await rawDb.execute('DROP TRIGGER chat_sessions_fts_au');
+        await rawDb.execute('DROP TRIGGER chat_messages_fts_au');
+        await rawDb.update(
+          'chat_sessions',
+          <String, Object?>{'title': '触发器缺失后更新标题星云'},
+          where: 'id = ?',
+          whereArgs: <Object?>[session.id],
+        );
+        await rawDb.update(
+          'chat_messages',
+          <String, Object?>{'content': '触发器缺失后更新消息极光'},
+          where: 'id = ?',
+          whereArgs: <Object?>['msg-repair-1'],
+        );
+        await rawDb.close();
+        rawDb = null;
+
+        // 重新打开服务：快速校验应发现触发器缺失并进入完整修复 + 重建索引
+        reopenedService = ChatSessionService(
+          databasePath: dbPath,
+          openOwnDatabase: true,
+        );
+        final titleHits = await reopenedService.searchSessions('标题星云');
+        expect(
+            titleHits.map((r) => r.session.id), equals(<String>[session.id]));
+
+        final msgHits = await reopenedService.searchSessions('消息极光');
+        expect(msgHits.map((r) => r.session.id), equals(<String>[session.id]));
+        expect(msgHits.first.snippet, contains('消息极光'));
+
+        await reopenedService.close();
+        reopenedService = null;
+
+        rawDb = await openDatabase(dbPath);
+        await rawDb.execute(
+          "INSERT INTO chat_sessions_fts(chat_sessions_fts) VALUES('integrity-check')",
+        );
+        await rawDb.execute(
+          "INSERT INTO chat_messages_fts(chat_messages_fts) VALUES('integrity-check')",
+        );
+      } finally {
+        await service?.close();
+        await reopenedService?.close();
+        if (rawDb != null && rawDb.isOpen) {
+          await rawDb.close();
+        }
+        await deleteDatabase(dbPath);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
   });
 }
