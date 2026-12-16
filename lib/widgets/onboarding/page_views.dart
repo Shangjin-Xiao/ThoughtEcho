@@ -141,31 +141,33 @@ class _WelcomePageViewState extends State<WelcomePageView>
           opacity: _fadeAnimation,
           child: SlideTransition(
             position: _slideAnimation,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _buildAppIcon(theme),
-                const SizedBox(height: 32),
-                Text(
-                  widget.pageData.title,
-                  style: theme.textTheme.headlineMedium,
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  widget.pageData.subtitle,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+            child: RepaintBoundary(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  _buildAppIcon(theme),
+                  const SizedBox(height: 32),
+                  Text(
+                    widget.pageData.title,
+                    style: theme.textTheme.headlineMedium,
+                    textAlign: TextAlign.center,
                   ),
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 48),
-                _buildLanguageTile(theme),
-                const SizedBox(height: 16),
-                _buildLegalLinks(theme),
-                // 给底部悬浮导航条让位，避免小屏上链接被压住够不着。
-                const SizedBox(height: 80),
-              ],
+                  const SizedBox(height: 10),
+                  Text(
+                    widget.pageData.subtitle,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 48),
+                  _buildLanguageTile(theme),
+                  const SizedBox(height: 16),
+                  _buildLegalLinks(theme),
+                  // 给底部悬浮导航条让位，避免小屏上链接被压住够不着。
+                  const SizedBox(height: 80),
+                ],
+              ),
             ),
           ),
         ),

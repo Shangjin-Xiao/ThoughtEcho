@@ -114,6 +114,39 @@ class Quote {
         deletedAt = isDeleted ? _normalizeToUtc(deletedAt) : null,
         extAttributes = sanitizeExtAttributes(extAttributes);
 
+  /// 内部可信构造函数：接收已经过单次清洗与不可变冻结的 [extAttributes]，
+  /// 避免 `fromJson`、`fromDatabaseRow`、`copyWith` 重复执行递归深拷贝与编解码。
+  Quote._internal({
+    this.id,
+    required this.content,
+    required this.date,
+    String? source,
+    this.sourceAuthor,
+    this.sourceWork,
+    this.tagIds = const [],
+    this.aiAnalysis,
+    this.sentiment,
+    this.keywords,
+    this.summary,
+    this.categoryId,
+    this.colorHex,
+    this.location,
+    this.latitude,
+    this.longitude,
+    this.poiName,
+    this.weather,
+    this.temperature,
+    this.editSource,
+    this.deltaContent,
+    this.dayPeriod,
+    this.lastModified,
+    this.favoriteCount = 0,
+    this.isDeleted = false,
+    String? deletedAt,
+    this.extAttributes,
+  })  : _source = source,
+        deletedAt = isDeleted ? _normalizeToUtc(deletedAt) : null;
+
   /// 获取来源信息 (兼容性 getter)
   /// 如果 sourceAuthor 和 sourceWork 存在，则优先从它们重建
   String? get source {
@@ -134,6 +167,7 @@ class Quote {
   bool _parsedDateAttempted = false;
 
   static int _debugDateParseCount = 0;
+  static int _debugExtAttributesSanitizeCount = 0;
 
   @visibleForTesting
   static int get debugDateParseCountForTest => _debugDateParseCount;
@@ -141,6 +175,15 @@ class Quote {
   @visibleForTesting
   static void resetDebugDateParseCountForTest() {
     _debugDateParseCount = 0;
+  }
+
+  @visibleForTesting
+  static int get debugExtAttributesSanitizeCountForTest =>
+      _debugExtAttributesSanitizeCount;
+
+  @visibleForTesting
+  static void resetDebugExtAttributesSanitizeCountForTest() {
+    _debugExtAttributesSanitizeCount = 0;
   }
 
   @visibleForTesting
@@ -321,43 +364,126 @@ class Quote {
       .._parsedDateAttempted = true;
   }
 
+  static List<String> _parseTagIdsValue(Object? raw) {
+    if (raw == null) return const <String>[];
+    if (raw is String) {
+      return StringUtils.parseCommaSeparatedString(raw);
+    }
+    if (raw is List) {
+      return raw
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    }
+    return const <String>[];
+  }
+
+  static List<String>? _parseKeywordsValue(Object? raw) {
+    if (raw == null) return null;
+    if (raw is String) {
+      if (raw.isEmpty) return null;
+      return StringUtils.parseCommaSeparatedString(raw);
+    }
+    if (raw is List) {
+      final keywords = raw
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      return keywords.isEmpty ? null : keywords;
+    }
+    return null;
+  }
+
+  /// 受控 SQLite 行零拷贝反序列化入口：
+  /// - 直接读取 `Map<String, Object?>`，消除逐行 `Map.from` 克隆；
+  /// - 支持由关联表预查直接传入 [tagIds]，消除逗号拼拆往返；
+  /// - 跳过扫描全部物理列键，仅在 `ext_attributes` 非空时执行单次清洗并通过 [Quote._internal] 构造。
+  factory Quote.fromDatabaseRow(
+    Map<String, Object?> row, {
+    List<String>? tagIds,
+  }) {
+    try {
+      final content = row['content']?.toString() ?? '';
+      final date = row['date']?.toString() ?? '';
+
+      if (content.isEmpty) {
+        throw ArgumentError('笔记内容不能为空');
+      }
+
+      if (date.isEmpty) {
+        throw ArgumentError('日期不能为空');
+      }
+
+      final parsedDate = _tryParseDateWithTelemetry(date);
+      if (parsedDate == null) {
+        throw ArgumentError('日期格式无效: $date');
+      }
+
+      final colorHex = row['color_hex']?.toString();
+      if (colorHex != null && !isValidColorHex(colorHex)) {
+        throw ArgumentError('颜色格式无效: $colorHex');
+      }
+
+      final resolvedTagIds = tagIds != null
+          ? (tagIds.isEmpty
+              ? const <String>[]
+              : List<String>.unmodifiable(tagIds))
+          : _parseTagIdsValue(row['tag_ids']);
+
+      final rawExt = row['ext_attributes'];
+      final extAttributes =
+          rawExt == null ? null : parseExtAttributesColumn(rawExt);
+
+      final isDeleted = _parseDeletedFlag(row['is_deleted']);
+
+      return Quote._internal(
+        id: row['id']?.toString(),
+        content: content,
+        date: date,
+        aiAnalysis: row['ai_analysis']?.toString(),
+        source: row['source']?.toString(),
+        sourceAuthor: row['source_author']?.toString(),
+        sourceWork: row['source_work']?.toString(),
+        tagIds: resolvedTagIds,
+        sentiment: row['sentiment']?.toString(),
+        keywords: _parseKeywordsValue(row['keywords']),
+        summary: row['summary']?.toString(),
+        categoryId: row['category_id']?.toString(),
+        colorHex: colorHex,
+        location: row['location']?.toString(),
+        latitude: (row['latitude'] as num?)?.toDouble(),
+        longitude: (row['longitude'] as num?)?.toDouble(),
+        poiName: row['poi_name']?.toString(),
+        weather: row['weather']?.toString(),
+        temperature: row['temperature']?.toString(),
+        editSource: row['edit_source']?.toString(),
+        deltaContent: row['delta_content']?.toString(),
+        dayPeriod: row['day_period']?.toString(),
+        lastModified: row['last_modified']?.toString(),
+        favoriteCount: (row['favorite_count'] as num?)?.toInt() ?? 0,
+        isDeleted: isDeleted,
+        deletedAt: _normalizeDeletedAtForState(
+          isDeleted: isDeleted,
+          deletedAt: row['deleted_at']?.toString(),
+        ),
+        extAttributes: extAttributes,
+      )
+        .._cachedParsedDate = parsedDate
+        .._parsedDateAttempted = true;
+    } on ArgumentError {
+      rethrow;
+    } catch (e) {
+      // 严禁拼入 $row 或 $e 字符串（可能携带 content / delta_content / ext_attributes 明文）
+      throw FormatException(
+        '解析Quote数据库行失败: ${e.runtimeType}, id: ${row['id']}, '
+        'fields: ${row.keys.join(',')}',
+      );
+    }
+  }
+
   /// 修复：从JSON构建Quote对象，增加数据验证和错误处理
   factory Quote.fromJson(Map<String, dynamic> json) {
     try {
-      // 解析tagIds（确保它们是字符串列表）
-      List<String> parseTagIds() {
-        if (json['tag_ids'] == null) return [];
-        if (json['tag_ids'] is String) {
-          return StringUtils.parseCommaSeparatedString(
-              json['tag_ids'] as String);
-        }
-        if (json['tag_ids'] is List) {
-          return (json['tag_ids'] as List)
-              .map((e) => e.toString().trim())
-              .where((e) => e.isNotEmpty)
-              .toList();
-        }
-        return [];
-      }
-
-      // 解析keywords（确保它们是字符串列表）
-      List<String>? parseKeywords() {
-        if (json['keywords'] == null) return null;
-        if (json['keywords'] is String) {
-          final keywordString = json['keywords'] as String;
-          if (keywordString.isEmpty) return null;
-          return StringUtils.parseCommaSeparatedString(keywordString);
-        }
-        if (json['keywords'] is List) {
-          final keywords = (json['keywords'] as List)
-              .map((e) => e.toString().trim())
-              .where((e) => e.isNotEmpty)
-              .toList();
-          return keywords.isEmpty ? null : keywords;
-        }
-        return null;
-      }
-
       // 验证必填字段
       final content = json['content']?.toString() ?? '';
       final date = json['date']?.toString() ?? '';
@@ -382,20 +508,38 @@ class Quote {
         throw ArgumentError('颜色格式无效: $colorHex');
       }
 
-      // 捕获 ext_attributes 列以及所有未在强类型属性中声明的未知顶层字段
-      Map<String, dynamic>? mergedExt;
-      final parsedColumnExt = parseExtAttributesColumn(json['ext_attributes']);
-      if (parsedColumnExt != null) {
-        mergedExt = Map<String, dynamic>.from(parsedColumnExt);
-      }
+      // 捕获 ext_attributes 列以及所有未在强类型属性中声明的未知顶层字段（单次清洗）
+      Map<String, dynamic>? unknownTopLevel;
       for (final entry in json.entries) {
         if (!_knownQuoteJsonKeys.contains(entry.key)) {
-          mergedExt ??= <String, dynamic>{};
-          mergedExt[entry.key] = entry.value;
+          unknownTopLevel ??= <String, dynamic>{};
+          unknownTopLevel[entry.key] = entry.value;
         }
       }
 
-      return Quote(
+      final Map<String, dynamic>? extAttributes;
+      if (unknownTopLevel == null) {
+        extAttributes = parseExtAttributesColumn(json['ext_attributes']);
+      } else {
+        final rawColumnExt = _decodeRawExtMapForMerge(json['ext_attributes']);
+        if (rawColumnExt == null || rawColumnExt.isEmpty) {
+          extAttributes = sanitizeExtAttributes(unknownTopLevel);
+        } else {
+          final merged = <String, dynamic>{};
+          for (final entry in rawColumnExt.entries) {
+            final key = entry.key;
+            if (key is String) {
+              merged[key] = entry.value;
+            }
+          }
+          merged.addAll(unknownTopLevel);
+          extAttributes = sanitizeExtAttributes(merged);
+        }
+      }
+
+      final isDeleted = _parseDeletedFlag(json['is_deleted']);
+
+      return Quote._internal(
         // 构造函数会做 isDeleted/deletedAt 一致性归一化
         id: json['id']?.toString(),
         content: content,
@@ -404,9 +548,9 @@ class Quote {
         source: json['source']?.toString(),
         sourceAuthor: json['source_author']?.toString(),
         sourceWork: json['source_work']?.toString(),
-        tagIds: parseTagIds(),
+        tagIds: _parseTagIdsValue(json['tag_ids']),
         sentiment: json['sentiment']?.toString(),
-        keywords: parseKeywords(),
+        keywords: _parseKeywordsValue(json['keywords']),
         summary: json['summary']?.toString(),
         categoryId: json['category_id']?.toString(),
         colorHex: colorHex,
@@ -422,12 +566,12 @@ class Quote {
         lastModified: json['last_modified']?.toString(),
         favoriteCount:
             (json['favorite_count'] as num?)?.toInt() ?? 0, // 新增：心形点击次数
-        isDeleted: _parseDeletedFlag(json['is_deleted']),
+        isDeleted: isDeleted,
         deletedAt: _normalizeDeletedAtForState(
-          isDeleted: _parseDeletedFlag(json['is_deleted']),
+          isDeleted: isDeleted,
           deletedAt: json['deleted_at']?.toString(),
         ),
-        extAttributes: mergedExt,
+        extAttributes: extAttributes,
       )
         .._cachedParsedDate = parsedDate
         .._parsedDateAttempted = true;
@@ -516,17 +660,71 @@ class Quote {
       'favorite_count': favoriteCount,
       'is_deleted': isDeleted ? 1 : 0,
       'deleted_at': isDeleted ? deletedAt : null,
-      'ext_attributes': encodeExtAttributesColumn(extAttributes),
+      'ext_attributes': _encodeTrustedExtAttributes(extAttributes),
     };
   }
 
-  /// 清洗并递归不可变冻结扩展属性字典。
-  ///
-  /// 仅接受 JSON 兼容标量与集合结构，剔除与原生字段冲突的键，并校验 UTF-8 编码大小
-  /// 不超过 [maxExtAttributesBytes]（64KB）；损坏或超限时安全降级返回 `null`。
-  static Map<String, dynamic>? sanitizeExtAttributes(Object? raw) {
+  /// 零分配计算 UTF-8 字节长度（与 `utf8.encode(text).length` 等价）。
+  static int _utf8ByteLength(String text) {
+    var bytes = 0;
+    final len = text.length;
+    for (var i = 0; i < len; i++) {
+      final unit = text.codeUnitAt(i);
+      if (unit <= 0x7F) {
+        bytes += 1;
+      } else if (unit <= 0x7FF) {
+        bytes += 2;
+      } else if (unit >= 0xD800 && unit <= 0xDBFF && i + 1 < len) {
+        final next = text.codeUnitAt(i + 1);
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          bytes += 4;
+          i++;
+        } else {
+          bytes += 3;
+        }
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
+  }
+
+  static bool _exceedsExtAttributesByteLimit(String text) {
+    if (text.length > maxExtAttributesBytes) return true;
+    if (text.length * 3 <= maxExtAttributesBytes) return false;
+    return _utf8ByteLength(text) > maxExtAttributesBytes;
+  }
+
+  static Map<Object?, Object?>? _decodeRawExtMapForMerge(Object? raw) {
+    if (raw == null) return null;
+    if (raw is Map) return raw;
+    if (raw is String) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) return null;
+      if (_exceedsExtAttributesByteLimit(trimmed)) {
+        return null;
+      }
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map) {
+          return decoded;
+        }
+      } catch (_) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  static ({Map<String, dynamic> map, String encoded})?
+      _sanitizeAndEncodeExtAttributes(Object? raw) {
     if (raw == null || raw is! Map) return null;
     if (raw.isEmpty) return null;
+
+    assert(() {
+      _debugExtAttributesSanitizeCount++;
+      return true;
+    }());
 
     final visiting = Set<Object>.identity();
     visiting.add(raw);
@@ -553,16 +751,41 @@ class Quote {
 
     if (sanitized.isEmpty) return null;
 
+    final String encoded;
     try {
-      final encoded = jsonEncode(sanitized);
-      if (utf8.encode(encoded).length > maxExtAttributesBytes) {
+      encoded = jsonEncode(sanitized);
+      if (_exceedsExtAttributesByteLimit(encoded)) {
         return null;
       }
     } catch (_) {
       return null;
     }
 
-    return Map<String, dynamic>.unmodifiable(sanitized);
+    return (
+      map: Map<String, dynamic>.unmodifiable(sanitized),
+      encoded: encoded,
+    );
+  }
+
+  static String? _encodeTrustedExtAttributes(Map<String, dynamic>? ext) {
+    if (ext == null || ext.isEmpty) return null;
+    try {
+      final encoded = jsonEncode(ext);
+      if (_exceedsExtAttributesByteLimit(encoded)) {
+        return null;
+      }
+      return encoded;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 清洗并递归不可变冻结扩展属性字典。
+  ///
+  /// 仅接受 JSON 兼容标量与集合结构，剔除与原生字段冲突的键，并校验 UTF-8 编码大小
+  /// 不超过 [maxExtAttributesBytes]（64KB）；损坏或超限时安全降级返回 `null`。
+  static Map<String, dynamic>? sanitizeExtAttributes(Object? raw) {
+    return _sanitizeAndEncodeExtAttributes(raw)?.map;
   }
 
   /// 安全解析数据库 `ext_attributes` 列（JSON 字符串或 Map），损坏或超限时降级返回 `null`。
@@ -574,7 +797,7 @@ class Quote {
     if (raw is String) {
       final trimmed = raw.trim();
       if (trimmed.isEmpty) return null;
-      if (utf8.encode(trimmed).length > maxExtAttributesBytes) {
+      if (_exceedsExtAttributesByteLimit(trimmed)) {
         return null;
       }
       try {
@@ -591,17 +814,7 @@ class Quote {
 
   /// 将扩展属性字典安全编码为 SQLite `ext_attributes` TEXT 字符串；为空或超限时返回 `null`。
   static String? encodeExtAttributesColumn(Map<String, dynamic>? ext) {
-    final sanitized = sanitizeExtAttributes(ext);
-    if (sanitized == null || sanitized.isEmpty) return null;
-    try {
-      final encoded = jsonEncode(sanitized);
-      if (utf8.encode(encoded).length > maxExtAttributesBytes) {
-        return null;
-      }
-      return encoded;
-    } catch (_) {
-      return null;
-    }
+    return _sanitizeAndEncodeExtAttributes(ext)?.encoded;
   }
 
   /// 将 SQLite 行 Map 中的 `ext_attributes` 展开回顶层键（强类型原生列优先）并移除原始列键。
@@ -726,7 +939,11 @@ class Quote {
         ? this.deletedAt
         : (deletedAt is String? ? deletedAt : this.deletedAt);
 
-    return Quote(
+    final nextExtAttributes = identical(extAttributes, _noValue)
+        ? this.extAttributes
+        : sanitizeExtAttributes(extAttributes as Map<String, dynamic>?);
+
+    return Quote._internal(
       id: id ?? this.id,
       content: content ?? this.content,
       date: date ?? this.date,
@@ -770,9 +987,7 @@ class Quote {
         isDeleted: nextIsDeleted,
         deletedAt: nextDeletedAt,
       ),
-      extAttributes: identical(extAttributes, _noValue)
-          ? this.extAttributes
-          : extAttributes as Map<String, dynamic>?,
+      extAttributes: nextExtAttributes,
     );
   }
 
