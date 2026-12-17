@@ -615,4 +615,158 @@ void main() {
     expect(find.text(l10n.userGuideNoResults), findsOneWidget);
     expect(find.text(l10n.noteSearchEmptySubtitle), findsOneWidget);
   });
+
+  testWidgets(
+      'lazily virtualizes 100 earlier sessions in flattened grouped ListView',
+      (tester) async {
+    final baseTime = DateTime.now().subtract(const Duration(days: 30));
+    final sessions = List.generate(
+      100,
+      (index) => _session(
+        id: 'earlier-$index',
+        title: '历史会话 $index',
+        lastActiveAt: baseTime.subtract(Duration(minutes: index)),
+      ),
+    );
+    final messageCounts = {
+      for (final session in sessions) session.id: 2,
+    };
+    final service = _FakeChatSessionService(
+      sessions: sessions,
+      messageCounts: messageCounts,
+    );
+
+    await tester.pumpWidget(
+      _buildTestApp(
+        SessionHistoryPage(
+          noteId: '',
+          currentSessionId: null,
+          chatSessionService: service,
+          onSelect: (_) {},
+          onDelete: (_) {},
+          onNewChat: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(SessionHistoryPage)),
+    );
+    expect(find.text(l10n.sessionGroupEarlier), findsOneWidget);
+    expect(find.text('100'), findsOneWidget);
+    expect(find.text('历史会话 0'), findsOneWidget);
+    expect(find.text('历史会话 99'), findsNothing);
+
+    final initialSlidableCount =
+        tester.widgetList(find.byType(Slidable)).length;
+    expect(initialSlidableCount, greaterThan(0));
+    expect(initialSlidableCount, lessThan(30));
+
+    await tester.scrollUntilVisible(
+      find.text('历史会话 99'),
+      500,
+      scrollable: find.descendant(
+        of: find.byType(ListView).first,
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('历史会话 99'), findsOneWidget);
+    final scrolledSlidableCount =
+        tester.widgetList(find.byType(Slidable)).length;
+    expect(scrolledSlidableCount, greaterThan(0));
+    expect(scrolledSlidableCount, lessThan(30));
+  });
+
+  testWidgets(
+      'updates multi-select count, icons, and off-screen select-all batch delete accurately',
+      (tester) async {
+    final baseTime = DateTime.now().subtract(const Duration(days: 30));
+    final sessions = List.generate(
+      100,
+      (index) => _session(
+        id: 'bulk-$index',
+        title: '批量会话 $index',
+        lastActiveAt: baseTime.subtract(Duration(minutes: index)),
+      ),
+    );
+    final messageCounts = {
+      for (final session in sessions) session.id: 1,
+    };
+    final service = _FakeChatSessionService(
+      sessions: sessions,
+      messageCounts: messageCounts,
+    );
+
+    List<String>? batchDeletedIds;
+
+    await tester.pumpWidget(
+      _buildTestApp(
+        SessionHistoryPage(
+          noteId: '',
+          currentSessionId: null,
+          chatSessionService: service,
+          onSelect: (_) {},
+          onDelete: (_) {},
+          onBatchDelete: (ids) async {
+            batchDeletedIds = List.from(ids);
+            await service.deleteSessions(ids);
+          },
+          onNewChat: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(SessionHistoryPage)),
+    );
+
+    // Enter multi-select mode
+    await tester.tap(find.byIcon(Icons.checklist_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.selectedChatCount(0)), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle_rounded), findsNothing);
+
+    // Toggle single visible card on and off
+    await tester.tap(find.text('批量会话 0'));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.selectedChatCount(1)), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
+
+    await tester.tap(find.text('批量会话 0'));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.selectedChatCount(0)), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle_rounded), findsNothing);
+
+    // Select all includes off-screen sessions
+    await tester.tap(find.byIcon(Icons.select_all_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.selectedChatCount(100)), findsOneWidget);
+    expect(find.byIcon(Icons.deselect_rounded), findsOneWidget);
+
+    // Deselect all clears selection
+    await tester.tap(find.byIcon(Icons.deselect_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.selectedChatCount(0)), findsOneWidget);
+    expect(find.byIcon(Icons.select_all_rounded), findsOneWidget);
+
+    // Select all again and confirm batch delete covers all 100 IDs
+    await tester.tap(find.byIcon(Icons.select_all_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.delete_outline_rounded));
+    await tester.pumpAndSettle();
+
+    expect(find.text(l10n.deleteSelectedChatsConfirm(100)), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, l10n.delete));
+    await tester.pumpAndSettle();
+
+    expect(batchDeletedIds, isNotNull);
+    expect(batchDeletedIds!.length, 100);
+    expect(batchDeletedIds, contains('bulk-0'));
+    expect(batchDeletedIds, contains('bulk-99'));
+    expect(find.byType(AppEmptyView), findsOneWidget);
+  });
 }

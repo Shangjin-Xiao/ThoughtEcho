@@ -168,9 +168,21 @@ class TimeUtils {
   /// 模糊时间格式（刚刚、几分钟前、几小时前、几天前），支持国际化
   static String formatElapsedRelativeTimeLocalized(
       BuildContext context, DateTime dateTime) {
-    final l10n = AppLocalizations.of(context);
-    final now = DateTime.now();
-    final difference = now.difference(dateTime);
+    return formatElapsedRelativeTimeWithL10n(
+      AppLocalizations.of(context),
+      dateTime,
+    );
+  }
+
+  /// 同 [formatElapsedRelativeTimeLocalized]，但直接接收 [AppLocalizations] 与基准时间 [now]，
+  /// 避免列表构建期每张卡片重复查找 InheritedWidget 与系统时钟。
+  static String formatElapsedRelativeTimeWithL10n(
+    AppLocalizations l10n,
+    DateTime dateTime, {
+    DateTime? now,
+  }) {
+    final reference = now ?? DateTime.now();
+    final difference = reference.difference(dateTime);
 
     if (difference.inDays > 0) {
       return l10n.timeDaysAgo(difference.inDays);

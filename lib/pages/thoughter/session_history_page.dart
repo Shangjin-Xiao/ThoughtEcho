@@ -55,7 +55,12 @@ class _SessionHistoryPageState extends State<SessionHistoryPage> {
   String _searchQuery = '';
 
   bool _isMultiSelectMode = false;
-  final Set<String> _selectedSessionIds = {};
+  final ValueNotifier<Set<String>> _selectedSessionIdsNotifier =
+      ValueNotifier<Set<String>>(const {});
+
+  List<ChatSession>? _cachedGroupedSessionsSource;
+  Locale? _cachedGroupedLocale;
+  List<_SessionHistoryListItem> _cachedGroupedItems = const [];
 
   /// 笔记入口默认只看这条笔记的对话，但用户也要能翻到全部对话。
   /// 探索入口本来就是全部（noteId 为空），不显示切换。
@@ -70,10 +75,10 @@ class _SessionHistoryPageState extends State<SessionHistoryPage> {
     return _sessions ?? [];
   }
 
-  bool get _areAllVisibleSessionsSelected {
+  bool _areAllVisibleSessionsSelectedFor(Set<String> selectedIds) {
     final visible = _currentVisibleSessions;
     if (visible.isEmpty) return false;
-    return visible.every((s) => _selectedSessionIds.contains(s.id));
+    return visible.every((s) => selectedIds.contains(s.id));
   }
 
   @override
@@ -84,6 +89,7 @@ class _SessionHistoryPageState extends State<SessionHistoryPage> {
 
   @override
   void dispose() {
+    _selectedSessionIdsNotifier.dispose();
     _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -123,6 +129,7 @@ class _SessionHistoryPageState extends State<SessionHistoryPage> {
       if (mounted) {
         setState(() {
           _sessions = visibleSessions;
+          _cachedGroupedSessionsSource = null;
           _messageCounts = counts;
           _lastMessageSnippets = snippets;
           _isLoading = false;
@@ -133,6 +140,7 @@ class _SessionHistoryPageState extends State<SessionHistoryPage> {
       if (mounted) {
         setState(() {
           _sessions = [];
+          _cachedGroupedSessionsSource = null;
           _messageCounts = {};
           _lastMessageSnippets = {};
           _isLoading = false;
@@ -190,47 +198,45 @@ class _SessionHistoryPageState extends State<SessionHistoryPage> {
 
   void _enterMultiSelectMode({String? initialSelectedId}) {
     HapticFeedback.selectionClick();
+    _selectedSessionIdsNotifier.value =
+        initialSelectedId != null ? {initialSelectedId} : const {};
     setState(() {
       _isMultiSelectMode = true;
-      _selectedSessionIds.clear();
-      if (initialSelectedId != null) {
-        _selectedSessionIds.add(initialSelectedId);
-      }
     });
   }
 
   void _exitMultiSelectMode() {
+    _selectedSessionIdsNotifier.value = const {};
     setState(() {
       _isMultiSelectMode = false;
-      _selectedSessionIds.clear();
     });
   }
 
   void _toggleSessionSelection(String sessionId) {
     HapticFeedback.selectionClick();
-    setState(() {
-      if (_selectedSessionIds.contains(sessionId)) {
-        _selectedSessionIds.remove(sessionId);
-      } else {
-        _selectedSessionIds.add(sessionId);
-      }
-    });
+    final next = Set<String>.of(_selectedSessionIdsNotifier.value);
+    if (!next.remove(sessionId)) {
+      next.add(sessionId);
+    }
+    _selectedSessionIdsNotifier.value = next;
   }
 
   void _toggleSelectAll() {
     HapticFeedback.selectionClick();
-    setState(() {
-      final visible = _currentVisibleSessions;
-      if (_areAllVisibleSessionsSelected) {
-        _selectedSessionIds.clear();
-      } else {
-        _selectedSessionIds.addAll(visible.map((s) => s.id));
-      }
-    });
+    final current = _selectedSessionIdsNotifier.value;
+    final visible = _currentVisibleSessions;
+    if (_areAllVisibleSessionsSelectedFor(current)) {
+      _selectedSessionIdsNotifier.value = const {};
+    } else {
+      _selectedSessionIdsNotifier.value = {
+        ...current,
+        for (final session in visible) session.id,
+      };
+    }
   }
 
   Future<void> _confirmBatchDelete() async {
-    final count = _selectedSessionIds.length;
+    final count = _selectedSessionIdsNotifier.value.length;
     if (count == 0) return;
 
     final l10n = AppLocalizations.of(context);
@@ -261,7 +267,7 @@ class _SessionHistoryPageState extends State<SessionHistoryPage> {
   }
 
   Future<void> _executeBatchDelete() async {
-    final idsToDelete = _selectedSessionIds.toList();
+    final idsToDelete = _selectedSessionIdsNotifier.value.toList();
     if (idsToDelete.isEmpty) return;
 
     final l10n = AppLocalizations.of(context);
@@ -295,13 +301,16 @@ class _SessionHistoryPageState extends State<SessionHistoryPage> {
 
   /// 按日期分组sessions
   Map<String, List<ChatSession>> _groupSessionsByDate(
-      List<ChatSession> sessions, AppLocalizations l10n) {
+    List<ChatSession> sessions,
+    AppLocalizations l10n, {
+    DateTime? now,
+  }) {
     final groups = <String, List<ChatSession>>{};
-    final now = DateTime.now();
+    final referenceNow = now ?? DateTime.now();
 
     for (final session in sessions) {
       final date = session.lastActiveAt;
-      final dayDiff = now.difference(date).inDays;
+      final dayDiff = referenceNow.difference(date).inDays;
 
       String groupKey;
       if (dayDiff == 0) {
@@ -318,6 +327,49 @@ class _SessionHistoryPageState extends State<SessionHistoryPage> {
     }
 
     return groups;
+  }
+
+  /// 获取缓存后的扁平化分组条目，仅在会话列表刷新或本地化环境变化时重建。
+  List<_SessionHistoryListItem> _getGroupedListItems(
+    BuildContext context,
+    List<ChatSession> sessions,
+    AppLocalizations l10n, {
+    required DateTime now,
+  }) {
+    final locale = Localizations.localeOf(context);
+    if (identical(_cachedGroupedSessionsSource, sessions) &&
+        _cachedGroupedLocale == locale) {
+      return _cachedGroupedItems;
+    }
+
+    final groups = _groupSessionsByDate(sessions, l10n, now: now);
+    final groupOrder = [
+      l10n.sessionGroupToday,
+      l10n.sessionGroupYesterday,
+      l10n.sessionGroupThisWeek,
+      l10n.sessionGroupEarlier,
+    ];
+    final items = <_SessionHistoryListItem>[];
+    for (final groupKey in groupOrder) {
+      final groupSessions = groups[groupKey];
+      if (groupSessions == null || groupSessions.isEmpty) {
+        continue;
+      }
+      items.add(
+        _SessionGroupHeaderItem(
+          title: groupKey,
+          count: groupSessions.length,
+        ),
+      );
+      for (final session in groupSessions) {
+        items.add(_SessionCardItem(session));
+      }
+    }
+
+    _cachedGroupedSessionsSource = sessions;
+    _cachedGroupedLocale = locale;
+    _cachedGroupedItems = items;
+    return items;
   }
 
   @override
@@ -411,33 +463,40 @@ class _SessionHistoryPageState extends State<SessionHistoryPage> {
 
   PreferredSizeWidget _buildMultiSelectAppBar(
       BuildContext context, ThemeData theme, AppLocalizations l10n) {
-    final count = _selectedSessionIds.length;
-    return AppBar(
-      leading: IconButton(
-        icon: const Icon(Icons.close_rounded),
-        tooltip: l10n.cancel,
-        onPressed: _exitMultiSelectMode,
+    return PreferredSize(
+      preferredSize: const Size.fromHeight(kToolbarHeight),
+      child: ValueListenableBuilder<Set<String>>(
+        valueListenable: _selectedSessionIdsNotifier,
+        builder: (context, selectedIds, _) {
+          final count = selectedIds.length;
+          final allSelected = _areAllVisibleSessionsSelectedFor(selectedIds);
+          return AppBar(
+            leading: IconButton(
+              icon: const Icon(Icons.close_rounded),
+              tooltip: l10n.cancel,
+              onPressed: _exitMultiSelectMode,
+            ),
+            title: Text(l10n.selectedChatCount(count)),
+            actions: [
+              IconButton(
+                icon: Icon(
+                  allSelected
+                      ? Icons.deselect_rounded
+                      : Icons.select_all_rounded,
+                ),
+                tooltip: allSelected ? l10n.deselectAll : l10n.selectAll,
+                onPressed: _toggleSelectAll,
+              ),
+              IconButton(
+                icon: const Icon(Icons.delete_outline_rounded),
+                tooltip: l10n.deleteSelectedChats,
+                onPressed: count > 0 ? _confirmBatchDelete : null,
+                color: count > 0 ? theme.colorScheme.error : null,
+              ),
+            ],
+          );
+        },
       ),
-      title: Text(l10n.selectedChatCount(count)),
-      actions: [
-        IconButton(
-          icon: Icon(
-            _areAllVisibleSessionsSelected
-                ? Icons.deselect_rounded
-                : Icons.select_all_rounded,
-          ),
-          tooltip: _areAllVisibleSessionsSelected
-              ? l10n.deselectAll
-              : l10n.selectAll,
-          onPressed: _toggleSelectAll,
-        ),
-        IconButton(
-          icon: const Icon(Icons.delete_outline_rounded),
-          tooltip: l10n.deleteSelectedChats,
-          onPressed: count > 0 ? _confirmBatchDelete : null,
-          color: count > 0 ? theme.colorScheme.error : null,
-        ),
-      ],
     );
   }
 
