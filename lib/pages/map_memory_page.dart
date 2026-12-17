@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_marker_cluster/flutter_map_marker_cluster.dart';
@@ -52,12 +50,13 @@ class _MapMemoryPageState extends State<MapMemoryPage> {
   final MapController _mapController = MapController();
 
   List<QuoteMapPoint> _points = const [];
-  List<QuoteMapPoint> _allPoints = const [];
+  List<Marker> _cachedMarkers = const [];
+  CameraFit? _initialCameraFit;
   Map<String, NoteTag> _tagMap = const {};
-  bool _loading = true;
+  bool _initialLoading = true;
+  bool _hasLoadedOnce = false;
   bool _failed = false;
 
-  Timer? _cameraDebounceTimer;
   int _loadGeneration = 0;
 
   /// 没有任何坐标笔记时，地图落在设备位置附近，而不是给一张空的世界地图。
@@ -72,51 +71,52 @@ class _MapMemoryPageState extends State<MapMemoryPage> {
 
   @override
   void dispose() {
-    _cameraDebounceTimer?.cancel();
     _mapController.dispose();
     super.dispose();
   }
 
-  Future<void> _load({LatLngBounds? bounds}) async {
+  Future<void> _load() async {
     final generation = ++_loadGeneration;
     final database = context.read<DatabaseService>();
     final locationService = context.read<LocationService>();
-    if (mounted && _points.isEmpty) {
+    if (mounted && !_hasLoadedOnce && (!_initialLoading || _failed)) {
       setState(() {
-        _loading = true;
+        _initialLoading = true;
         _failed = false;
       });
     }
 
     try {
-      final points = await database.getQuotesWithCoordinates(
-        minLatitude: bounds?.southWest.latitude,
-        maxLatitude: bounds?.northEast.latitude,
-        minLongitude: bounds?.southWest.longitude,
-        maxLongitude: bounds?.northEast.longitude,
-      );
+      final points = await database.getQuotesWithCoordinates();
       final tags = _tagMap.isEmpty ? await database.getTags() : null;
-
-      if (bounds == null) {
-        _allPoints = points;
-      }
 
       // 一条坐标笔记都没有时才去问设备位置——有足迹的话地图按足迹取景，
       // 多问一次没有意义。
-      final deviceCenter = points.isEmpty && bounds == null
+      final deviceCenter = points.isEmpty && _deviceCenter == null
           ? await _resolveDeviceCenter(locationService)
           : null;
 
       if (!mounted || generation != _loadGeneration) return;
+      final markers = List<Marker>.unmodifiable(points.map(_buildMarker));
       setState(() {
         _points = points;
+        _cachedMarkers = markers;
+        if (!_hasLoadedOnce && points.isNotEmpty) {
+          _initialCameraFit = CameraFit.coordinates(
+            coordinates: points.map(_toLatLng).toList(growable: false),
+            padding: _overviewPadding,
+            maxZoom: _overviewMaxZoom,
+          );
+        }
         if (tags != null) {
           _tagMap = {for (final tag in tags) tag.id: tag};
         }
         if (deviceCenter != null) {
           _deviceCenter = deviceCenter;
         }
-        _loading = false;
+        _hasLoadedOnce = true;
+        _initialLoading = false;
+        _failed = false;
       });
     } catch (e, stack) {
       logError(
@@ -126,20 +126,18 @@ class _MapMemoryPageState extends State<MapMemoryPage> {
         source: 'MapMemoryPage',
       );
       if (!mounted || generation != _loadGeneration) return;
+      if (_hasLoadedOnce) {
+        AppSnackBar.error(
+          context,
+          AppLocalizations.of(context).mapMemoryLoadFailed,
+        );
+        return;
+      }
       setState(() {
-        _loading = false;
+        _initialLoading = false;
         _failed = true;
       });
     }
-  }
-
-  void _onPositionChanged(MapCamera camera, bool hasGesture) {
-    if (!hasGesture) return;
-    _cameraDebounceTimer?.cancel();
-    _cameraDebounceTimer = Timer(const Duration(milliseconds: 300), () {
-      if (!mounted) return;
-      _load(bounds: camera.visibleBounds);
-    });
   }
 
   /// 空状态下地图落在哪儿。
@@ -164,13 +162,10 @@ class _MapMemoryPageState extends State<MapMemoryPage> {
 
   /// 回到「看得见全部足迹」的取景。
   void _fitAllPoints() {
-    _cameraDebounceTimer?.cancel();
-    _load();
-    final targetPoints = _allPoints.isNotEmpty ? _allPoints : _points;
-    if (targetPoints.isEmpty) return;
+    if (_points.isEmpty) return;
     _mapController.fitCamera(
       CameraFit.coordinates(
-        coordinates: targetPoints.map(_toLatLng).toList(),
+        coordinates: _points.map(_toLatLng).toList(growable: false),
         padding: _overviewPadding,
         maxZoom: _overviewMaxZoom,
       ),
@@ -188,7 +183,7 @@ class _MapMemoryPageState extends State<MapMemoryPage> {
     return Scaffold(
       appBar: AppBar(title: Text(l10n.exploreMapMemory)),
       body: _buildBody(theme, l10n),
-      floatingActionButton: _points.isEmpty || _loading || _failed
+      floatingActionButton: _points.isEmpty || _initialLoading || _failed
           ? null
           : FloatingActionButton(
               tooltip: l10n.mapMemoryResetView,
@@ -199,8 +194,10 @@ class _MapMemoryPageState extends State<MapMemoryPage> {
   }
 
   Widget _buildBody(ThemeData theme, AppLocalizations l10n) {
-    if (_loading) return const AppLoadingView();
-    if (_failed) return AppErrorView(text: l10n.mapMemoryLoadFailed);
+    if (_initialLoading) return const AppLoadingView();
+    if (_failed) {
+      return AppErrorView(text: l10n.mapMemoryLoadFailed, onRetry: _load);
+    }
 
     return Stack(
       children: [
@@ -216,20 +213,11 @@ class _MapMemoryPageState extends State<MapMemoryPage> {
   }
 
   Widget _buildMap(ThemeData theme) {
-    final hasPoints = _points.isNotEmpty;
-
     return FlutterMap(
       mapController: _mapController,
       options: MapOptions(
-        onPositionChanged: _onPositionChanged,
         // 有足迹就按足迹取景，进来第一眼就是"我去过这些地方"。
-        initialCameraFit: hasPoints
-            ? CameraFit.coordinates(
-                coordinates: _points.map(_toLatLng).toList(),
-                padding: _overviewPadding,
-                maxZoom: _overviewMaxZoom,
-              )
-            : null,
+        initialCameraFit: _initialCameraFit,
         initialCenter: _deviceCenter ?? _fallbackCenter,
         initialZoom: _emptyStateZoom,
         minZoom: 1.0,
@@ -238,18 +226,17 @@ class _MapMemoryPageState extends State<MapMemoryPage> {
       ),
       children: [
         OsmMapLayers.tiles(context),
-        if (hasPoints)
+        if (_cachedMarkers.isNotEmpty)
           MarkerClusterLayerWidget(
             options: MarkerClusterLayerOptions(
               showPolygon: false,
-              markers:
-                  _points.map((point) => _buildMarker(theme, point)).toList(),
+              markers: _cachedMarkers,
               size: const Size(44, 44),
               maxClusterRadius: 48,
               padding: _overviewPadding,
               // 聚合展开的动画就是「放大相册」的那个手感，保持默认即可
               builder: (context, markers) =>
-                  _buildClusterBadge(theme, markers.length),
+                  _buildClusterBadge(context, markers.length),
             ),
           ),
         OsmMapLayers.attribution(context),
@@ -257,7 +244,7 @@ class _MapMemoryPageState extends State<MapMemoryPage> {
     );
   }
 
-  Marker _buildMarker(ThemeData theme, QuoteMapPoint point) {
+  Marker _buildMarker(QuoteMapPoint point) {
     return Marker(
       key: ValueKey(point.id),
       point: _toLatLng(point),
@@ -265,18 +252,13 @@ class _MapMemoryPageState extends State<MapMemoryPage> {
       height: 36,
       child: GestureDetector(
         onTap: () => _openNoteSheet(point.id),
-        child: _MapPin(
-          child: Icon(
-            Icons.edit_note,
-            size: 20,
-            color: theme.colorScheme.onPrimary,
-          ),
-        ),
+        child: const _MapPin(child: Icon(Icons.edit_note, size: 20)),
       ),
     );
   }
 
-  Widget _buildClusterBadge(ThemeData theme, int count) {
+  Widget _buildClusterBadge(BuildContext context, int count) {
+    final theme = Theme.of(context);
     return _MapPin(
       child: Text(
         '$count',
@@ -341,7 +323,10 @@ class _MapPin extends StatelessWidget {
           ),
         ],
       ),
-      child: Center(child: child),
+      child: IconTheme.merge(
+        data: IconThemeData(color: colorScheme.onPrimary),
+        child: Center(child: child),
+      ),
     );
   }
 }
