@@ -154,7 +154,7 @@ extension _NoteListWarmupExtension on NoteListViewState {
       final index = _idleWarmupPass.next(quotes.length);
       if (index == null) break;
       final quote = quotes[index];
-      final double? thumbnailSize = QuoteItemWidget.warmCollapsedMeasurements(
+      final warmupResult = QuoteItemWidget.warmCollapsedMeasurements(
         context: context,
         quote: quote,
         contentMaxWidth: width,
@@ -168,7 +168,8 @@ extension _NoteListWarmupExtension on NoteListViewState {
         quote: quote,
         mediaStyle: mediaStyle,
         contentMaxWidth: width,
-        thumbnailSize: thumbnailSize,
+        thumbnailSize: warmupResult.thumbnailSize,
+        preResolvedMedia: warmupResult.media,
       );
       _idleWarmupWarmedItems++;
     }
@@ -253,6 +254,7 @@ extension _NoteListWarmupExtension on NoteListViewState {
     required String mediaStyle,
     required double contentMaxWidth,
     required double? thumbnailSize,
+    DeltaMediaSummary? preResolvedMedia,
   }) {
     if (mediaStyle == NoteCardMediaStyle.inline) return;
     if (quote.deltaContent == null || quote.editSource != 'fullscreen') return;
@@ -260,7 +262,7 @@ extension _NoteListWarmupExtension on NoteListViewState {
     final bool isBanner = mediaStyle == NoteCardMediaStyle.banner;
     if (!isBanner && thumbnailSize == null) return;
 
-    final media = DeltaMediaCache.of(quote.deltaContent);
+    final media = preResolvedMedia ?? DeltaMediaCache.of(quote.deltaContent);
     final source = media.firstImageSource;
     if (source == null || source.isEmpty) return;
     // 去重键要**带上解码尺寸**：同一张图出现在两条长短不同的笔记里，就是两个

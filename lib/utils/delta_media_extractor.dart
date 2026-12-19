@@ -150,34 +150,22 @@ String? _readEmbedSource(Object? raw) {
   return null;
 }
 
-/// 从 delta JSON 里抽出媒体摘要。纯函数，畸形输入一律回退到 [DeltaMediaSummary.empty]。
+/// 从已提取的媒体引用序列汇总媒体摘要。
 ///
-/// 不要在这里做任何 IO（读文件头、取尺寸）——它会被 `build` 直接调用。
-DeltaMediaSummary parseDeltaMedia(String? deltaContent) {
-  if (deltaContent == null || deltaContent.isEmpty) {
-    return DeltaMediaSummary.empty;
-  }
-
-  final List<Object?>? ops = _decodeOps(deltaContent);
-  if (ops == null || ops.isEmpty) {
-    return DeltaMediaSummary.empty;
-  }
-
+/// 无可用来源的图片（如 `{'image': ''}`）不计入 [DeltaMediaSummary.imageCount]，
+/// 也不置 [DeltaMediaSummary.hasMedia] 为 `true`，确保角标数与实际可渲染数量一致。
+DeltaMediaSummary summarizeDeltaMediaRefs(Iterable<DeltaMediaRef> refs) {
   String? firstImageSource;
   var imageCount = 0;
   var videoCount = 0;
   var audioCount = 0;
 
-  for (final op in ops) {
-    if (op is! Map) continue;
-    final media = readDeltaMediaEmbed(op['insert']);
-    if (media == null) continue;
-
+  for (final media in refs) {
     switch (media.kind) {
       case DeltaMediaKind.image:
         // 没有可用来源的图片不计数：角标数得和真能画出来的张数对得上。
         final source = media.source;
-        if (source == null) break;
+        if (source == null || source.isEmpty) break;
         imageCount++;
         firstImageSource ??= source;
       case DeltaMediaKind.video:
@@ -197,6 +185,30 @@ DeltaMediaSummary parseDeltaMedia(String? deltaContent) {
     videoCount: videoCount,
     audioCount: audioCount,
   );
+}
+
+/// 从 delta JSON 里抽出媒体摘要。纯函数，畸形输入一律回退到 [DeltaMediaSummary.empty]。
+///
+/// 不要在这里做任何 IO（读文件头、取尺寸）——它会被 `build` 直接调用。
+DeltaMediaSummary parseDeltaMedia(String? deltaContent) {
+  if (deltaContent == null || deltaContent.isEmpty) {
+    return DeltaMediaSummary.empty;
+  }
+
+  final List<Object?>? ops = _decodeOps(deltaContent);
+  if (ops == null || ops.isEmpty) {
+    return DeltaMediaSummary.empty;
+  }
+
+  return summarizeDeltaMediaRefs(_iterMediaEmbeds(ops));
+}
+
+Iterable<DeltaMediaRef> _iterMediaEmbeds(List<Object?> ops) sync* {
+  for (final op in ops) {
+    if (op is! Map) continue;
+    final media = readDeltaMediaEmbed(op['insert']);
+    if (media != null) yield media;
+  }
 }
 
 /// 按文档出现顺序提取 delta 中全部有效图片的 source 列表。
@@ -312,6 +324,33 @@ class DeltaMediaCache {
       hasMedia = _summaryFor(key, deltaContent).hasMedia;
     }
 
+    _putHasMedia(key, hasMedia);
+    return hasMedia;
+  }
+
+  /// 将上游已完成单遍解析（如 `DeltaRichTextCache.of`）派生的媒体摘要回填至缓存。
+  ///
+  /// 始终写入 [_hasMediaCache]（仅存一个 bool，对 `data:` 笔记也安全）；
+  /// 仅在首图不是内嵌 `data:` URI 时写入 [_cache]，维持不把 base64 钉在堆上的约束。
+  static void recordParsedSummary(
+    DeltaContentFingerprint key,
+    DeltaMediaSummary summary,
+  ) {
+    _putHasMedia(key, summary.hasMedia);
+
+    if (isInlineDataUri(summary.firstImageSource)) {
+      return;
+    }
+
+    _cache.remove(key);
+    if (_cache.length >= _maxCacheSize) {
+      _pruneOldest();
+    }
+    _cache[key] = summary;
+  }
+
+  static void _putHasMedia(DeltaContentFingerprint key, bool hasMedia) {
+    _hasMediaCache.remove(key);
     if (_hasMediaCache.length >= _maxHasMediaCacheSize) {
       final victims =
           _hasMediaCache.keys.take(_hasMediaPruneBatchSize).toList();
@@ -320,7 +359,6 @@ class DeltaMediaCache {
       }
     }
     _hasMediaCache[key] = hasMedia;
-    return hasMedia;
   }
 
   static DeltaMediaSummary of(String? deltaContent) {
