@@ -19,6 +19,7 @@ class PaperRuleBackground extends StatelessWidget {
     required this.borderRadius,
     this.topInset = 0,
     this.bottomInset = 0,
+    this.isolateRepaint = true,
   });
 
   final Widget child;
@@ -30,6 +31,12 @@ class PaperRuleBackground extends StatelessWidget {
   /// 卡片顶部通常是标题或元信息行，压着横线不好看。
   final double topInset;
   final double bottomInset;
+
+  /// 是否在横线绘制层外单独包裹 [RepaintBoundary]。
+  ///
+  /// 默认开启，确保独立使用时缓存静态横线光栅化结果；当外层卡片根壳已存在
+  /// [RepaintBoundary] 时可传 `false`，避免多层嵌套重绘边界。
+  final bool isolateRepaint;
 
   /// 关掉纹理绘制，供 widget 测试使用（和卡片阴影、背景模糊的开关同一套路数）。
   static bool disableForTesting = false;
@@ -46,18 +53,18 @@ class PaperRuleBackground extends StatelessWidget {
         .outlineVariant
         .withValues(alpha: tokens.ruleOpacity);
 
-    return RepaintBoundary(
-      child: CustomPaint(
-        painter: _PaperRulePainter(
-          spacing: tokens.ruleSpacing,
-          color: color,
-          borderRadius: borderRadius,
-          topInset: topInset,
-          bottomInset: bottomInset,
-        ),
-        child: child,
+    final Widget painted = CustomPaint(
+      painter: _PaperRulePainter(
+        spacing: tokens.ruleSpacing,
+        color: color,
+        borderRadius: borderRadius,
+        topInset: topInset,
+        bottomInset: bottomInset,
       ),
+      child: child,
     );
+    if (!isolateRepaint) return painted;
+    return RepaintBoundary(child: painted);
   }
 }
 

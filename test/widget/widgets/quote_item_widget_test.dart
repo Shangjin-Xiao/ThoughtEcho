@@ -1372,6 +1372,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(AnimatedSize), findsNothing);
+      expect(find.byType(AnimatedSwitcher), findsNothing);
 
       final collapsedHeight =
           tester.getSize(find.byType(QuoteItemWidget)).height;
@@ -1381,18 +1382,20 @@ void main() {
           matching: find.byType(LayoutBuilder),
         ),
       );
-      final contentStackFinder = find.ancestor(
-        of: find.byType(AnimatedSwitcher),
-        matching: find.byType(Stack),
-      );
-      final contentStackBefore = tester.element(contentStackFinder.first);
+      final quoteContentBefore = tester.element(find.byType(QuoteContent));
 
-      // 外部直接更新 isExpanded：首帧维持旧高度并挂载 AnimatedSize 捕获起始尺寸
+      // 外部直接更新 isExpanded：首帧维持旧高度并按需挂载 AnimatedSize 与 AnimatedSwitcher 捕获起始状态
       parentSetState(() {
         expanded = true;
       });
       await tester.pump(const Duration(milliseconds: 16));
       expect(find.byType(AnimatedSize), findsOneWidget);
+      expect(find.byType(AnimatedSwitcher), findsOneWidget);
+      expect(
+        identical(
+            quoteContentBefore, tester.element(find.byType(QuoteContent))),
+        isTrue,
+      );
       expect(
         tester.getSize(find.byType(QuoteItemWidget)).height,
         closeTo(collapsedHeight, 0.5),
@@ -1403,12 +1406,14 @@ void main() {
         await tester.pump(const Duration(milliseconds: 16));
       }
       expect(find.byType(AnimatedSize), findsOneWidget);
+      expect(find.byType(AnimatedSwitcher), findsOneWidget);
       final midHeight = tester.getSize(find.byType(QuoteItemWidget)).height;
       expect(midHeight, greaterThan(collapsedHeight));
 
-      // 三路动画全部结束后安全卸载 AnimatedSize，且核心子树 Element 恒等
+      // 全部过渡动画结束后安全卸载 AnimatedSize 与 AnimatedSwitcher，且核心子树 Element 恒等
       await tester.pumpAndSettle();
       expect(find.byType(AnimatedSize), findsNothing);
+      expect(find.byType(AnimatedSwitcher), findsNothing);
       final expandedHeight =
           tester.getSize(find.byType(QuoteItemWidget)).height;
       expect(expandedHeight, greaterThan(midHeight));
@@ -1420,10 +1425,6 @@ void main() {
         ),
       );
       expect(identical(layoutBuilderBefore, layoutBuilderAfter), isTrue);
-      expect(
-        identical(contentStackBefore, tester.element(contentStackFinder.first)),
-        isTrue,
-      );
       expect(find.byType(QuoteContent), findsOneWidget);
     });
 
@@ -1498,12 +1499,16 @@ void main() {
         final contentGesture = find.byKey(
           const ValueKey('quote_item.double_tap_region'),
         );
+        expect(find.byType(AnimatedSwitcher), findsNothing);
+        expect(find.byType(AnimatedSize), findsNothing);
 
         // 1. 双击展开富文本卡片
         await tester.tap(contentGesture);
         await tester.pump(const Duration(milliseconds: 40));
         await tester.tap(contentGesture);
         await tester.pump(const Duration(milliseconds: 16)); // 阶段一挂载
+        expect(find.byType(AnimatedSwitcher), findsOneWidget);
+        expect(find.byType(AnimatedSize), findsOneWidget);
         expect(
           identical(layoutBuilderInitial, tester.element(layoutBuilderFinder)),
           isTrue,
@@ -1511,6 +1516,7 @@ void main() {
 
         await tester.pump(const Duration(milliseconds: 16)); // 阶段二切为展开
         expect(expanded, isTrue);
+        expect(find.byType(AnimatedSwitcher), findsOneWidget);
         expect(find.byType(quill.QuillEditor), findsOneWidget);
         final quillElementDuringExpand =
             tester.element(find.byType(quill.QuillEditor));
@@ -1518,6 +1524,7 @@ void main() {
         // 推进至 180ms（超过 170ms 尺寸动画，但早于 200ms 阴影与 240ms 双击反馈）
         await tester.pump(const Duration(milliseconds: 150));
         expect(find.byType(AnimatedSize), findsOneWidget);
+        expect(find.byType(AnimatedSwitcher), findsOneWidget);
         expect(
           identical(
             quillElementDuringExpand,
@@ -1526,9 +1533,10 @@ void main() {
           isTrue,
         );
 
-        // 等待 200ms 阴影与 240ms 双击反馈全部播完，验证 QuillEditor 无二次重建
+        // 等待 200ms 阴影与 240ms 双击反馈全部播完，验证自动卸载且 QuillEditor 无二次重建
         await tester.pumpAndSettle();
         expect(find.byType(AnimatedSize), findsNothing);
+        expect(find.byType(AnimatedSwitcher), findsNothing);
         expect(
           identical(layoutBuilderInitial, tester.element(layoutBuilderFinder)),
           isTrue,
@@ -1592,17 +1600,26 @@ void main() {
 
         await tester.pumpAndSettle();
         expect(find.byType(AnimatedSize), findsNothing);
+        expect(find.byType(AnimatedSwitcher), findsNothing);
         expect(find.byType(AnimatedContainer), findsNothing);
         expect(
           identical(layoutBuilderInitial, tester.element(layoutBuilderFinder)),
           isTrue,
         );
 
-        // 4. 快速连续双击与多选切换交叉场景：不得抛出 Duplicate GlobalKey 异常
+        // 4. 130ms 淡出窗内快速连续双击反转与多选切换交叉场景：不得抛出 Duplicate GlobalKey 异常
+        await tester.tap(contentGesture);
+        await tester.pump(const Duration(milliseconds: 40));
+        await tester.tap(contentGesture);
+        await tester.pump(const Duration(milliseconds: 16)); // 阶段一
+        await tester.pump(const Duration(milliseconds: 16)); // 阶段二展开
+        expect(expanded, isTrue);
+        // 在 130ms 正文淡入淡出尚未完成时立即再次双击反转收起
         await tester.tap(contentGesture);
         await tester.pump(const Duration(milliseconds: 40));
         await tester.tap(contentGesture);
         await tester.pump(const Duration(milliseconds: 16));
+        expect(expanded, isFalse);
         parentSetState(() {
           selectionMode = true;
           isSelected = true;
@@ -1614,6 +1631,8 @@ void main() {
         });
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+        expect(find.byType(AnimatedSize), findsNothing);
+        expect(find.byType(AnimatedSwitcher), findsNothing);
         expect(
           identical(layoutBuilderInitial, tester.element(layoutBuilderFinder)),
           isTrue,

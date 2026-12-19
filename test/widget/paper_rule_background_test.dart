@@ -8,7 +8,11 @@ import 'package:thoughtecho/widgets/common/paper_rule_background.dart';
 /// 这条比「纸墨下有没有线」更重要——记录页滚动性能敏感，
 /// 每张卡片多一个 CustomPaint 会实打实增加 build 与 raster 的量。
 void main() {
-  Widget host(ThemeStyle style, {Widget? child}) {
+  Widget host(
+    ThemeStyle style, {
+    Widget? child,
+    bool isolateRepaint = true,
+  }) {
     final form = style.form;
     return MaterialApp(
       theme: ThemeData(
@@ -17,6 +21,7 @@ void main() {
       home: Scaffold(
         body: PaperRuleBackground(
           borderRadius: BorderRadius.circular(form.cardRadius),
+          isolateRepaint: isolateRepaint,
           child: child ?? const SizedBox(width: 200, height: 200),
         ),
       ),
@@ -53,6 +58,19 @@ void main() {
         matching: find.byType(RepaintBoundary),
       ),
       findsOneWidget,
+    );
+  });
+
+  testWidgets('isolateRepaint 为 false 时仍画横线且不额外包裹 RepaintBoundary',
+      (tester) async {
+    await tester.pumpWidget(host(ThemeStyle.paper, isolateRepaint: false));
+    expect(ruleLayer(), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(PaperRuleBackground),
+        matching: find.byType(RepaintBoundary),
+      ),
+      findsNothing,
     );
   });
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:ui' show PointerDeviceKind;
@@ -600,22 +601,29 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
   Animation<double>? _scaleAnimation;
   Animation<double>? _highlightProgress;
 
-  /// 正文尺寸折叠/展开过渡态守卫。
+  /// 正文尺寸与内容折叠/展开过渡态守卫。
   ///
   /// 遵循 `lib/widgets/AGENTS.md` 规范：静态卡片一律不挂动画机件。
-  /// 仅在双击或外部驱动展开/收起过渡期间挂载 [AnimatedSize]（并同步维持动画外壳），
-  /// 等待 170ms 尺寸补间、200ms 外壳装饰补间与 240ms 双击反馈三路动画全部完成后
-  /// 统一复位并卸载，消除静态展示与列表滑动时的持续布局与 Ticker 开销。
+  /// 仅在双击或外部驱动展开/收起过渡期间挂载 [AnimatedSize] 与 [AnimatedSwitcher]
+  /// （并同步维持动画外壳），等待 170ms 尺寸补间、130ms 正文淡入淡出、200ms 外壳装饰补间
+  /// 与 240ms 双击反馈全部完成后统一复位并卸载，消除静态展示与列表滑动时的持续布局与 Ticker 开销。
   bool _isSizeTransitionActive = false;
   int _sizeTransitionToken = 0;
   GlobalKey? _animatedSizeKey;
 
-  /// 实例级私有 GlobalKey，用于在根壳三态切换（RepaintBoundary / AnimatedContainer /
-  /// 多选 Stack）、正文过渡壳（RepaintBoundary / AnimatedSize）与正文 Stack / 提示 Column
-  /// 之间同帧嫁接保活子树（含根部唯一 LayoutBuilder 与已展开 QuillEditor），零静态 Element 净增。
+  /// 实例级私有 GlobalKey：
+  /// - [_cardContentKey] 用于在根壳三态切换（RepaintBoundary / AnimatedContainer /
+  ///   多选 Stack）之间同帧嫁接保活卡片核心子树（含根部唯一 LayoutBuilder）。
+  /// - [_activeQuoteContentKey] 直接挂接当前 [QuoteContent]，在静态树、双击反馈壳与
+  ///   [AnimatedSwitcher] 之间同帧嫁接保活子树（含已展开 [QuillEditor]），零静态 Element 净增；
+  ///   每次 `showFullContent` 翻转时轮转新键，兼顾交叉淡入淡出与快速连续双击防碰撞。
   final GlobalKey _cardContentKey = GlobalKey();
-  final GlobalKey _contentBodyKey = GlobalKey();
-  final GlobalKey _quoteContentStackKey = GlobalKey();
+  GlobalKey _activeQuoteContentKey = GlobalKey();
+  bool? _lastShowFullContent;
+
+  /// 正文 [AnimatedSwitcher] 是否正在播放 130ms 交叉淡入淡出过渡。
+  bool _isContentFadeAnimating = false;
+  Timer? _contentFadeTimer;
 
   /// 外部直接变更 [QuoteItemWidget.isExpanded] 时的单帧滞后态：
   /// 首帧维持旧展开值供 [AnimatedSize] 捕获起始高度，帧后提交新值以产生平滑补间。
@@ -707,6 +715,27 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     }
   }
 
+  void _cancelContentFadeTimer() {
+    _contentFadeTimer?.cancel();
+    _contentFadeTimer = null;
+    _isContentFadeAnimating = false;
+  }
+
+  void _startContentFadeTimer(int token) {
+    _contentFadeTimer?.cancel();
+    _isContentFadeAnimating = true;
+    _contentFadeTimer = Timer(QuoteItemWidget._fadeDuration, () {
+      if (!mounted || _sizeTransitionToken != token) {
+        return;
+      }
+      _contentFadeTimer = null;
+      _isContentFadeAnimating = false;
+      if (_isSizeTransitionActive) {
+        _tryFinishTransitionGuard(token);
+      }
+    });
+  }
+
   void _tryFinishTransitionGuard(int token) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
@@ -716,7 +745,8 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
       }
       if (!_isAnimatedSizeAnimating &&
           !_isDoubleTapAnimating &&
-          !_isShellDecorationAnimating) {
+          !_isShellDecorationAnimating &&
+          !_isContentFadeAnimating) {
         _notifyCollapseIfNeeded();
         setState(() {
           _isSizeTransitionActive = false;
@@ -724,8 +754,9 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
         });
       } else if (!_isDoubleTapAnimating &&
           !_isShellDecorationAnimating &&
+          !_isContentFadeAnimating &&
           _isAnimatedSizeAnimating) {
-        // 当双击反馈与外壳阴影均已播完但 RenderAnimatedSize 仍处于 unstable 状态
+        // 当双击反馈、外壳阴影与正文淡出均已播完但 RenderAnimatedSize 仍处于 unstable 状态
         //（稳定后直接 stop 且不触发 onEnd）时，在下一帧复检一次以防守卫悬空。
         WidgetsBinding.instance.scheduleFrameCallback((_) {
           if (!mounted ||
@@ -751,9 +782,10 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
       }
       if (widget.isExpanded == previousExpanded &&
           !_isAnimatedSizeAnimating &&
-          !_isShellDecorationAnimating) {
-        // 外部未响应展开状态变更：卸载未使用的 AnimatedSize，
-        // 240ms 双击反馈层通过 _contentBodyKey 保活继续播完至结束。
+          !_isShellDecorationAnimating &&
+          !_isContentFadeAnimating) {
+        // 外部未响应展开状态变更：卸载未使用的 AnimatedSize 与 AnimatedSwitcher，
+        // 240ms 双击反馈层通过 _activeQuoteContentKey 保活继续播完至结束。
         setState(() {
           _isSizeTransitionActive = false;
         });
@@ -768,9 +800,10 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
       final bool collapsing = oldWidget.isExpanded && !widget.isExpanded;
       _notifyCollapseOnSizeEnd = collapsing;
       if (!_isSizeTransitionActive) {
-        // 外部直接变更 isExpanded：先维持旧值一帧挂载 AnimatedSize 捕获起始高度，
-        // 帧后再切至最新 widget.isExpanded，避免 0ms 硬切跳变。
+        // 外部直接变更 isExpanded：先维持旧值一帧挂载 AnimatedSize 与 AnimatedSwitcher
+        // 捕获起始高度，帧后再切至最新 widget.isExpanded，避免 0ms 硬切跳变。
         final token = ++_sizeTransitionToken;
+        _cancelContentFadeTimer();
         _isSizeTransitionActive = true;
         _deferredExpanded = oldWidget.isExpanded;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -793,6 +826,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
 
   @override
   void dispose() {
+    _cancelContentFadeTimer();
     _doubleTapController?.dispose();
     _isSizeTransitionActive = false;
     _isShellDecorationAnimating = false;
@@ -849,6 +883,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     Feedback.forTap(context);
 
     final token = ++_sizeTransitionToken;
+    _cancelContentFadeTimer();
     if (_isSizeTransitionActive) {
       // 正在过渡中再次双击：AnimatedSize 已挂载，直接应用反向状态以平滑过渡
       if (controller == null) {
@@ -960,17 +995,14 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     final String? sourceLine = _sourceLineFor(quote);
     final bool showHint = textTruncated && !isExpanded;
     final bool hintInSourceRow = showHint && sourceLine != null;
+    final bool showStandaloneHint = showHint && !hintInSourceRow;
 
     final contentChild = _buildQuoteContentStack(
       canToggle: canToggle,
       quote: quote,
       showFullContent: showFullContent,
       needsExpansion: needsExpansion,
-      textTruncated: textTruncated && !hintInSourceRow,
-      isExpanded: isExpanded,
       contentStyle: contentStyle,
-      innerTheme: innerTheme,
-      l10n: l10n,
       cardSettings: cardSettings,
       contentMaxWidth: contentMaxWidth,
     );
@@ -1008,14 +1040,28 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            // 纸张横线只裹正文，不裹来源行：来源行的行高和正文不是一套，
-            // 横线接着往下画会和它错位。
+            // 纸张横线只裹正文，不裹来源行与折叠提示：来源行/提示行的行高和正文不是一套，
+            // 横线接着往下画会和它错位；外层卡片根壳已包裹 RepaintBoundary，
+            // 此处 isolateRepaint 设 false 避免串联嵌套重绘边界。
             if (paperRulesDisabled)
               animatedContent
             else
               PaperRuleBackground(
                 borderRadius: BorderRadius.zero,
+                isolateRepaint: false,
                 child: animatedContent,
+              ),
+            if (showStandaloneHint)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  l10n.doubleTapToViewFull,
+                  textAlign: TextAlign.end,
+                  style: innerTheme.textTheme.labelSmall?.copyWith(
+                    color: innerTheme.colorScheme.onSurfaceVariant
+                        .withValues(alpha: 0.8),
+                  ),
+                ),
               ),
             if (sourceLine != null || hintInSourceRow)
               _buildSourceRow(
@@ -1103,16 +1149,26 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     required Quote quote,
     required bool showFullContent,
     required bool needsExpansion,
-    required bool textTruncated,
-    required bool isExpanded,
     required bool canToggle,
     required TextStyle? contentStyle,
-    required ThemeData innerTheme,
-    required AppLocalizations l10n,
     required QuoteCardSettings cardSettings,
     required double contentMaxWidth,
   }) {
+    // 与 AnimatedSize 共享两阶段过渡守卫：仅在实际展开/收起过渡期间按需挂载
+    // AnimatedSwitcher，静态折叠态与静态展开态直出 QuoteContent，彻底消除常驻
+    // AnimationController / Ticker / FadeTransition / 内部 Stack 开销。
+    final bool mountSwitcher = _isSizeTransitionActive && canToggle;
+    if (_lastShowFullContent != null &&
+        _lastShowFullContent != showFullContent) {
+      _activeQuoteContentKey = GlobalKey();
+      if (mountSwitcher) {
+        _startContentFadeTimer(_sizeTransitionToken);
+      }
+    }
+    _lastShowFullContent = showFullContent;
+
     final Widget quoteContent = QuoteContent(
+      key: _activeQuoteContentKey,
       quote: quote,
       style: contentStyle,
       showFullContent: showFullContent,
@@ -1124,77 +1180,28 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
           : null,
     );
 
-    // canToggle 由调用方给：不可展开的卡片正文永远不会在折叠态和展开态之间
-    // 切换，`AnimatedSwitcher` 那套动画机件（一个 `AnimationController` 加一层
-    // `FadeTransition`）对它一次都用不上，却要在每次首建时挂满整棵子树。
-    final Widget content = Stack(
-      key: _quoteContentStackKey,
-      clipBehavior: Clip.none,
-      children: [
-        // 撑满可用宽度：纯文本正文在宽松约束下只有最长行那么宽（手动换行的
-        // 短行笔记尤其明显），否则 Stack 会收缩到文字宽度，
-        // 下方的提示行会跟着变窄、贴到正文右边而不是卡片右边。
-        const SizedBox(width: double.infinity, height: 0),
-        if (!canToggle)
-          quoteContent
-        else
-          AnimatedSwitcher(
-            duration: QuoteItemWidget._fadeDuration,
-            switchInCurve: Curves.easeOut,
-            switchOutCurve: Curves.easeIn,
-            layoutBuilder: (currentChild, previousChildren) => Stack(
-              clipBehavior:
-                  previousChildren.isEmpty ? Clip.none : Clip.hardEdge,
-              children: [
-                for (final previous in previousChildren)
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: IgnorePointer(child: previous),
-                  ),
-                if (currentChild != null) currentChild,
-              ],
-            ),
-            child: KeyedSubtree(
-              key: ValueKey<bool>(showFullContent),
-              child: quoteContent,
-            ),
-          ),
-      ],
-    );
+    if (!mountSwitcher) {
+      return quoteContent;
+    }
 
-    // 提示行只给**正文真的被截断**的卡片，而且画在正文下面，不压在正文上。
-    //
-    // 这两点都是有来由的：
-    //
-    // - 「有媒体就一律可展开」（见 `QuoteContent._hasCollapsibleMedia`）会让短
-    //   笔记、纯图笔记也拿到展开入口，可它们的正文一个字都没少。提示按「可展开」
-    //   画，遮的就是完好的内容，说的「还有全文」也不存在。
-    // - 正文现在按整行截断（见 `CollapsedRichTextMetrics.plan`），盒底不再留半行
-    //   残字，也就不需要一条模糊带去糊住它。原来那条 `BackdropFilter` 每张折叠卡
-    //   一个，去掉之后连它的合成开销一起省了。
-    if (isExpanded || !textTruncated) return content;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        content,
-        Padding(
-          padding: const EdgeInsets.only(top: 2),
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: Text(
-              l10n.doubleTapToViewFull,
-              style: innerTheme.textTheme.labelSmall?.copyWith(
-                color: innerTheme.colorScheme.onSurfaceVariant
-                    .withValues(alpha: 0.8),
-              ),
+    return AnimatedSwitcher(
+      duration: QuoteItemWidget._fadeDuration,
+      switchInCurve: Curves.easeOut,
+      switchOutCurve: Curves.easeIn,
+      layoutBuilder: (currentChild, previousChildren) => Stack(
+        clipBehavior: previousChildren.isEmpty ? Clip.none : Clip.hardEdge,
+        children: [
+          for (final previous in previousChildren)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(child: previous),
             ),
-          ),
-        ),
-      ],
+          if (currentChild != null) currentChild,
+        ],
+      ),
+      child: quoteContent,
     );
   }
 
@@ -1219,6 +1226,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     if (!_isSizeTransitionActive || !canToggle) {
       if (_isSizeTransitionActive && !canToggle) {
         final token = _sizeTransitionToken;
+        _cancelContentFadeTimer();
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted ||
               !_isSizeTransitionActive ||
@@ -1232,9 +1240,9 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
           });
         });
       }
-      // 未处于过渡态或不可展开的卡片直接返回静态 RepaintBoundary 隔离内容；
-      // 绑定 _contentBodyKey 以在 RepaintBoundary 与 AnimatedSize 之间同帧嫁接保活子树。
-      return RepaintBoundary(key: _contentBodyKey, child: content);
+      // 静态分支复用卡片根壳唯一 RepaintBoundary，不再叠加内层重绘边界；
+      // 跨壳保活由 QuoteContent 上的 _activeQuoteContentKey 直接承担。
+      return content;
     }
 
     return AnimatedSize(
@@ -1244,7 +1252,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
       alignment: Alignment.topLeft,
       clipBehavior: Clip.none,
       onEnd: _handleSizeTransitionEnd,
-      child: RepaintBoundary(key: _contentBodyKey, child: content),
+      child: RepaintBoundary(child: content),
     );
   }
 
