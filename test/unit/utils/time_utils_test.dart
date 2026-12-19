@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart';
 import 'package:thoughtecho/gen_l10n/app_localizations.dart';
 import 'package:thoughtecho/utils/time_utils.dart';
 
@@ -332,6 +333,120 @@ void main() {
               expect(
                 TimeUtils.formatRelativeDateTimeLocalized(context, lastYear),
                 '${now.year - 1}-05-20 08:30',
+              );
+
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+    });
+
+    testWidgets('formatRelativeDateTimeWithL10n 五个分支与原方法输出一致并支持复用 DateFormat',
+        (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Builder(
+            builder: (context) {
+              final l10n = AppLocalizations.of(context);
+              final localeName = Localizations.localeOf(context).toString();
+              final now = DateTime.now();
+              final sharedWeekdayFormat = DateFormat('EEE HH:mm', localeName);
+
+              // 1. 今天
+              final today = DateTime(now.year, now.month, now.day, 9, 45);
+              expect(
+                TimeUtils.formatRelativeDateTimeWithL10n(
+                  l10n,
+                  today,
+                  localeName: localeName,
+                  now: now,
+                  weekdayTimeFormat: sharedWeekdayFormat,
+                ),
+                TimeUtils.formatRelativeDateTimeLocalized(context, today),
+              );
+
+              // 2. 昨天
+              final yesterdayBase = now.subtract(const Duration(days: 1));
+              final yesterday = DateTime(
+                yesterdayBase.year,
+                yesterdayBase.month,
+                yesterdayBase.day,
+                16,
+                5,
+              );
+              expect(
+                TimeUtils.formatRelativeDateTimeWithL10n(
+                  l10n,
+                  yesterday,
+                  localeName: localeName,
+                  now: now,
+                  weekdayTimeFormat: sharedWeekdayFormat,
+                ),
+                TimeUtils.formatRelativeDateTimeLocalized(context, yesterday),
+              );
+
+              // 3. 7 天内（3 天前）
+              final threeDaysAgo = now.subtract(const Duration(days: 3));
+              expect(
+                TimeUtils.formatRelativeDateTimeWithL10n(
+                  l10n,
+                  threeDaysAgo,
+                  localeName: localeName,
+                  now: now,
+                  weekdayTimeFormat: sharedWeekdayFormat,
+                ),
+                TimeUtils.formatRelativeDateTimeLocalized(
+                  context,
+                  threeDaysAgo,
+                ),
+              );
+
+              // 4. 当年（使用固定基准时间避免年初跨年边界）
+              final fixedNow = DateTime(2026, 6, 20, 12, 0);
+              final earlierThisYear = DateTime(2026, 3, 15, 8, 5);
+              expect(
+                TimeUtils.formatRelativeDateTimeWithL10n(
+                  l10n,
+                  earlierThisYear,
+                  localeName: localeName,
+                  now: fixedNow,
+                  weekdayTimeFormat: sharedWeekdayFormat,
+                ),
+                '03-15 08:05',
+              );
+              if (now.month > 1 || now.day > 10) {
+                final tenDaysAgo = DateTime(now.year, now.month, now.day)
+                    .subtract(const Duration(days: 10, hours: 2));
+                expect(
+                  TimeUtils.formatRelativeDateTimeWithL10n(
+                    l10n,
+                    tenDaysAgo,
+                    localeName: localeName,
+                    now: now,
+                    weekdayTimeFormat: sharedWeekdayFormat,
+                  ),
+                  TimeUtils.formatRelativeDateTimeLocalized(
+                    context,
+                    tenDaysAgo,
+                  ),
+                );
+              }
+
+              // 5. 往年
+              final lastYear = DateTime(now.year - 1, 5, 20, 8, 30);
+              expect(
+                TimeUtils.formatRelativeDateTimeWithL10n(
+                  l10n,
+                  lastYear,
+                  localeName: localeName,
+                  now: now,
+                  weekdayTimeFormat: sharedWeekdayFormat,
+                ),
+                TimeUtils.formatRelativeDateTimeLocalized(context, lastYear),
               );
 
               return const SizedBox.shrink();
