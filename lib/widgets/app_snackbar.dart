@@ -99,7 +99,11 @@ class AppSnackBar {
   }
 
   /// Warning message — semantic warning container, important duration.
-  static void warning(BuildContext context, String message) {
+  static void warning(
+    BuildContext context,
+    String message, {
+    SnackBarAction? action,
+  }) {
     final semantic = AppSemanticColors.of(context);
     show(
       context,
@@ -107,6 +111,7 @@ class AppSnackBar {
       backgroundColor: semantic.warningContainer,
       foregroundColor: semantic.onWarningContainer,
       duration: AppConstants.snackBarDurationImportant,
+      action: action,
     );
   }
 }

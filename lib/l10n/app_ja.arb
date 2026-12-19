@@ -4154,8 +4154,49 @@
   "webdavUsername": "ユーザー名",
   "webdavPassword": "パスワード",
   "webdavTestConnection": "接続テスト",
-  "webdavTestSuccess": "Connection successful!",
-  "webdavTestFailed": "Connection failed. Please check your settings and password",
+  "webdavTestSuccess": "接続テストに成功しました！",
+  "webdavTestFailed": "サーバーに接続できません。ネットワーク、アドレス、またはアプリパスワードを確認してください。",
+  "webdavViewGuide": "ガイドを見る",
+  "webdavRetry": "再試行",
+  "webdavTestErrorAuthNutstore": "認証に失敗しました（{code}）：Nutstore ではメインのログインパスワードではなく、専用のアプリパスワードを入力してください。",
+  "@webdavTestErrorAuthNutstore": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorAuth": "認証に失敗しました（{code}）：ユーザー名と専用のアプリパスワードを確認してください。",
+  "@webdavTestErrorAuth": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorNotFound": "サーバーのパスが見つかりません（404）。WebDAV のディレクトリ URL を確認してください。",
+  "webdavTestErrorMethodNotAllowed": "この URL は WebDAV に対応していません（405）。WebDAV 専用のアドレスか確認してください。",
+  "webdavTestErrorInsufficientStorage": "クラウドの空き容量が不足しています（507）。認証情報の誤りではないため、容量を確保してから再試行してください。",
+  "webdavTestErrorServer": "クラウドサーバーで一時的なエラーが発生しました（{code}）。パスワードの誤りではないため、しばらくしてから再試行してください。",
+  "@webdavTestErrorServer": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorHttp": "サーバーから予期しないステータス（{code}）が返されました。設定を確認して再試行してください。",
+  "@webdavTestErrorHttp": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorNetwork": "サーバーに接続できません。ネットワーク接続、ドメイン名、またはプロキシ設定を確認してください。",
+  "webdavTestErrorTimeout": "サーバーへの接続がタイムアウトしました。ネットワーク状態を確認して再試行してください。",
+  "webdavTestErrorTls": "HTTPS 証明書の検証に失敗しました。サーバー証明書または端末の時刻設定を確認してください。",
+  "webdavTestErrorHttpsRequired": "認証情報を保護するため、HTTPS 接続のみ対応しています（HTTP へのリダイレクトは許可されません）。",
   "webdavAutoSyncLaunch": "Auto-sync on open or foreground",
   "webdavAutoSyncLaunchSubtitle": "Merge with cloud when app opens or returns to foreground",
   "webdavAutoSyncChange": "Auto-sync on note changes",

@@ -211,27 +211,18 @@ class _WebDAVSyncPageState extends State<WebDAVSyncPage> {
     try {
       final launched = await launchUrl(url, mode: LaunchMode.platformDefault);
       if (!launched && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(l10n.webdavOpenHelpFailed),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        AppSnackBar.error(context, l10n.webdavOpenHelpFailed);
       }
     } on Exception {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(l10n.webdavOpenHelpFailed),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        AppSnackBar.error(context, l10n.webdavOpenHelpFailed);
       }
     }
   }
 
   /// 测试连接
   Future<void> _testConnection() async {
+    if (_isTestingConnection) return;
     if (!_formKey.currentState!.validate()) return;
 
     setState(() {
@@ -246,16 +237,20 @@ class _WebDAVSyncPageState extends State<WebDAVSyncPage> {
     final l10n = AppLocalizations.of(context);
     final syncService = Provider.of<WebDAVSyncService>(context, listen: false);
 
-    bool success = false;
+    WebDAVConnectionTestResult result = const WebDAVConnectionTestResult(
+      errorType: WebDAVConnectionErrorType.unknown,
+    );
     try {
-      success = await syncService.testConnection(
+      result = await syncService.testConnectionDetailed(
         _getNormalizedUrl(_urlController.text),
         _usernameController.text,
         _passwordController.text,
       );
     } catch (e, stackTrace) {
       AppLogger.e('连接测试异常', error: e, stackTrace: stackTrace);
-      success = false;
+      result = const WebDAVConnectionTestResult(
+        errorType: WebDAVConnectionErrorType.unknown,
+      );
     } finally {
       if (mounted) {
         setState(() {
@@ -264,12 +259,98 @@ class _WebDAVSyncPageState extends State<WebDAVSyncPage> {
       }
     }
 
-    if (mounted) {
-      if (success) {
-        AppSnackBar.success(context, l10n.webdavTestSuccess);
-      } else {
+    if (!mounted) return;
+    if (result.isSuccess) {
+      AppSnackBar.success(context, l10n.webdavTestSuccess);
+    } else {
+      _showConnectionTestFailure(result, l10n);
+    }
+  }
+
+  /// 根据结构化诊断结果弹出对应原因的多语言提示与快捷恢复动作
+  void _showConnectionTestFailure(
+    WebDAVConnectionTestResult result,
+    AppLocalizations l10n,
+  ) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final semantic = AppSemanticColors.of(context);
+
+    switch (result.errorType) {
+      case WebDAVConnectionErrorType.authFailed:
+        final code = result.statusCode ?? 401;
+        final message = _selectedProvider == 'nutstore'
+            ? l10n.webdavTestErrorAuthNutstore(code)
+            : l10n.webdavTestErrorAuth(code);
+        AppSnackBar.error(
+          context,
+          message,
+          action: SnackBarAction(
+            label: l10n.webdavViewGuide,
+            textColor: colorScheme.onErrorContainer,
+            onPressed: _launchHelpGuide,
+          ),
+        );
+        return;
+      case WebDAVConnectionErrorType.pathNotFound:
+        AppSnackBar.error(context, l10n.webdavTestErrorNotFound);
+        return;
+      case WebDAVConnectionErrorType.methodNotAllowed:
+        AppSnackBar.error(context, l10n.webdavTestErrorMethodNotAllowed);
+        return;
+      case WebDAVConnectionErrorType.insufficientStorage:
+        AppSnackBar.warning(context, l10n.webdavTestErrorInsufficientStorage);
+        return;
+      case WebDAVConnectionErrorType.serverError:
+        final code = result.statusCode ?? 500;
+        AppSnackBar.error(
+          context,
+          l10n.webdavTestErrorServer(code),
+          action: SnackBarAction(
+            label: l10n.webdavRetry,
+            textColor: colorScheme.onErrorContainer,
+            onPressed: _testConnection,
+          ),
+        );
+        return;
+      case WebDAVConnectionErrorType.networkUnreachable:
+        AppSnackBar.warning(
+          context,
+          l10n.webdavTestErrorNetwork,
+          action: SnackBarAction(
+            label: l10n.webdavRetry,
+            textColor: semantic.onWarningContainer,
+            onPressed: _testConnection,
+          ),
+        );
+        return;
+      case WebDAVConnectionErrorType.timeout:
+        AppSnackBar.warning(
+          context,
+          l10n.webdavTestErrorTimeout,
+          action: SnackBarAction(
+            label: l10n.webdavRetry,
+            textColor: semantic.onWarningContainer,
+            onPressed: _testConnection,
+          ),
+        );
+        return;
+      case WebDAVConnectionErrorType.tlsCertificateError:
+        AppSnackBar.error(context, l10n.webdavTestErrorTls);
+        return;
+      case WebDAVConnectionErrorType.insecureTransport:
+        AppSnackBar.error(context, l10n.webdavTestErrorHttpsRequired);
+        return;
+      case WebDAVConnectionErrorType.httpError:
+        final code = result.statusCode;
+        AppSnackBar.error(
+          context,
+          code != null ? l10n.webdavTestErrorHttp(code) : l10n.webdavTestFailed,
+        );
+        return;
+      case WebDAVConnectionErrorType.none:
+      case WebDAVConnectionErrorType.unknown:
         AppSnackBar.error(context, l10n.webdavTestFailed);
-      }
+        return;
     }
   }
 
@@ -649,7 +730,10 @@ class _WebDAVSyncPageState extends State<WebDAVSyncPage> {
                                   width: 18,
                                   height: 18,
                                   child: CircularProgressIndicator(
-                                      strokeWidth: 2, color: Colors.white))
+                                    strokeWidth: 2,
+                                    color: theme.colorScheme.onPrimary,
+                                  ),
+                                )
                               : Icon(
                                   syncService.enabled
                                       ? Icons.save_outlined
@@ -682,11 +766,9 @@ class _WebDAVSyncPageState extends State<WebDAVSyncPage> {
                           syncNotesOnlyOnCellular:
                               syncService.syncNotesOnlyOnCellular,
                         );
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(l10n.webdavDisableSyncSuccess),
-                            behavior: SnackBarBehavior.floating,
-                          ),
+                        AppSnackBar.info(
+                          context,
+                          l10n.webdavDisableSyncSuccess,
                         );
                       },
                       icon: Icon(Icons.cloud_off,

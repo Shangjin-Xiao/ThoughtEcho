@@ -4038,6 +4038,47 @@
   "webdavTestConnection": "Test Connection",
   "webdavTestSuccess": "Connection successful!",
   "webdavTestFailed": "Unable to connect. Please verify your network connection, server URL, and app password.",
+  "webdavViewGuide": "View Guide",
+  "webdavRetry": "Retry",
+  "webdavTestErrorAuthNutstore": "Authentication failed ({code}): Nutstore requires a dedicated third-party app password, not your main login password.",
+  "@webdavTestErrorAuthNutstore": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorAuth": "Authentication failed ({code}): Please check your username and dedicated app password.",
+  "@webdavTestErrorAuth": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorNotFound": "Server path not found (404). Please verify the WebDAV directory URL.",
+  "webdavTestErrorMethodNotAllowed": "This URL does not support WebDAV (405). Please ensure you entered the dedicated WebDAV endpoint.",
+  "webdavTestErrorInsufficientStorage": "Cloud storage is full (507). Your credentials are not the issue—please free up space and try again.",
+  "webdavTestErrorServer": "Cloud server error ({code}). This is a temporary server issue, not a password error—please try again later.",
+  "@webdavTestErrorServer": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorHttp": "Server returned an unexpected status ({code}). Please check your server configuration and try again.",
+  "@webdavTestErrorHttp": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorNetwork": "Unable to reach the server. Please check your network connection, domain spelling, or proxy settings.",
+  "webdavTestErrorTimeout": "Connection timed out. Please check your network stability and try again.",
+  "webdavTestErrorTls": "HTTPS certificate verification failed. Please check the server certificate or device clock.",
+  "webdavTestErrorHttpsRequired": "HTTPS is required to protect your credentials (plaintext HTTP redirects are blocked).",
   "webdavAutoSyncLaunch": "Auto-sync on open or foreground",
   "webdavAutoSyncLaunchSubtitle": "Merge with cloud when app opens or returns to foreground",
   "webdavAutoSyncChange": "Auto-sync on note changes",

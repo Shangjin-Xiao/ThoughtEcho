@@ -4147,8 +4147,49 @@
   "webdavUsername": "Nom d'utilisateur",
   "webdavPassword": "Mot de passe",
   "webdavTestConnection": "Tester la connexion",
-  "webdavTestSuccess": "Connection successful!",
-  "webdavTestFailed": "Connection failed. Please check your settings and password",
+  "webdavTestSuccess": "Test de connexion réussi !",
+  "webdavTestFailed": "Impossible de se connecter au serveur. Veuillez vérifier le réseau, l'adresse ou le mot de passe d'application.",
+  "webdavViewGuide": "Voir le guide",
+  "webdavRetry": "Réessayer",
+  "webdavTestErrorAuthNutstore": "Échec de l'authentification ({code}) : Nutstore nécessite un mot de passe d'application tiers dédié, et non votre mot de passe principal.",
+  "@webdavTestErrorAuthNutstore": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorAuth": "Échec de l'authentification ({code}) : veuillez vérifier votre nom d'utilisateur et votre mot de passe d'application.",
+  "@webdavTestErrorAuth": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorNotFound": "Chemin introuvable sur le serveur (404). Veuillez vérifier l'adresse du répertoire WebDAV.",
+  "webdavTestErrorMethodNotAllowed": "Cette adresse ne prend pas en charge WebDAV (405). Vérifiez que vous utilisez bien le point d'accès WebDAV.",
+  "webdavTestErrorInsufficientStorage": "Espace de stockage cloud insuffisant (507). Vos identifiants ne sont pas en cause : libérez de l'espace et réessayez.",
+  "webdavTestErrorServer": "Erreur temporaire du serveur cloud ({code}). Il ne s'agit pas d'une erreur de mot de passe : veuillez réessayer plus tard.",
+  "@webdavTestErrorServer": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorHttp": "Le serveur a renvoyé un statut inattendu ({code}). Vérifiez votre configuration et réessayez.",
+  "@webdavTestErrorHttp": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorNetwork": "Impossible de joindre le serveur. Vérifiez votre connexion réseau, le nom de domaine ou le proxy.",
+  "webdavTestErrorTimeout": "Délai de connexion dépassé. Vérifiez la stabilité de votre réseau et réessayez.",
+  "webdavTestErrorTls": "Échec de la vérification du certificat HTTPS. Vérifiez le certificat du serveur ou l'heure de l'appareil.",
+  "webdavTestErrorHttpsRequired": "HTTPS est requis pour protéger vos identifiants (les redirections vers HTTP sont bloquées).",
   "webdavAutoSyncLaunch": "Auto-sync on open or foreground",
   "webdavAutoSyncLaunchSubtitle": "Merge with cloud when app opens or returns to foreground",
   "webdavAutoSyncChange": "Auto-sync on note changes",
