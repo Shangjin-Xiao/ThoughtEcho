@@ -446,9 +446,9 @@ class QuoteItemWidget extends StatefulWidget {
     );
   }
 
-  /// 返回这条笔记的右侧缩略图这次会画多大，不画时为 null。调用方要按这个尺寸
-  /// 预解码，见 [QuoteContent.warmCollapsedLayout]。
-  static double? warmCollapsedMeasurements({
+  /// 返回这条笔记的右侧缩略图尺寸（不画时为 null）与本次单遍解析派生的媒体摘要。
+  /// 调用方直接按这两个值做图片预解码，见 [QuoteContent.warmCollapsedLayout]。
+  static CollapsedLayoutWarmupResult warmCollapsedMeasurements({
     required BuildContext context,
     required Quote quote,
     required double contentMaxWidth,
@@ -459,7 +459,9 @@ class QuoteItemWidget extends StatefulWidget {
     List<String> selectedTagIds = const [],
     Widget Function(NoteTag)? tagBuilder,
   }) {
-    if (!contentMaxWidth.isFinite || contentMaxWidth <= 0) return null;
+    if (!contentMaxWidth.isFinite || contentMaxWidth <= 0) {
+      return (thumbnailSize: null, media: null);
+    }
 
     // 头部测宽：日期逐条不同，按文本做键必然是每张新卡片一次未命中。
     // 2026-08-25 的日志里它是 `headerMiss+48 / 13.1ms`、`+62 / 16.8ms`，
@@ -529,6 +531,17 @@ class QuoteItemWidget extends StatefulWidget {
     }
     final style = collapsedContentStyle(theme, colors.primaryTextColor);
 
+    // 先跑折叠布局预热：单遍解析并联动回填 DeltaRichTextCache 与 DeltaMediaCache
+    // （含 data: 笔记的 `_hasMediaCache`），紧接着的折叠判定直接命中缓存，零额外解码。
+    final warmupResult = QuoteContent.warmCollapsedLayout(
+      context: context,
+      quote: quote,
+      style: style,
+      maxWidth: contentMaxWidth,
+      mediaStyle: mediaStyle,
+      prioritizeBoldContent: prioritizeBoldContent,
+    );
+
     QuoteContent.exceedsCollapsedHeightForLayout(
       quote: quote,
       style: style,
@@ -543,14 +556,7 @@ class QuoteItemWidget extends StatefulWidget {
       ),
     );
 
-    return QuoteContent.warmCollapsedLayout(
-      context: context,
-      quote: quote,
-      style: style,
-      maxWidth: contentMaxWidth,
-      mediaStyle: mediaStyle,
-      prioritizeBoldContent: prioritizeBoldContent,
-    );
+    return warmupResult;
   }
 
   /// 优化：基于高度判断是否需要展开按钮 - 带缓存
@@ -923,24 +929,33 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
       innerTheme,
       primaryTextColor,
     );
+    final String mediaStyle = cardSettings.mediaStyle;
+    // 折叠态富文本在单帧内只解析一次布局：既回填 DeltaMediaCache 的布尔与摘要缓存供
+    // `_needsExpansionForLayout` 复用，又直接提供 `plan.truncated` 与 `QuoteContent`
+    // 的 `preResolvedLayout`，消除单帧重复解析。
+    final CollapsedQuoteLayout? collapsedLayout = !isExpanded
+        ? QuoteContent.resolveCollapsedLayout(
+            context: context,
+            quote: quote,
+            style: contentStyle,
+            maxWidth: contentMaxWidth,
+            mediaStyle: mediaStyle,
+            prioritizeBoldContent: cardSettings.prioritizeBoldContent,
+          )
+        : null;
     final needsExpansion = _needsExpansionForLayout(
       context,
       quote,
       contentStyle,
       contentMaxWidth,
     );
-    final String mediaStyle = cardSettings.mediaStyle;
     // 「可展开」和「正文被裁了」是两件事：带媒体的笔记一律可展开，正文却
     // 常常一个字都没少。提示遮罩按后者画，短笔记才不会被一条模糊带压住。
-    final bool textTruncated = needsExpansion &&
-        QuoteContent.collapsedTextTruncatedForLayout(
-          context: context,
-          quote: quote,
-          style: contentStyle,
-          maxWidth: contentMaxWidth,
-          mediaStyle: mediaStyle,
-          prioritizeBoldContent: cardSettings.prioritizeBoldContent,
-        );
+    final bool textTruncated = !isExpanded &&
+        needsExpansion &&
+        (collapsedLayout != null
+            ? collapsedLayout.plan.truncated
+            : (contentMaxWidth.isFinite && contentMaxWidth > 0));
     // 「短到不用折叠」不等于「展开」：短卡片仍然是列表卡片，应该走
     // QuoteContent 的轻量预览而不是 QuillEditor。只有用户真的双击展开了，
     // 才需要完整的富文本渲染。
@@ -973,6 +988,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
       l10n: l10n,
       cardSettings: cardSettings,
       contentMaxWidth: contentMaxWidth,
+      preResolvedLayout: collapsedLayout,
     );
 
     final animatedContent = _buildAnimatedQuoteContent(
@@ -1111,6 +1127,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     required AppLocalizations l10n,
     required QuoteCardSettings cardSettings,
     required double contentMaxWidth,
+    CollapsedQuoteLayout? preResolvedLayout,
   }) {
     final Widget quoteContent = QuoteContent(
       quote: quote,
@@ -1122,6 +1139,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
       availableWidth: contentMaxWidth.isFinite && contentMaxWidth > 0
           ? contentMaxWidth
           : null,
+      preResolvedLayout: preResolvedLayout,
     );
 
     // canToggle 由调用方给：不可展开的卡片正文永远不会在折叠态和展开态之间

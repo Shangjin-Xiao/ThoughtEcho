@@ -39,6 +39,11 @@ class QuoteContent extends StatelessWidget {
   /// 跳过内层 [LayoutBuilder]；未传入或无效时回退至局部测量。
   final double? availableWidth;
 
+  /// 外层（如 `QuoteItemWidget`）在同一帧内预先解析好的折叠布局结果。
+  /// 仅在 `!showFullContent` 且 [availableWidth] 有效时复用，避免单帧重复解析；
+  /// 展开态或缺少显式宽度时自动忽略。
+  final CollapsedQuoteLayout? preResolvedLayout;
+
   const QuoteContent({
     super.key,
     required this.quote,
@@ -51,6 +56,7 @@ class QuoteContent extends StatelessWidget {
     this.mediaStyle,
     this.prioritizeBoldContent,
     this.availableWidth,
+    this.preResolvedLayout,
   });
 
   /// [paragraphStyle] 由 [QuillThemeTypography.paragraphStyle] 算出：quill 的段落
@@ -479,12 +485,15 @@ class QuoteContent extends StatelessWidget {
     required Quote quote,
     required String mediaStyle,
     required double maxWidth,
+    bool? hasMediaOverride,
   }) {
     if (mediaStyle != NoteCardMediaStyle.thumbnail) return 0;
     if (quote.deltaContent == null || quote.editSource != 'fullscreen') {
       return 0;
     }
-    if (!DeltaMediaCache.of(quote.deltaContent).hasMedia) return 0;
+    final hasMedia =
+        hasMediaOverride ?? DeltaMediaCache.hasMediaOf(quote.deltaContent);
+    if (!hasMedia) return 0;
     // 容器窄到放不下「缩略图 + 一段能读的正文」时整个不画缩略图，见 build。
     if (maxWidth.isFinite && maxWidth < _minWidthForCollapsedThumbnail) {
       return 0;
@@ -553,7 +562,7 @@ class QuoteContent extends StatelessWidget {
     if (quote.deltaContent == null || quote.editSource != 'fullscreen') {
       return false;
     }
-    return DeltaMediaCache.of(quote.deltaContent).hasMedia;
+    return DeltaMediaCache.hasMediaOf(quote.deltaContent);
   }
 
   /// 无宽度兜底用的粗略高度。
@@ -648,16 +657,18 @@ class QuoteContent extends StatelessWidget {
       textScaler: textScaler,
       locale: locale,
       builder: () {
+        // 带媒体一律可展开，见 [_hasCollapsibleMedia]。提前走布尔缓存：
+        // 若为 true 则说明 deltaContent 必然包含有效可解的媒体嵌入，直接返回，
+        // 彻底跳过富文本 IR 解码（已命中 `_hasMediaCache` 的 data: 卡片零 jsonDecode）。
+        if (isRichText && DeltaMediaCache.hasMediaOf(quote.deltaContent)) {
+          return true;
+        }
         // IR 为空说明 delta 解不出来，渲染侧会退回纯文本（见 build）。判定必须跟着
         // 退回同一份内容去量，否则一条正文很长的坏笔记会被判成「不需要折叠」——
         // 纯文本兜底照着这个答案不加裁剪地铺开，整篇糊在列表里，还没有展开入口。
         final blocks =
             isRichText ? DeltaRichTextCache.of(quote.deltaContent) : null;
         if (blocks != null && blocks.isNotEmpty) {
-          // 带媒体一律可展开，见 [_hasCollapsibleMedia]。
-          if (DeltaMediaCache.of(quote.deltaContent).hasMedia) {
-            return true;
-          }
           // 判定用的是「媒体还在正文里」的口径：折叠盒是否需要展开入口，取决于
           // 完整内容放不放得下，而不是某个版式摘掉媒体之后剩多少。
           final plan = CollapsedRichTextMetrics.plan(
@@ -811,6 +822,30 @@ class QuoteContent extends StatelessWidget {
     return quill.Document()..insert(0, quote.content);
   }
 
+  /// 供外层（如 `QuoteItemWidget`）在同一帧内预先解析折叠布局，供截断判定与
+  /// [QuoteContent] 渲染直接复用，避免单帧执行两遍解析与排版。
+  static CollapsedQuoteLayout? resolveCollapsedLayout({
+    required BuildContext context,
+    required Quote quote,
+    required TextStyle? style,
+    required double maxWidth,
+    required String mediaStyle,
+    required bool prioritizeBoldContent,
+  }) {
+    if (quote.deltaContent == null || quote.editSource != 'fullscreen') {
+      return null;
+    }
+    if (!maxWidth.isFinite || maxWidth <= 0) return null;
+    return _resolveCollapsedLayout(
+      context: context,
+      quote: quote,
+      style: style,
+      maxWidth: maxWidth,
+      mediaStyle: mediaStyle,
+      prioritizeBoldContent: prioritizeBoldContent,
+    );
+  }
+
   /// 折叠富文本一次布局需要的全部东西：量好的 plan、缩略图预留宽、媒体摘要，
   /// 以及排版用的基准样式与字重。
   ///
@@ -820,7 +855,7 @@ class QuoteContent extends StatelessWidget {
   /// `planMiss+` 没降，而没人知道为什么。
   ///
   /// 返回 null 表示这条笔记解不出富文本块，调用方应退回纯文本。
-  static _CollapsedLayout? _resolveCollapsedLayout({
+  static CollapsedQuoteLayout? _resolveCollapsedLayout({
     required BuildContext context,
     required Quote quote,
     required TextStyle? style,
@@ -828,13 +863,14 @@ class QuoteContent extends StatelessWidget {
     required String mediaStyle,
     required bool prioritizeBoldContent,
   }) {
-    final bool stripMedia = mediaStyle != NoteCardMediaStyle.inline;
-    final media = stripMedia
-        ? DeltaMediaCache.of(quote.deltaContent)
-        : DeltaMediaSummary.empty;
-
     var blocks = DeltaRichTextCache.of(quote.deltaContent);
     if (blocks.isEmpty) return null;
+
+    final bool stripMedia = mediaStyle != NoteCardMediaStyle.inline;
+    final media = stripMedia
+        ? summarizeRichTextBlocksMedia(blocks)
+        : DeltaMediaSummary.empty;
+
     if (prioritizeBoldContent) {
       blocks = prioritizeBoldBlocks(blocks);
     }
@@ -854,6 +890,7 @@ class QuoteContent extends StatelessWidget {
       quote: quote,
       mediaStyle: mediaStyle,
       maxWidth: maxWidth,
+      hasMediaOverride: media.hasMedia,
     );
     // 文字宽度要先扣掉缩略图占的位，否则排版会按整宽算而少排内容。
     final double textMaxWidth =
@@ -916,7 +953,7 @@ class QuoteContent extends StatelessWidget {
       }
     }
 
-    return _CollapsedLayout(
+    return CollapsedQuoteLayout(
       plan: plan,
       thumbnailInset: reserved,
       thumbnailSize: thumbnailSize,
@@ -932,10 +969,9 @@ class QuoteContent extends StatelessWidget {
   /// `planMiss+`、`planWorkUs+`）。结果只跟内容和布局宽度有关，完全可以在列表
   /// 静止时提前算好；等卡片真的滑进来时全是命中。
   ///
-  /// 返回这条笔记的右侧缩略图这次会画多大，不画缩略图时为 null。**预热解码必须
-  /// 用这个尺寸**：边长按正文高度分档，按默认档解出来的那张和渲染要的不是同一个
-  /// `imageCache` 键，卡片滑进来照旧现解一次。
-  static double? warmCollapsedLayout({
+  /// 返回这条笔记的右侧缩略图尺寸（不画缩略图时为 null）与本次单遍解析派生的
+  /// 媒体摘要，供图片预解码阶段直接复用，避免再查一次 `DeltaMediaCache.of`。
+  static CollapsedLayoutWarmupResult warmCollapsedLayout({
     required BuildContext context,
     required Quote quote,
     required TextStyle? style,
@@ -944,9 +980,11 @@ class QuoteContent extends StatelessWidget {
     required bool prioritizeBoldContent,
   }) {
     if (quote.deltaContent == null || quote.editSource != 'fullscreen') {
-      return null;
+      return (thumbnailSize: null, media: null);
     }
-    if (!maxWidth.isFinite || maxWidth <= 0) return null;
+    if (!maxWidth.isFinite || maxWidth <= 0) {
+      return (thumbnailSize: null, media: null);
+    }
 
     final layout = _resolveCollapsedLayout(
       context: context,
@@ -956,9 +994,14 @@ class QuoteContent extends StatelessWidget {
       mediaStyle: mediaStyle,
       prioritizeBoldContent: prioritizeBoldContent,
     );
+    if (layout == null) {
+      return (thumbnailSize: null, media: null);
+    }
     // `thumbnailInset > 0` 和 build 里决定画不画缩略图的是同一个判据。
-    if (layout == null || layout.thumbnailInset <= 0) return null;
-    return layout.thumbnailSize;
+    return (
+      thumbnailSize: layout.thumbnailInset > 0 ? layout.thumbnailSize : null,
+      media: layout.media,
+    );
   }
 
   @override
@@ -1003,6 +1046,7 @@ class QuoteContent extends StatelessWidget {
             mediaStyle: mediaStyle,
             prioritizeBoldContent: prioritizeBoldContent,
             needsExpansion: needsExpansion,
+            preResolvedLayout: preResolvedLayout,
           );
         }
 
@@ -1028,15 +1072,17 @@ class QuoteContent extends StatelessWidget {
     required String mediaStyle,
     required bool prioritizeBoldContent,
     required bool needsExpansion,
+    CollapsedQuoteLayout? preResolvedLayout,
   }) {
-    final layout = _resolveCollapsedLayout(
-      context: context,
-      quote: quote,
-      style: style,
-      maxWidth: maxWidth,
-      mediaStyle: mediaStyle,
-      prioritizeBoldContent: prioritizeBoldContent,
-    );
+    final layout = preResolvedLayout ??
+        _resolveCollapsedLayout(
+          context: context,
+          quote: quote,
+          style: style,
+          maxWidth: maxWidth,
+          mediaStyle: mediaStyle,
+          prioritizeBoldContent: prioritizeBoldContent,
+        );
     if (layout == null) {
       // delta 解不出来（损坏、导入了别家的格式、同步冲突写坏了）时**退回纯
       // 文本**。旧实现在 `_documentFromDelta` 里也有这条兜底；直接画空的话，
@@ -1334,10 +1380,16 @@ class QuoteContent extends StatelessWidget {
   }
 }
 
-/// [QuoteContent._resolveCollapsedLayout] 的结果。
+/// 空闲预热单条笔记折叠布局后返回的缩略图尺寸与媒体摘要。
+typedef CollapsedLayoutWarmupResult = ({
+  double? thumbnailSize,
+  DeltaMediaSummary? media,
+});
+
+/// [QuoteContent.resolveCollapsedLayout] 的不可变结果对象。
 @immutable
-class _CollapsedLayout {
-  const _CollapsedLayout({
+class CollapsedQuoteLayout {
+  const CollapsedQuoteLayout({
     required this.plan,
     required this.thumbnailInset,
     required this.thumbnailSize,
@@ -1350,7 +1402,7 @@ class _CollapsedLayout {
   final double thumbnailInset;
 
   /// 右侧缩略图这次画多大。按正文高度分档，纯图笔记另有一档，
-  /// 见 `_resolveCollapsedLayout`。
+  /// 见 `QuoteContent._resolveCollapsedLayout`。
   final double thumbnailSize;
 
   final DeltaMediaSummary media;

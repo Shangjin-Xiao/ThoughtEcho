@@ -13,6 +13,8 @@ import 'package:thoughtecho/models/note_tag.dart';
 import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/services/database_service.dart';
 import 'package:thoughtecho/services/settings_service.dart';
+import 'package:thoughtecho/utils/delta_media_extractor.dart';
+import 'package:thoughtecho/utils/delta_rich_text_parser.dart';
 import 'package:thoughtecho/widgets/note_list_view.dart';
 import 'package:thoughtecho/widgets/note_list/note_item_motion.dart';
 import 'package:thoughtecho/widgets/quote_content_widget.dart';
@@ -1001,6 +1003,83 @@ void main() {
       await databaseService.disposeStream();
     },
   );
+
+  testWidgets('单次空闲预热对普通冷富文本与内嵌 data: 图片卡片均仅解析 1 次并复用媒体摘要', (tester) async {
+    const sampleDataImageUri =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+    final normalMediaQuote = Quote(
+      id: 'warmup-normal-media',
+      content: '普通带图富文本笔记',
+      deltaContent: jsonEncode([
+        {
+          'insert': {'image': 'https://example.com/warmup.png'},
+        },
+        {'insert': '\n普通带图富文本笔记\n'},
+      ]),
+      date: DateTime(2025, 6, 21, 9).toIso8601String(),
+      editSource: 'fullscreen',
+      dayPeriod: 'morning',
+    );
+    final dataImageQuote = Quote(
+      id: 'warmup-data-image',
+      content: '内嵌图片富文本笔记',
+      deltaContent: jsonEncode([
+        {
+          'insert': {'image': sampleDataImageUri},
+        },
+        {'insert': '\n内嵌图片富文本笔记\n'},
+      ]),
+      date: DateTime(2025, 6, 21, 10).toIso8601String(),
+      editSource: 'fullscreen',
+      dayPeriod: 'morning',
+    );
+
+    final context = await pumpCard(
+      tester,
+      _plainQuote(),
+      key: const ValueKey('warmup-width-probe'),
+    );
+    final width = QuoteItemWidget.lastCollapsedContentWidth!;
+
+    // 1. 普通冷富文本带图卡片：预热返回缩略图尺寸与媒体摘要，累计解析 1 次。
+    QuoteContent.clearCacheForTesting();
+    QuoteItemWidget.clearExpansionCacheForTest();
+
+    final normalResult = QuoteItemWidget.warmCollapsedMeasurements(
+      context: context,
+      quote: normalMediaQuote,
+      contentMaxWidth: width,
+      mediaStyle: NoteCardMediaStyle.thumbnail,
+      prioritizeBoldContent: false,
+      showExactTime: false,
+    );
+    expect(normalResult.thumbnailSize, isNotNull);
+    expect(
+        normalResult.media?.firstImageSource, 'https://example.com/warmup.png');
+    expect(DeltaRichTextCache.stats['missCount'], 1);
+    expect(DeltaMediaCache.stats['missCount'], 0);
+
+    // 2. 内嵌 data: 图片卡片：单次预热累计解析 1 次，且双 LRU cacheSize == 0。
+    QuoteContent.clearCacheForTesting();
+    QuoteItemWidget.clearExpansionCacheForTest();
+
+    final dataResult = QuoteItemWidget.warmCollapsedMeasurements(
+      context: context,
+      quote: dataImageQuote,
+      contentMaxWidth: width,
+      mediaStyle: NoteCardMediaStyle.thumbnail,
+      prioritizeBoldContent: false,
+      showExactTime: false,
+    );
+    expect(dataResult.thumbnailSize, isNotNull);
+    expect(dataResult.media?.firstImageSource, sampleDataImageUri);
+    expect(DeltaRichTextCache.stats['missCount'], 1);
+    expect(DeltaMediaCache.stats['missCount'], 0);
+    expect(DeltaRichTextCache.stats['cacheSize'], 0);
+    expect(DeltaMediaCache.stats['cacheSize'], 0);
+    expect(DeltaMediaCache.stats['hasMediaCacheSize'], 1);
+  });
 }
 
 class _TestApp extends StatelessWidget {

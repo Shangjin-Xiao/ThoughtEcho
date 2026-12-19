@@ -9,12 +9,15 @@ import 'package:thoughtecho/gen_l10n/app_localizations.dart';
 import 'package:thoughtecho/models/app_settings.dart';
 import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/services/settings_service.dart';
+import 'package:thoughtecho/utils/delta_media_extractor.dart';
+import 'package:thoughtecho/utils/delta_rich_text_parser.dart';
 import 'package:thoughtecho/utils/quill_editor_extensions.dart';
 import 'package:thoughtecho/widgets/motion_photo_preview_page.dart';
 import 'package:thoughtecho/widgets/note_list/collapsed_media_banner.dart';
 import 'package:thoughtecho/widgets/note_list/collapsed_media_image.dart';
 import 'package:thoughtecho/widgets/note_list/collapsed_media_thumbnail.dart';
 import 'package:thoughtecho/widgets/note_list/collapsed_rich_text.dart';
+import 'package:thoughtecho/widgets/note_list_view.dart';
 import 'package:thoughtecho/widgets/quote_content_widget.dart';
 import 'package:thoughtecho/widgets/quote_item_widget.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -40,6 +43,18 @@ class _TestSettingsService extends ChangeNotifier implements SettingsService {
 
   @override
   String get noteCardMediaStyle => _mediaStyle;
+
+  @override
+  bool get showExactTime => false;
+
+  @override
+  bool get showNoteEditTime => false;
+
+  @override
+  bool get noteListDisableCardShadows => false;
+
+  @override
+  bool get showFavoriteButton => false;
 
   @override
   Future<void> setNoteCardMediaStyle(String style) async {
@@ -894,5 +909,268 @@ void main() {
 
     expect(QuoteItemWidget.needsExpansionFor(plainQuote), isTrue);
     expect(QuoteItemWidget.needsExpansionFor(richQuote), isTrue);
+  });
+
+  group('单遍解析与单帧折叠布局复用', () {
+    const sampleDataImageUri =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+    Quote createDataImageQuote() {
+      final delta = jsonEncode([
+        {
+          'insert': {'image': sampleDataImageUri},
+        },
+        {'insert': '\n'},
+        {'insert': '内嵌图片说明正文'},
+        {'insert': '\n'},
+      ]);
+      return Quote(
+        id: 'rich_data_image',
+        content: '内嵌图片说明正文',
+        date: '2025-01-01T00:00:00.000Z',
+        editSource: 'fullscreen',
+        deltaContent: delta,
+      );
+    }
+
+    Widget buildQuoteItemHost(
+      Quote quote, {
+      required Key itemKey,
+      String mediaStyle = NoteCardMediaStyle.thumbnail,
+    }) {
+      return ChangeNotifierProvider<SettingsService>.value(
+        value: _TestSettingsService(mediaStyle: mediaStyle),
+        child: MaterialApp(
+          localizationsDelegates: const [
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: Scaffold(
+            body: SizedBox(
+              width: 360,
+              child: QuoteItemWidget(
+                key: itemKey,
+                quote: quote,
+                tagMap: const {},
+                isExpanded: false,
+                onToggleExpanded: (_) {},
+                onEdit: () {},
+                onDelete: () {},
+                onAskAI: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    testWidgets('普通冷富文本卡片单帧构建仅执行 1 次解析（零媒体缓存未命中）', (tester) async {
+      final quote = createDeltaQuoteWithImage();
+
+      await tester.pumpWidget(
+        buildQuoteItemHost(quote, itemKey: const ValueKey('normal-cold')),
+      );
+      await tester.pump();
+
+      expect(DeltaRichTextCache.stats['missCount'], 1);
+      expect(DeltaMediaCache.stats['missCount'], 0);
+      expect(DeltaRichTextCache.stats['cacheSize'], 1);
+      expect(DeltaMediaCache.stats['cacheSize'], 1);
+      expect(find.byType(CollapsedMediaThumbnail), findsOneWidget);
+    });
+
+    testWidgets('内嵌 data: 图片卡片冷构建 1 次、含保活首检 2 次、热重建 1 次且双 LRU 为 0',
+        (tester) async {
+      final quote = createDataImageQuote();
+
+      // 1. 单帧冷构建（不含保活首检）：仅 1 次解析。
+      await tester.pumpWidget(
+        buildQuoteItemHost(quote, itemKey: const ValueKey('data-cold')),
+      );
+      await tester.pump();
+
+      expect(DeltaRichTextCache.stats['missCount'], 1);
+      expect(DeltaMediaCache.stats['missCount'], 0);
+      expect(DeltaRichTextCache.stats['cacheSize'], 0);
+      expect(DeltaMediaCache.stats['cacheSize'], 0);
+      expect(DeltaMediaCache.stats['hasMediaCacheSize'], 1);
+
+      // 2. 热重建（换 key 强制重建整张卡片，保留既有缓存）：仅增量 1 次解析。
+      final richMissBeforeRebuild =
+          DeltaRichTextCache.stats['missCount'] as int;
+      final mediaMissBeforeRebuild = DeltaMediaCache.stats['missCount'] as int;
+      await tester.pumpWidget(
+        buildQuoteItemHost(quote, itemKey: const ValueKey('data-warm')),
+      );
+      await tester.pump();
+
+      expect(
+        (DeltaRichTextCache.stats['missCount'] as int) - richMissBeforeRebuild,
+        1,
+      );
+      expect(
+        (DeltaMediaCache.stats['missCount'] as int) - mediaMissBeforeRebuild,
+        0,
+      );
+      expect(DeltaRichTextCache.stats['cacheSize'], 0);
+      expect(DeltaMediaCache.stats['cacheSize'], 0);
+
+      // 3. 计入 shouldKeepAliveQuoteItem 首检的冷构建：累计 2 次解析。
+      QuoteContent.clearCacheForTesting();
+      QuoteItemWidget.clearExpansionCache();
+
+      expect(NoteListView.shouldKeepAliveQuoteItem(quote), isTrue);
+      expect(DeltaMediaCache.stats['missCount'], 1);
+      expect(DeltaMediaCache.stats['cacheSize'], 0);
+      expect(DeltaMediaCache.stats['hasMediaCacheSize'], 1);
+
+      await tester.pumpWidget(
+        buildQuoteItemHost(quote, itemKey: const ValueKey('data-keepalive')),
+      );
+      await tester.pump();
+
+      expect(DeltaMediaCache.stats['missCount'], 1);
+      expect(DeltaRichTextCache.stats['missCount'], 1);
+      expect(DeltaRichTextCache.stats['cacheSize'], 0);
+      expect(DeltaMediaCache.stats['cacheSize'], 0);
+    });
+
+    testWidgets('无来源畸形图片节点与短正文不被误判为可展开或预留缩略图宽度', (tester) async {
+      final quote = Quote(
+        id: 'malformed_image_short',
+        content: '短句',
+        date: '2025-01-01T00:00:00.000Z',
+        editSource: 'fullscreen',
+        deltaContent: jsonEncode([
+          {
+            'insert': {'image': ''},
+          },
+          {'insert': '短句\n'},
+        ]),
+      );
+
+      expect(
+        QuoteContent.exceedsCollapsedHeightForLayout(
+          quote: quote,
+          style: const TextStyle(fontSize: 16, height: 1.5),
+          maxWidth: 320,
+          textDirection: TextDirection.ltr,
+          textScaler: TextScaler.noScaling,
+        ),
+        isFalse,
+      );
+      expect(
+        QuoteContent.collapsedThumbnailInset(
+          quote: quote,
+          mediaStyle: NoteCardMediaStyle.thumbnail,
+          maxWidth: 320,
+        ),
+        0,
+      );
+    });
+
+    testWidgets('QuoteContent 在 showFullContent 为真或缺少 availableWidth 时忽略预解析布局',
+        (tester) async {
+      final quote = createDeltaQuoteWithImage();
+      CollapsedQuoteLayout? preResolved;
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _TestSettingsService(mediaStyle: NoteCardMediaStyle.thumbnail),
+          child: MaterialApp(
+            localizationsDelegates: const [
+              AppLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+            ],
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: const Locale('zh'),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  preResolved = QuoteContent.resolveCollapsedLayout(
+                    context: context,
+                    quote: quote,
+                    style: const TextStyle(fontSize: 16, height: 1.5),
+                    maxWidth: 320,
+                    mediaStyle: NoteCardMediaStyle.thumbnail,
+                    prioritizeBoldContent: false,
+                  );
+                  return const SizedBox.shrink();
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(preResolved, isNotNull);
+
+      // 1. showFullContent: true 时忽略 preResolvedLayout，走展开态 QuillEditor。
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _TestSettingsService(mediaStyle: NoteCardMediaStyle.thumbnail),
+          child: MaterialApp(
+            localizationsDelegates: const [
+              AppLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+            ],
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: const Locale('zh'),
+            home: Scaffold(
+              body: SizedBox(
+                width: 320,
+                child: QuoteContent(
+                  quote: quote,
+                  style: const TextStyle(fontSize: 16, height: 1.5),
+                  showFullContent: true,
+                  availableWidth: 320,
+                  preResolvedLayout: preResolved,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(quill.QuillEditor), findsOneWidget);
+
+      // 2. availableWidth 缺失时忽略 preResolvedLayout，走 LayoutBuilder 局部测量。
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _TestSettingsService(mediaStyle: NoteCardMediaStyle.thumbnail),
+          child: MaterialApp(
+            localizationsDelegates: const [
+              AppLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+            ],
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: const Locale('zh'),
+            home: Scaffold(
+              body: SizedBox(
+                width: 100,
+                child: QuoteContent(
+                  quote: quote,
+                  style: const TextStyle(fontSize: 16, height: 1.5),
+                  showFullContent: false,
+                  preResolvedLayout: preResolved,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      // 100px 宽度窄于缩略图最小阈值，走 LayoutBuilder 后不画缩略图，证明未误用 320px 预解析结果。
+      expect(find.byType(CollapsedMediaThumbnail), findsNothing);
+    });
   });
 }
