@@ -128,6 +128,7 @@ Future<int> _pumpAndCount(
   WidgetTester tester, {
   required Quote quote,
   Map<String, NoteTag> tagMap = const {},
+  ThemeStyleForm? themeStyleForm,
 }) async {
   await tester.pumpWidget(
     ChangeNotifierProvider<SettingsService>.value(
@@ -141,6 +142,15 @@ Future<int> _pumpAndCount(
         ],
         supportedLocales: AppLocalizations.supportedLocales,
         locale: const Locale('zh'),
+        theme: themeStyleForm == null
+            ? null
+            : ThemeData(
+                useMaterial3: true,
+                extensions: [
+                  AppShapeTokens.fromForm(themeStyleForm, Brightness.light),
+                  AppSemanticColors.light,
+                ],
+              ),
         home: Scaffold(
           body: QuoteItemWidget(
             quote: quote,
@@ -229,29 +239,98 @@ void main() {
   });
 
   testWidgets('最小卡片（不可展开、无标签）的 element 数不超预算', (tester) async {
-    // 改造前 146。
+    // 改造前 146；移除冗余横撑壳与内层静态 RepaintBoundary 后压降至 90 以内。
     expect(
       await _pumpAndCount(
         tester,
         quote: _quote(id: 'min', content: '短笔记'),
       ),
-      lessThanOrEqualTo(100),
+      lessThanOrEqualTo(90),
     );
   });
 
   testWidgets('可展开卡片的 element 数不超预算', (tester) async {
-    // 改造前 164。按需挂载 AnimatedSize 后静态卡片直出 RepaintBoundary，Element 预算进一步收紧至 110。
-    expect(
-      await _pumpAndCount(
-        tester,
-        quote: _quote(
-          id: 'expandable',
-          content: List.filled(8, _longChunk).join('\n'),
-        ),
+    // 改造前 164；按需挂载 AnimatedSize 后为 104；统一过渡守卫按需挂载 AnimatedSwitcher
+    // 并收敛至单层 RepaintBoundary 后，Element 预算收紧至 95。
+    final count = await _pumpAndCount(
+      tester,
+      quote: _quote(
+        id: 'expandable',
+        content: List.filled(8, _longChunk).join('\n'),
       ),
-      lessThanOrEqualTo(110),
+    );
+    expect(count, lessThanOrEqualTo(95));
+    expect(
+      find.descendant(
+        of: find.byType(QuoteItemWidget),
+        matching: find.byType(AnimatedSwitcher),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(QuoteItemWidget),
+        matching: find.byType(AnimatedSize),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(QuoteItemWidget),
+        matching: find.byType(RepaintBoundary),
+      ),
+      findsOneWidget,
     );
   });
+
+  for (final scenario in const [
+    (label: 'material', form: ThemeStyleForm.material, maxElements: 95),
+    (label: 'paper', form: ThemeStyleForm.paper, maxElements: 96),
+  ]) {
+    testWidgets(
+      '可展开卡片静态折叠态（${scenario.label}）无 AnimatedSwitcher/AnimatedSize/常驻 Ticker 且仅 1 层 RepaintBoundary',
+      (tester) async {
+        final count = await _pumpAndCount(
+          tester,
+          quote: _quote(
+            id: 'expandable-${scenario.label}',
+            content: List.filled(8, _longChunk).join('\n'),
+          ),
+          themeStyleForm: scenario.form,
+        );
+        expect(
+          count,
+          lessThanOrEqualTo(scenario.maxElements),
+          reason:
+              '${scenario.label} 主题下静态折叠态可展开卡片 Element 数（实测 $count）超预算 ${scenario.maxElements}',
+        );
+        expect(
+          find.descendant(
+            of: find.byType(QuoteItemWidget),
+            matching: find.byType(AnimatedSwitcher),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(QuoteItemWidget),
+            matching: find.byType(AnimatedSize),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(QuoteItemWidget),
+            matching: find.byType(RepaintBoundary),
+          ),
+          findsOneWidget,
+          reason: '${scenario.label} 主题下静态折叠态卡片子树内应仅存在卡片根壳 1 层 RepaintBoundary',
+        );
+        // 验证卡片子树内不存在常驻动画控制器/Ticker
+        expect(tester.binding.hasScheduledFrame, isFalse);
+      },
+    );
+  }
 
   testWidgets('带标签卡片的 element 数不超预算', (tester) async {
     // 改造前 216。标签放得下时不该再挂一整个 Scrollable。
