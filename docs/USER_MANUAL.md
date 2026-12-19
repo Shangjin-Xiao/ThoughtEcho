@@ -558,6 +558,12 @@ AI 会根据时间、天气、位置等情况，为您生成个性化的写作�
 - **同步范围**：同步笔记、标签、删除记录、媒体文件、AI 对话记录及开启状态下的长期记忆（不同步应用偏好设置、API 密钥与已保存的 AI 分析报告）。
 - **安全与网址自动补全**：默认推荐并使用 HTTPS 加密传输。服务器地址输入框提供 `https://` 前缀提示与智能补全，未输入前缀时也会自动补全，避免网址格式填写错误。同时可限制移动网络下同步以节省流量。
 - **哈希校验与冲突隔离**：远端媒体下载会先写入临时文件并执行哈希校验后再原子落盘；多端同步遇到内容冲突时将被妥善隔离，避免数据被意外覆盖。
+- **连接测试常见报错与排查**：
+  - **认证失败（401 / 403）**：请核对账号与**第三方应用专用密码**（例如坚果云必须在网页端「安全选项 → 第三方应用管理」生成应用密码，不能使用主登录密码），可点击提示条中的「查看指南」跳转配置说明。
+  - **路径不存在（404）或不支持 WebDAV（405）**：请确认填写的是网盘提供的 WebDAV 专用目录地址（如 `dav.jianguoyun.com/dav/`），而非普通网页登录地址。
+  - **云端存储空间不足（507）**：表示网盘剩余配额已满，并非本地账号密码错误，请清理云盘空间后重试。
+  - **云端服务暂时异常（500 / 502 / 503 / 504）**：属于网盘服务端临时故障，并非密码填写错误，请稍后点击「重试」。
+  - **无法连接 / 连接超时 / HTTPS 证书错误**：请检查网络连接、域名拼写、代理设置、服务器 HTTPS 证书及设备系统时间；为保护凭据安全，仅支持 HTTPS 连接，不接受明文 HTTP 或降级跳转。
 
 ### 局域网直接同步
 
@@ -1531,6 +1537,12 @@ ThoughtEcho supports secure cloud synchronization via the WebDAV protocol:
 - **Sync Scope**: Syncs notes, tags, deletion records, media files, AI chat history, and long-term memory (when enabled). App settings, API keys, and saved AI reports are not synced via WebDAV.
 - **Security & Address Auto-completion**: Enforces HTTPS encryption with an `https://` prefix indicator and automatic URL completion on the server address field to prevent format errors. Also supports restricting sync over cellular networks.
 - **Hash Verification & Conflict Isolation**: Downloaded media files are streamed to temporary files and hash-verified before atomic placement; notes modified simultaneously on different devices are isolated safely to prevent data loss.
+- **Connection Test Troubleshooting**:
+  - **Authentication Failed (401 / 403)**: Verify your username and **dedicated third-party app password** (e.g., Nutstore requires generating a dedicated app password in Security Settings rather than using your main login password). Tap **View Guide** on the prompt for setup instructions.
+  - **Path Not Found (404) or Method Not Allowed (405)**: Confirm you entered the dedicated WebDAV directory endpoint (e.g., `dav.jianguoyun.com/dav/`) rather than a regular web portal URL.
+  - **Insufficient Storage (507)**: Your cloud drive quota is full—this is not a password error. Free up cloud storage space and try again.
+  - **Cloud Server Error (500 / 502 / 503 / 504)**: A temporary outage on the cloud storage provider's side, not a local credential error. Wait a moment and tap **Retry**.
+  - **Network Unreachable / Timeout / Certificate Error**: Check your internet connection, domain spelling, proxy settings, server HTTPS certificate, and device clock. To protect credentials, only HTTPS connections are allowed (plaintext HTTP and HTTP downgrade redirects are blocked).
 
 ### Local Network Sync
 

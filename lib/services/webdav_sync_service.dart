@@ -32,6 +32,54 @@ import '../utils/lww_utils.dart';
 /// WebDAV 同步状态枚举
 enum WebDAVSyncStatus { idle, syncing, success, failed }
 
+/// WebDAV 连接测试结构化错误分类（服务层不持有 BuildContext 或本地化文案）
+enum WebDAVConnectionErrorType {
+  none,
+  authFailed,
+  pathNotFound,
+  methodNotAllowed,
+  insufficientStorage,
+  serverError,
+  httpError,
+  networkUnreachable,
+  timeout,
+  tlsCertificateError,
+  insecureTransport,
+  unknown,
+}
+
+/// WebDAV 连接测试不可变诊断结果（严格脱敏，不含 URL、凭据或原始响应）
+@immutable
+class WebDAVConnectionTestResult {
+  const WebDAVConnectionTestResult({
+    required this.errorType,
+    this.statusCode,
+  });
+
+  const WebDAVConnectionTestResult.success({this.statusCode})
+      : errorType = WebDAVConnectionErrorType.none;
+
+  final WebDAVConnectionErrorType errorType;
+  final int? statusCode;
+
+  bool get isSuccess => errorType == WebDAVConnectionErrorType.none;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WebDAVConnectionTestResult &&
+          runtimeType == other.runtimeType &&
+          errorType == other.errorType &&
+          statusCode == other.statusCode;
+
+  @override
+  int get hashCode => Object.hash(errorType, statusCode);
+
+  @override
+  String toString() =>
+      'WebDAVConnectionTestResult(errorType: $errorType, statusCode: $statusCode)';
+}
+
 class _RemoteSyncFileMetadata {
   const _RemoteSyncFileMetadata({
     required this.exists,
@@ -190,6 +238,9 @@ class WebDAVSyncService extends ChangeNotifier {
 
   @visibleForTesting
   static Duration? chatShardStaleCleanupMinAgeForTesting;
+
+  @visibleForTesting
+  HttpClientAdapter? httpClientAdapterForTesting;
 
   bool _isSyncExecuting = false; // 独占同步/上传互斥锁，防止并发重入
   String _lastSyncError = ''; // 最近一次失败的错误摘要（对用户安全）
@@ -381,6 +432,9 @@ class WebDAVSyncService extends ChangeNotifier {
     }
 
     final dio = Dio();
+    if (httpClientAdapterForTesting != null) {
+      dio.httpClientAdapter = httpClientAdapterForTesting!;
+    }
     dio.options.connectTimeout = const Duration(seconds: 15);
     dio.options.receiveTimeout = const Duration(seconds: 20);
     dio.options.sendTimeout = const Duration(seconds: 20);
@@ -475,8 +529,8 @@ class WebDAVSyncService extends ChangeNotifier {
     return dio;
   }
 
-  /// 测试 WebDAV 连接
-  Future<bool> testConnection(
+  /// 测试 WebDAV 连接并返回结构化脱敏诊断结果（仅执行单次只读 PROPFIND）
+  Future<WebDAVConnectionTestResult> testConnectionDetailed(
     String testUrl,
     String testUsername,
     String testPassword,
@@ -487,19 +541,51 @@ class WebDAVSyncService extends ChangeNotifier {
 
       final dio = await _createDio(cleanUrl, testUsername, testPassword);
 
-      // 发送 PROPFIND 请求获取根目录信息，验证凭证和地址是否有效
+      // 发送只读 PROPFIND 请求获取根目录信息，验证凭证和地址是否有效
       final response = await _requestPropfind(
         dio,
         cleanUrl,
         depth: '0',
-        validateStatus: (status) => status != null && status < 500,
+        validateStatus: (status) => status != null,
       );
 
-      return response.statusCode == 200 || response.statusCode == 207;
+      final statusCode = response.statusCode;
+      if (statusCode == 200 || statusCode == 207) {
+        return WebDAVConnectionTestResult.success(statusCode: statusCode);
+      }
+
+      final result = _classifyHttpStatusResult(statusCode);
+      logWarning(
+        'WebDAV 测试连接未通过: ${result.errorType.name}'
+        '${statusCode != null ? ' (HTTP $statusCode)' : ''}',
+        source: 'WebDAVSyncService',
+      );
+      return result;
     } catch (e) {
-      logError('WebDAV 测试连接失败', error: e, source: 'WebDAVSyncService');
-      return false;
+      final result = _classifyConnectionError(e);
+      final sanitizedSummary = _sanitizeSyncError(e);
+      logWarning(
+        'WebDAV 测试连接失败: ${result.errorType.name}'
+        '${result.statusCode != null ? ' (HTTP ${result.statusCode})' : ''}'
+        ' ($sanitizedSummary)',
+        source: 'WebDAVSyncService',
+      );
+      return result;
     }
+  }
+
+  /// 测试 WebDAV 连接（向后兼容接口，委托 [testConnectionDetailed]）
+  Future<bool> testConnection(
+    String testUrl,
+    String testUsername,
+    String testPassword,
+  ) async {
+    final result = await testConnectionDetailed(
+      testUrl,
+      testUsername,
+      testPassword,
+    );
+    return result.isSuccess;
   }
 
   /// 触发网络数据同步
@@ -892,49 +978,211 @@ class WebDAVSyncService extends ChangeNotifier {
   static String sanitizeSyncErrorForTesting(Object e) =>
       _instance._sanitizeSyncError(e);
 
-  /// 将异常转换为对用户安全、友好的错误摘要（不含 URL、密码等敏感信息）
-  String _sanitizeSyncError(Object e) {
+  /// 将 HTTP 状态码映射为结构化连接测试诊断结果
+  WebDAVConnectionTestResult _classifyHttpStatusResult(int? statusCode) {
+    if (statusCode == null) {
+      return const WebDAVConnectionTestResult(
+        errorType: WebDAVConnectionErrorType.unknown,
+      );
+    }
+    if (statusCode == 200 || statusCode == 207) {
+      return WebDAVConnectionTestResult.success(statusCode: statusCode);
+    }
+    if (statusCode == 401 || statusCode == 403) {
+      return WebDAVConnectionTestResult(
+        errorType: WebDAVConnectionErrorType.authFailed,
+        statusCode: statusCode,
+      );
+    }
+    if (statusCode == 404) {
+      return WebDAVConnectionTestResult(
+        errorType: WebDAVConnectionErrorType.pathNotFound,
+        statusCode: statusCode,
+      );
+    }
+    if (statusCode == 405) {
+      return WebDAVConnectionTestResult(
+        errorType: WebDAVConnectionErrorType.methodNotAllowed,
+        statusCode: statusCode,
+      );
+    }
+    if (statusCode == 507) {
+      return WebDAVConnectionTestResult(
+        errorType: WebDAVConnectionErrorType.insufficientStorage,
+        statusCode: statusCode,
+      );
+    }
+    if (statusCode >= 500) {
+      return WebDAVConnectionTestResult(
+        errorType: WebDAVConnectionErrorType.serverError,
+        statusCode: statusCode,
+      );
+    }
+    return WebDAVConnectionTestResult(
+      errorType: WebDAVConnectionErrorType.httpError,
+      statusCode: statusCode,
+    );
+  }
+
+  /// 将连接或同步异常分类为结构化脱敏诊断结果
+  WebDAVConnectionTestResult _classifyConnectionError(Object e) {
     if (e is DioException) {
       final code = e.response?.statusCode;
-      if (code == 401 || code == 403) return '认证失败，请检查用户名和密码';
-      if (code == 404) return '服务器路径不存在，请检查地址配置';
-      if (code == 507) return '服务器存储空间不足';
-      if (code != null && code >= 500) return '服务器内部错误 ($code)';
-      if (code != null && code >= 400) return 'HTTP 错误 ($code)';
+      if (code != null) {
+        return _classifyHttpStatusResult(code);
+      }
+      final innerError = e.error;
+      if (innerError != null) {
+        final innerRaw = innerError.toString();
+        if (innerRaw
+            .contains('HTTPS is required to protect WebDAV credentials')) {
+          return const WebDAVConnectionTestResult(
+            errorType: WebDAVConnectionErrorType.insecureTransport,
+          );
+        }
+        if (innerError is TlsException) {
+          return const WebDAVConnectionTestResult(
+            errorType: WebDAVConnectionErrorType.tlsCertificateError,
+          );
+        }
+        if (innerError is SocketException) {
+          return const WebDAVConnectionTestResult(
+            errorType: WebDAVConnectionErrorType.networkUnreachable,
+          );
+        }
+        if (innerError is TimeoutException) {
+          return const WebDAVConnectionTestResult(
+            errorType: WebDAVConnectionErrorType.timeout,
+          );
+        }
+      }
+      switch (e.type) {
+        case DioExceptionType.connectionTimeout:
+        case DioExceptionType.sendTimeout:
+        case DioExceptionType.receiveTimeout:
+          return const WebDAVConnectionTestResult(
+            errorType: WebDAVConnectionErrorType.timeout,
+          );
+        case DioExceptionType.badCertificate:
+          return const WebDAVConnectionTestResult(
+            errorType: WebDAVConnectionErrorType.tlsCertificateError,
+          );
+        case DioExceptionType.connectionError:
+          final raw = e.toString();
+          if (raw.contains('HandshakeException') ||
+              raw.contains('CERTIFICATE') ||
+              raw.contains('certificate')) {
+            return const WebDAVConnectionTestResult(
+              errorType: WebDAVConnectionErrorType.tlsCertificateError,
+            );
+          }
+          return const WebDAVConnectionTestResult(
+            errorType: WebDAVConnectionErrorType.networkUnreachable,
+          );
+        case DioExceptionType.badResponse:
+        case DioExceptionType.cancel:
+        case DioExceptionType.unknown:
+          break;
+      }
+    }
+
+    if (e is TlsException) {
+      return const WebDAVConnectionTestResult(
+        errorType: WebDAVConnectionErrorType.tlsCertificateError,
+      );
+    }
+    if (e is SocketException) {
+      return const WebDAVConnectionTestResult(
+        errorType: WebDAVConnectionErrorType.networkUnreachable,
+      );
+    }
+    if (e is TimeoutException) {
+      return const WebDAVConnectionTestResult(
+        errorType: WebDAVConnectionErrorType.timeout,
+      );
     }
 
     final raw = e.toString();
+    if (raw.contains('HTTPS is required to protect WebDAV credentials')) {
+      return const WebDAVConnectionTestResult(
+        errorType: WebDAVConnectionErrorType.insecureTransport,
+      );
+    }
+
     // HTTP 状态码识别
     final statusMatch = _errorStatusCodeRegExp.firstMatch(raw);
     if (statusMatch != null) {
       final matchedStr =
           statusMatch.group(1) ?? statusMatch.group(2) ?? statusMatch.group(3);
       final code = int.tryParse(matchedStr ?? '');
-      if (code == 401 || code == 403) return '认证失败，请检查用户名和密码';
-      if (code == 404) return '服务器路径不存在，请检查地址配置';
-      if (code == 507) return '服务器存储空间不足';
-      if (code != null && code >= 500) return '服务器内部错误 ($code)';
-      if (code != null && code >= 400) return 'HTTP 错误 ($code)';
+      if (code != null && code >= 400) {
+        return _classifyHttpStatusResult(code);
+      }
     }
+
     // 网络类错误
     if (raw.contains('SocketException') ||
         raw.contains('NetworkException') ||
         raw.contains('Connection refused') ||
         raw.contains('Failed host lookup')) {
-      return '无法连接到服务器，请检查网络和地址';
+      return const WebDAVConnectionTestResult(
+        errorType: WebDAVConnectionErrorType.networkUnreachable,
+      );
     }
     if (raw.contains('HandshakeException') ||
         raw.contains('CERTIFICATE') ||
         raw.contains('certificate')) {
-      return 'SSL 证书验证失败';
+      return const WebDAVConnectionTestResult(
+        errorType: WebDAVConnectionErrorType.tlsCertificateError,
+      );
     }
     if (raw.contains('TimeoutException') || raw.contains('timed out')) {
-      return '连接超时，请检查网络';
+      return const WebDAVConnectionTestResult(
+        errorType: WebDAVConnectionErrorType.timeout,
+      );
     }
+    return const WebDAVConnectionTestResult(
+      errorType: WebDAVConnectionErrorType.unknown,
+    );
+  }
+
+  /// 将异常转换为对用户安全、友好的错误摘要（不含 URL、密码等敏感信息）
+  String _sanitizeSyncError(Object e) {
+    final classified = _classifyConnectionError(e);
+    switch (classified.errorType) {
+      case WebDAVConnectionErrorType.authFailed:
+        return '认证失败，请检查用户名和密码';
+      case WebDAVConnectionErrorType.pathNotFound:
+        return '服务器路径不存在，请检查地址配置';
+      case WebDAVConnectionErrorType.insufficientStorage:
+        return '服务器存储空间不足';
+      case WebDAVConnectionErrorType.serverError:
+        return classified.statusCode != null
+            ? '服务器内部错误 (${classified.statusCode})'
+            : '服务器内部错误';
+      case WebDAVConnectionErrorType.methodNotAllowed:
+      case WebDAVConnectionErrorType.httpError:
+        return classified.statusCode != null
+            ? 'HTTP 错误 (${classified.statusCode})'
+            : 'HTTP 错误';
+      case WebDAVConnectionErrorType.networkUnreachable:
+        return '无法连接到服务器，请检查网络和地址';
+      case WebDAVConnectionErrorType.tlsCertificateError:
+        return 'SSL 证书验证失败';
+      case WebDAVConnectionErrorType.timeout:
+        return '连接超时，请检查网络';
+      case WebDAVConnectionErrorType.insecureTransport:
+        return '仅支持 HTTPS 安全连接';
+      case WebDAVConnectionErrorType.none:
+      case WebDAVConnectionErrorType.unknown:
+        break;
+    }
+
+    final raw = e.toString();
     if (raw.contains('DioException') || raw.contains('DioError')) {
       return '网络请求失败，请稍后重试';
     }
-    // 脱敏替换，包含包含用户名密码的 URL
+    // 脱敏替换，包含用户名密码的 URL
     final safe = raw.replaceAll(_serverUrlPattern, '[服务器地址]');
     return safe.length > 80 ? '${safe.substring(0, 80)}…' : safe;
   }

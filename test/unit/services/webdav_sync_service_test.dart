@@ -216,6 +216,264 @@ void main() {
     },
   );
 
+  group('WebDAVSyncService.testConnectionDetailed', () {
+    late WebDAVSyncService service;
+
+    setUp(() {
+      service = WebDAVSyncService.forTesting();
+    });
+
+    tearDown(() {
+      service.httpClientAdapterForTesting = null;
+    });
+
+    test('classifies 200 and 207 PROPFIND responses as success', () async {
+      for (final statusCode in [200, 207]) {
+        String? capturedMethod;
+        String? capturedDepth;
+        service.httpClientAdapterForTesting = _FakeHttpClientAdapter(
+          (options) async {
+            capturedMethod = options.method;
+            capturedDepth = options.headers['Depth']?.toString();
+            return ResponseBody.fromString('', statusCode);
+          },
+        );
+
+        final result = await service.testConnectionDetailed(
+          'https://dav.example.com/dav/',
+          'reader@example.com',
+          'app-secret-pass',
+        );
+
+        expect(result.isSuccess, isTrue);
+        expect(result.errorType, WebDAVConnectionErrorType.none);
+        expect(result.statusCode, statusCode);
+        expect(capturedMethod, 'PROPFIND');
+        expect(capturedDepth, '0');
+        expect(
+          await service.testConnection(
+            'https://dav.example.com/dav/',
+            'reader@example.com',
+            'app-secret-pass',
+          ),
+          isTrue,
+        );
+      }
+    });
+
+    test('classifies HTTP 401/403/404/405/507/500/503/418 accurately',
+        () async {
+      final cases = <(int, WebDAVConnectionErrorType)>[
+        (401, WebDAVConnectionErrorType.authFailed),
+        (403, WebDAVConnectionErrorType.authFailed),
+        (404, WebDAVConnectionErrorType.pathNotFound),
+        (405, WebDAVConnectionErrorType.methodNotAllowed),
+        (507, WebDAVConnectionErrorType.insufficientStorage),
+        (500, WebDAVConnectionErrorType.serverError),
+        (503, WebDAVConnectionErrorType.serverError),
+        (418, WebDAVConnectionErrorType.httpError),
+      ];
+
+      for (final (code, expectedType) in cases) {
+        service.httpClientAdapterForTesting = _FakeHttpClientAdapter(
+          (_) async => ResponseBody.fromString('', code),
+        );
+
+        final result = await service.testConnectionDetailed(
+          'https://dav.example.com/dav/',
+          'reader@example.com',
+          'app-secret-pass',
+        );
+
+        expect(result.isSuccess, isFalse, reason: 'HTTP $code should fail');
+        expect(result.errorType, expectedType, reason: 'HTTP $code');
+        expect(result.statusCode, code, reason: 'HTTP $code');
+        expect(
+          await service.testConnection(
+            'https://dav.example.com/dav/',
+            'reader@example.com',
+            'app-secret-pass',
+          ),
+          isFalse,
+        );
+      }
+    });
+
+    test('classifies Failed host lookup as networkUnreachable', () async {
+      service.httpClientAdapterForTesting = _FakeHttpClientAdapter(
+        (options) async {
+          throw DioException(
+            requestOptions: options,
+            type: DioExceptionType.connectionError,
+            error: const SocketException(
+              "Failed host lookup: 'dav.jianguoyun.com'",
+            ),
+          );
+        },
+      );
+
+      final result = await service.testConnectionDetailed(
+        'https://dav.jianguoyun.com/dav/',
+        'reader@example.com',
+        'app-secret-pass',
+      );
+
+      expect(result.isSuccess, isFalse);
+      expect(result.errorType, WebDAVConnectionErrorType.networkUnreachable);
+      expect(result.statusCode, isNull);
+    });
+
+    test('classifies HandshakeException as tlsCertificateError', () async {
+      service.httpClientAdapterForTesting = _FakeHttpClientAdapter(
+        (options) async {
+          throw DioException(
+            requestOptions: options,
+            type: DioExceptionType.badCertificate,
+            error: const HandshakeException('CERTIFICATE_VERIFY_FAILED'),
+          );
+        },
+      );
+
+      final result = await service.testConnectionDetailed(
+        'https://selfsigned.example.com/dav/',
+        'reader@example.com',
+        'app-secret-pass',
+      );
+
+      expect(result.isSuccess, isFalse);
+      expect(result.errorType, WebDAVConnectionErrorType.tlsCertificateError);
+    });
+
+    test('classifies connection timeout as timeout', () async {
+      service.httpClientAdapterForTesting = _FakeHttpClientAdapter(
+        (options) async {
+          throw DioException(
+            requestOptions: options,
+            type: DioExceptionType.connectionTimeout,
+          );
+        },
+      );
+
+      final result = await service.testConnectionDetailed(
+        'https://slow.example.com/dav/',
+        'reader@example.com',
+        'app-secret-pass',
+      );
+
+      expect(result.isSuccess, isFalse);
+      expect(result.errorType, WebDAVConnectionErrorType.timeout);
+    });
+
+    test(
+        'classifies http:// URL and HTTPS->HTTP downgrade as insecureTransport',
+        () async {
+      final plaintextResult = await service.testConnectionDetailed(
+        'http://insecure.example.com/dav/',
+        'reader@example.com',
+        'app-secret-pass',
+      );
+      expect(
+        plaintextResult.errorType,
+        WebDAVConnectionErrorType.insecureTransport,
+      );
+
+      service.httpClientAdapterForTesting = _FakeHttpClientAdapter(
+        (_) async => ResponseBody.fromString(
+          '',
+          302,
+          headers: {
+            'location': ['http://downgrade.example.com/dav/'],
+          },
+        ),
+      );
+      final downgradeResult = await service.testConnectionDetailed(
+        'https://dav.example.com/dav/',
+        'reader@example.com',
+        'app-secret-pass',
+      );
+      expect(
+        downgradeResult.errorType,
+        WebDAVConnectionErrorType.insecureTransport,
+      );
+    });
+
+    test(
+      'strips Authorization on cross-origin HTTPS redirect and classifies 401 as authFailed',
+      () async {
+        final seenAuthHeaders = <String, String?>{};
+        service.httpClientAdapterForTesting = _FakeHttpClientAdapter(
+          (options) async {
+            final host = options.uri.host;
+            seenAuthHeaders[host] =
+                options.headers['Authorization']?.toString();
+            if (host == 'origin.example.com') {
+              return ResponseBody.fromString(
+                '',
+                302,
+                headers: {
+                  'location': ['https://target.example.com/dav/'],
+                },
+              );
+            }
+            return ResponseBody.fromString('', 401);
+          },
+        );
+
+        final result = await service.testConnectionDetailed(
+          'https://origin.example.com/dav/',
+          'reader@example.com',
+          'super-secret-password',
+        );
+
+        expect(seenAuthHeaders['origin.example.com'], startsWith('Basic '));
+        expect(seenAuthHeaders['target.example.com'], isNull);
+        expect(result.errorType, WebDAVConnectionErrorType.authFailed);
+        expect(result.statusCode, 401);
+      },
+    );
+
+    test(
+      'logs expected failures as sanitized logWarning without leaking URL or credentials',
+      () async {
+        final logService = _RecordingLogService();
+        AppLogger.serviceForTesting = logService;
+        try {
+          service.httpClientAdapterForTesting = _FakeHttpClientAdapter(
+            (options) async {
+              throw Exception(
+                'Unexpected error at https://reader:mySecretPass99@dav.example.com/dav/',
+              );
+            },
+          );
+
+          final result = await service.testConnectionDetailed(
+            'https://dav.example.com/dav/',
+            'reader',
+            'mySecretPass99',
+          );
+
+          expect(result.errorType, WebDAVConnectionErrorType.unknown);
+          final errorLogs = logService.records
+              .where((r) => r.level == UnifiedLogLevel.error)
+              .toList();
+          final warningLogs = logService.records
+              .where((r) => r.level == UnifiedLogLevel.warning)
+              .toList();
+
+          expect(errorLogs, isEmpty);
+          expect(warningLogs, isNotEmpty);
+          final msg = warningLogs.last.message;
+          expect(msg, contains('WebDAV 测试连接失败: unknown'));
+          expect(msg, isNot(contains('mySecretPass99')));
+          expect(msg, isNot(contains('dav.example.com')));
+          expect(msg, isNot(contains('Basic ')));
+        } finally {
+          AppLogger.initialize();
+        }
+      },
+    );
+  });
+
   test('buildBasicAuthHeader correctly encodes credentials', () {
     final header = WebDAVSyncService.buildBasicAuthHeader('user', 'pass');
     expect(header, 'Basic dXNlcjpwYXNz');

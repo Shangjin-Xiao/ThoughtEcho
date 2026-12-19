@@ -4038,6 +4038,47 @@
   "webdavTestConnection": "测试连接",
   "webdavTestSuccess": "连接测试成功！",
   "webdavTestFailed": "无法连接服务器，请检查网络连接、地址或应用密码是否正确",
+  "webdavViewGuide": "查看指南",
+  "webdavRetry": "重试",
+  "webdavTestErrorAuthNutstore": "认证失败（{code}）：坚果云需填写第三方应用专用密码，不能使用主登录密码",
+  "@webdavTestErrorAuthNutstore": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorAuth": "认证失败（{code}）：请检查账号和第三方应用专用密码是否正确",
+  "@webdavTestErrorAuth": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorNotFound": "服务器路径不存在（404），请检查 WebDAV 目录地址是否正确",
+  "webdavTestErrorMethodNotAllowed": "当前地址不支持 WebDAV 访问（405），请确认填写的是 WebDAV 专用地址",
+  "webdavTestErrorInsufficientStorage": "云端网盘存储空间不足（507），并非账号密码错误，请清理网盘空间后重试",
+  "webdavTestErrorServer": "云端服务暂时异常（{code}），并非本地密码错误，请稍后重试",
+  "@webdavTestErrorServer": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorHttp": "服务器返回异常状态（{code}），请检查服务器配置后重试",
+  "@webdavTestErrorHttp": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorNetwork": "无法连接到服务器，请检查网络连接、域名拼写或代理设置",
+  "webdavTestErrorTimeout": "连接服务器超时，请检查网络稳定性后重试",
+  "webdavTestErrorTls": "HTTPS 证书校验失败，请检查服务器证书或系统时间是否正确",
+  "webdavTestErrorHttpsRequired": "为保护账号凭据，仅支持 HTTPS 安全连接（不允许跳转到明文 HTTP）",
   "webdavAutoSyncLaunch": "打开或回前台时自动同步",
   "webdavAutoSyncLaunchSubtitle": "打开应用或从后台切回前台时，自动与云端合并最新内容",
   "webdavAutoSyncChange": "修改笔记后自动后台同步",
