@@ -1,5 +1,85 @@
 part of 'session_history_page.dart';
 
+sealed class _SessionHistoryListItem {
+  const _SessionHistoryListItem();
+}
+
+final class _SessionGroupHeaderItem extends _SessionHistoryListItem {
+  const _SessionGroupHeaderItem({
+    required this.title,
+    required this.count,
+  });
+
+  final String title;
+  final int count;
+}
+
+final class _SessionCardItem extends _SessionHistoryListItem {
+  const _SessionCardItem(this.session);
+
+  final ChatSession session;
+}
+
+/// 仅监听单张卡片自身的选中状态变化，避免点选时重绘其它未变化卡片。
+class _SessionSelectionListener extends StatefulWidget {
+  const _SessionSelectionListener({
+    required this.selectedIdsListenable,
+    required this.sessionId,
+    required this.builder,
+    required this.child,
+  });
+
+  final ValueNotifier<Set<String>> selectedIdsListenable;
+  final String sessionId;
+  final Widget Function(BuildContext context, bool isSelected, Widget child)
+      builder;
+  final Widget child;
+
+  @override
+  State<_SessionSelectionListener> createState() =>
+      _SessionSelectionListenerState();
+}
+
+class _SessionSelectionListenerState extends State<_SessionSelectionListener> {
+  late bool _isSelected;
+
+  @override
+  void initState() {
+    super.initState();
+    _isSelected = widget.selectedIdsListenable.value.contains(widget.sessionId);
+    widget.selectedIdsListenable.addListener(_handleSelectionChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SessionSelectionListener oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedIdsListenable != widget.selectedIdsListenable) {
+      oldWidget.selectedIdsListenable.removeListener(_handleSelectionChanged);
+      widget.selectedIdsListenable.addListener(_handleSelectionChanged);
+    }
+    _isSelected = widget.selectedIdsListenable.value.contains(widget.sessionId);
+  }
+
+  @override
+  void dispose() {
+    widget.selectedIdsListenable.removeListener(_handleSelectionChanged);
+    super.dispose();
+  }
+
+  void _handleSelectionChanged() {
+    final nextSelected =
+        widget.selectedIdsListenable.value.contains(widget.sessionId);
+    if (nextSelected != _isSelected) {
+      setState(() => _isSelected = nextSelected);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return widget.builder(context, _isSelected, widget.child);
+  }
+}
+
 extension _SessionHistoryPageContent on _SessionHistoryPageState {
   Widget _buildEmptyState(ThemeData theme, AppLocalizations l10n) =>
       AppEmptyView(text: l10n.noChats);
@@ -36,27 +116,35 @@ extension _SessionHistoryPageContent on _SessionHistoryPageState {
     List<ChatSessionSearchResult> results,
     ThemeData theme,
     AppLocalizations l10n,
-  ) =>
-      Scrollbar(
+  ) {
+    final shapeTokens = AppShapeTokens.of(context);
+    final semanticColors = AppSemanticColors.of(context);
+    final now = DateTime.now();
+
+    return Scrollbar(
+      controller: _scrollController,
+      child: ListView.builder(
         controller: _scrollController,
-        child: ListView.builder(
-          controller: _scrollController,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          itemCount: results.length,
-          itemBuilder: (context, index) {
-            final result = results[index];
-            return _buildSessionCard(
-              context: context,
-              session: result.session,
-              snippet: result.snippet,
-              snippetMatchStart: result.matchStart,
-              snippetMatchEnd: result.matchEnd,
-              theme: theme,
-              l10n: l10n,
-            );
-          },
-        ),
-      );
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        itemCount: results.length,
+        itemBuilder: (context, index) {
+          final result = results[index];
+          return _buildSessionCard(
+            context: context,
+            session: result.session,
+            snippet: result.snippet,
+            snippetMatchStart: result.matchStart,
+            snippetMatchEnd: result.matchEnd,
+            theme: theme,
+            l10n: l10n,
+            shapeTokens: shapeTokens,
+            semanticColors: semanticColors,
+            now: now,
+          );
+        },
+      ),
+    );
+  }
 
   Widget _buildGroupedSessionsList(
     BuildContext context,
@@ -64,71 +152,77 @@ extension _SessionHistoryPageContent on _SessionHistoryPageState {
     ThemeData theme,
     AppLocalizations l10n,
   ) {
-    final groups = _groupSessionsByDate(sessions, l10n);
-    final groupOrder = [
-      l10n.sessionGroupToday,
-      l10n.sessionGroupYesterday,
-      l10n.sessionGroupThisWeek,
-      l10n.sessionGroupEarlier,
-    ];
+    final shapeTokens = AppShapeTokens.of(context);
+    final semanticColors = AppSemanticColors.of(context);
+    final now = DateTime.now();
+    final items = _getGroupedListItems(context, sessions, l10n, now: now);
+
     return Scrollbar(
       controller: _scrollController,
       child: ListView.builder(
         controller: _scrollController,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        itemCount: groupOrder.length,
+        itemCount: items.length,
         itemBuilder: (context, index) {
-          final groupKey = groupOrder[index];
-          final groupSessions = groups[groupKey];
-          if (groupSessions == null || groupSessions.isEmpty) {
-            return const SizedBox.shrink();
-          }
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 14, 4, 8),
-                child: Row(
-                  children: [
-                    Text(
-                      groupKey,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(
-                          AppShapeTokens.of(context).buttonRadius * 0.4,
-                        ),
-                      ),
-                      child: Text(
-                        '${groupSessions.length}',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+          return switch (items[index]) {
+            _SessionGroupHeaderItem(:final title, :final count) =>
+              _buildGroupHeader(
+                title: title,
+                count: count,
+                theme: theme,
+                shapeTokens: shapeTokens,
               ),
-              for (final session in groupSessions)
-                _buildSessionCard(
-                  context: context,
-                  session: session,
-                  snippet: _lastMessageSnippets[session.id] ?? '',
-                  theme: theme,
-                  l10n: l10n,
-                ),
-            ],
-          );
+            _SessionCardItem(:final session) => _buildSessionCard(
+                context: context,
+                session: session,
+                snippet: _lastMessageSnippets[session.id] ?? '',
+                theme: theme,
+                l10n: l10n,
+                shapeTokens: shapeTokens,
+                semanticColors: semanticColors,
+                now: now,
+              ),
+          };
         },
+      ),
+    );
+  }
+
+  Widget _buildGroupHeader({
+    required String title,
+    required int count,
+    required ThemeData theme,
+    required AppShapeTokens shapeTokens,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 14, 4, 8),
+      child: Row(
+        children: [
+          Text(
+            title,
+            style: theme.textTheme.labelMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(
+                shapeTokens.buttonRadius * 0.4,
+              ),
+            ),
+            child: Text(
+              '$count',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -139,21 +233,172 @@ extension _SessionHistoryPageContent on _SessionHistoryPageState {
     required String snippet,
     required ThemeData theme,
     required AppLocalizations l10n,
+    required AppShapeTokens shapeTokens,
+    required AppSemanticColors semanticColors,
+    required DateTime now,
     int snippetMatchStart = -1,
     int snippetMatchEnd = -1,
   }) {
-    final cardRadius = AppShapeTokens.of(context).cardRadius;
-    final isSelected = _selectedSessionIds.contains(session.id);
+    final cardRadius = shapeTokens.cardRadius;
     final isCurrent = session.id == widget.currentSessionId;
     final messageCount = _messageCounts[session.id] ?? 0;
     final displayTitle = _resolveSessionTitle(session, l10n);
     final title = displayTitle.length > 50
         ? '${displayTitle.substring(0, 50)}...'
         : displayTitle;
-    final updated = TimeUtils.formatElapsedRelativeTimeLocalized(
-      context,
+    final updated = TimeUtils.formatElapsedRelativeTimeWithL10n(
+      l10n,
       session.lastActiveAt,
+      now: now,
     );
+
+    final cardContent = Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              if (session.isPinned) ...[
+                Icon(
+                  Icons.push_pin_rounded,
+                  size: 14,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 4),
+              ],
+              Expanded(
+                child: _buildHighlightedText(
+                  text: title,
+                  query: _searchQuery,
+                  baseStyle: theme.textTheme.titleSmall ?? const TextStyle(),
+                  theme: theme,
+                  useBackground: false,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 7,
+                  vertical: 3,
+                ),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(
+                    shapeTokens.buttonRadius * 0.4,
+                  ),
+                ),
+                child: Text(
+                  l10n.messageCountLabel(messageCount),
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (snippet.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            (snippetMatchStart >= 0 && snippetMatchEnd > snippetMatchStart)
+                ? _buildHighlightedTextByRange(
+                    text: snippet,
+                    matchStart: snippetMatchStart,
+                    matchEnd: snippetMatchEnd,
+                    baseStyle: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ) ??
+                        TextStyle(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                    theme: theme,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  )
+                : _buildHighlightedText(
+                    text: snippet,
+                    query: _searchQuery,
+                    baseStyle: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ) ??
+                        TextStyle(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                    theme: theme,
+                    useBackground: true,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+          ],
+          const SizedBox(height: 6),
+          Text(
+            updated,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+
+    Widget buildCardSurface(bool isSelected, Widget content) {
+      return AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? theme.colorScheme.primaryContainer.withValues(alpha: 0.45)
+              : (isCurrent
+                  ? theme.colorScheme.primaryContainer.withValues(alpha: 0.3)
+                  : theme.colorScheme.surfaceContainerHigh),
+          border: Border.all(
+            color: isSelected
+                ? theme.colorScheme.primary
+                : (isCurrent
+                    ? theme.colorScheme.primary.withValues(alpha: 0.5)
+                    : Colors.transparent),
+            width: isSelected || isCurrent ? 1.5 : 1,
+          ),
+          borderRadius: BorderRadius.circular(cardRadius),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: _isMultiSelectMode
+                ? () => _toggleSessionSelection(session.id)
+                : (isCurrent ? null : () => widget.onSelect(session.id)),
+            onLongPress: _isMultiSelectMode
+                ? () => _toggleSessionSelection(session.id)
+                : () => _enterMultiSelectMode(initialSelectedId: session.id),
+            borderRadius: BorderRadius.circular(cardRadius),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (_isMultiSelectMode) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(right: 12),
+                      child: Icon(
+                        isSelected
+                            ? Icons.check_circle_rounded
+                            : Icons.radio_button_unchecked_rounded,
+                        size: 22,
+                        color: isSelected
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurfaceVariant
+                                .withValues(alpha: 0.6),
+                      ),
+                    ),
+                  ],
+                  content,
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
@@ -175,10 +420,10 @@ extension _SessionHistoryPageContent on _SessionHistoryPageState {
                   }
                 },
                 backgroundColor: session.isPinned
-                    ? AppSemanticColors.of(context).warningContainer
+                    ? semanticColors.warningContainer
                     : theme.colorScheme.primary,
                 foregroundColor: session.isPinned
-                    ? AppSemanticColors.of(context).onWarningContainer
+                    ? semanticColors.onWarningContainer
                     : theme.colorScheme.onPrimary,
                 icon: session.isPinned
                     ? Icons.push_pin_outlined
@@ -206,166 +451,15 @@ extension _SessionHistoryPageContent on _SessionHistoryPageState {
               ),
             ],
           ),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            decoration: BoxDecoration(
-              color: isSelected
-                  ? theme.colorScheme.primaryContainer.withValues(alpha: 0.45)
-                  : (isCurrent
-                      ? theme.colorScheme.primaryContainer
-                          .withValues(alpha: 0.3)
-                      : theme.colorScheme.surfaceContainerHigh),
-              border: Border.all(
-                color: isSelected
-                    ? theme.colorScheme.primary
-                    : (isCurrent
-                        ? theme.colorScheme.primary.withValues(alpha: 0.5)
-                        : Colors.transparent),
-                width: isSelected || isCurrent ? 1.5 : 1,
-              ),
-              borderRadius: BorderRadius.circular(cardRadius),
-            ),
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: _isMultiSelectMode
-                    ? () => _toggleSessionSelection(session.id)
-                    : (isCurrent ? null : () => widget.onSelect(session.id)),
-                onLongPress: _isMultiSelectMode
-                    ? () => _toggleSessionSelection(session.id)
-                    : () =>
-                        _enterMultiSelectMode(initialSelectedId: session.id),
-                borderRadius: BorderRadius.circular(cardRadius),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      if (_isMultiSelectMode) ...[
-                        Padding(
-                          padding: const EdgeInsets.only(right: 12),
-                          child: Icon(
-                            isSelected
-                                ? Icons.check_circle_rounded
-                                : Icons.radio_button_unchecked_rounded,
-                            size: 22,
-                            color: isSelected
-                                ? theme.colorScheme.primary
-                                : theme.colorScheme.onSurfaceVariant
-                                    .withValues(alpha: 0.6),
-                          ),
-                        ),
-                      ],
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                if (session.isPinned) ...[
-                                  Icon(
-                                    Icons.push_pin_rounded,
-                                    size: 14,
-                                    color: theme.colorScheme.primary,
-                                  ),
-                                  const SizedBox(width: 4),
-                                ],
-                                Expanded(
-                                  child: _buildHighlightedText(
-                                    text: title,
-                                    query: _searchQuery,
-                                    baseStyle:
-                                        theme.textTheme.bodyMedium?.copyWith(
-                                              fontWeight: FontWeight.w600,
-                                            ) ??
-                                            const TextStyle(
-                                                fontWeight: FontWeight.w600),
-                                    theme: theme,
-                                    useBackground: false,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: theme.colorScheme.primary
-                                        .withValues(alpha: 0.12),
-                                    borderRadius: BorderRadius.circular(
-                                      AppShapeTokens.of(context).buttonRadius *
-                                          0.4,
-                                    ),
-                                  ),
-                                  child: Text(
-                                    l10n.messageCountLabel(messageCount),
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: theme.colorScheme.primary,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            if (snippet.isNotEmpty) ...[
-                              const SizedBox(height: 6),
-                              (snippetMatchStart >= 0 &&
-                                      snippetMatchEnd > snippetMatchStart)
-                                  ? _buildHighlightedTextByRange(
-                                      text: snippet,
-                                      matchStart: snippetMatchStart,
-                                      matchEnd: snippetMatchEnd,
-                                      baseStyle:
-                                          theme.textTheme.bodySmall?.copyWith(
-                                                color: theme.colorScheme
-                                                    .onSurfaceVariant,
-                                              ) ??
-                                              TextStyle(
-                                                color: theme.colorScheme
-                                                    .onSurfaceVariant,
-                                              ),
-                                      theme: theme,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                    )
-                                  : _buildHighlightedText(
-                                      text: snippet,
-                                      query: _searchQuery,
-                                      baseStyle:
-                                          theme.textTheme.bodySmall?.copyWith(
-                                                color: theme.colorScheme
-                                                    .onSurfaceVariant,
-                                              ) ??
-                                              TextStyle(
-                                                color: theme.colorScheme
-                                                    .onSurfaceVariant,
-                                              ),
-                                      theme: theme,
-                                      useBackground: true,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                            ],
-                            const SizedBox(height: 6),
-                            Text(
-                              updated,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
+          child: _isMultiSelectMode
+              ? _SessionSelectionListener(
+                  selectedIdsListenable: _selectedSessionIdsNotifier,
+                  sessionId: session.id,
+                  child: cardContent,
+                  builder: (_, isSelected, content) =>
+                      buildCardSurface(isSelected, content),
+                )
+              : buildCardSurface(false, cardContent),
         ),
       ),
     );
