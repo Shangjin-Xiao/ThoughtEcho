@@ -62,7 +62,25 @@ part 'note_editor/editor_map_picker.dart';
 part 'note_editor/editor_metadata_ai_section.dart';
 part 'note_editor/editor_ai_features.dart';
 
+/// 富文本初始化策略枚举（用于阈值分流决策与单元测试验证）
+@visibleForTesting
+enum RichTextInitStrategy {
+  direct,
+  isolate,
+  chunked,
+  plainTextFallback,
+}
+
 class NoteFullEditorPage extends StatefulWidget {
+  /// 富文本后台 Isolate 解码阈值（UTF-16 码元）。
+  ///
+  /// 256K 字符对应中文富文本约 435 KB UTF-8，主线程单次解码耗时位于 60fps
+  /// 16.67ms 帧预算内；超过该阈值时统一下沉至后台 Isolate 解码与校验。
+  static const int isolateDecodeCharThreshold = 256 * 1024;
+
+  /// 超大富文本分段加载阈值（UTF-16 码元，保持 10M 不变）
+  static const int chunkedLoadCharThreshold = 10 * 1024 * 1024;
+
   final String initialContent;
   final Quote? initialQuote;
   final List<NoteTag>? allTags;
@@ -82,6 +100,72 @@ class NoteFullEditorPage extends StatefulWidget {
   /// 测试辅助：在草稿异步序列化阶段挂起，用于验证并发编辑与撤销竞态
   @visibleForTesting
   static Future<void> Function()? debugOnDraftSerializeHook;
+
+  /// 测试辅助：在后台 Isolate 解码前挂起，用于验证加载窗口期早输入与提前退出
+  @visibleForTesting
+  static Future<void> Function()? debugBeforeIsolateParseHook;
+
+  /// 根据富文本内容长度与内存压力等级选择初始化策略
+  @visibleForTesting
+  static RichTextInitStrategy selectRichTextInitStrategy({
+    required int contentLength,
+    required int memoryPressure,
+  }) {
+    if (memoryPressure >= 3) {
+      return RichTextInitStrategy.plainTextFallback;
+    }
+    if (contentLength > chunkedLoadCharThreshold) {
+      return RichTextInitStrategy.chunked;
+    }
+    if (contentLength > isolateDecodeCharThreshold || memoryPressure >= 2) {
+      return RichTextInitStrategy.isolate;
+    }
+    return RichTextInitStrategy.direct;
+  }
+
+  /// 单次解码并校验 Quill Delta JSON 结构，供主线程与后台 Isolate 共用。
+  ///
+  /// 仅执行一次 JSON 解码并在解码后直接校验结构；空白、非法 JSON 或畸形节点
+  /// 统一抛出 [FormatException]。
+  @visibleForTesting
+  static dynamic parseAndValidateDeltaJson(
+    String deltaContent, {
+    dynamic Function(String source)? decoder,
+  }) {
+    if (deltaContent.trim().isEmpty) {
+      throw const FormatException('Delta格式无效');
+    }
+
+    final decoded = (decoder ?? jsonDecode)(deltaContent);
+    if (!_isValidDeltaJson(decoded)) {
+      throw const FormatException('Delta JSON结构无效');
+    }
+    return decoded;
+  }
+
+  /// 验证 Delta JSON 结构的有效性
+  static bool _isValidDeltaJson(dynamic deltaJson) {
+    try {
+      if (deltaJson is List) {
+        // 验证Delta操作数组
+        for (final op in deltaJson) {
+          if (op is! Map<String, dynamic>) return false;
+          if (!op.containsKey('insert') &&
+              !op.containsKey('retain') &&
+              !op.containsKey('delete')) {
+            return false;
+          }
+        }
+        return true;
+      } else if (deltaJson is Map<String, dynamic>) {
+        // 验证Document格式（保留既有判定，交由下游 Document.fromJson 统一捕获回退）
+        return deltaJson.containsKey('ops') && deltaJson['ops'] is List;
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
 
   const NoteFullEditorPage({
     super.key,
@@ -131,9 +215,9 @@ class _NoteFullEditorPageState extends State<NoteFullEditorPage> {
     setState(fn);
   }
 
-  /// 在Isolate中解析JSON
+  /// 在Isolate中单次解码并校验Delta JSON
   static dynamic _parseJsonInIsolate(String jsonString) {
-    return jsonDecode(jsonString);
+    return NoteFullEditorPage.parseAndValidateDeltaJson(jsonString);
   }
 
   /// 在Isolate中编码JSON
