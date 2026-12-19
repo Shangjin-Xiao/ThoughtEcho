@@ -12,12 +12,42 @@ import 'package:thoughtecho/pages/trash_page.dart';
 import 'package:thoughtecho/services/database_service.dart';
 import 'package:thoughtecho/services/settings_service.dart';
 import 'package:thoughtecho/widgets/quote_item_widget.dart';
+import 'package:thoughtecho/widgets/trash_quote_card.dart';
 
 import '../../test_harness.dart';
 
-class _FakeSettingsService extends ChangeNotifier implements SettingsService {
+class _DirtyDeletedAtQuote extends Quote {
+  _DirtyDeletedAtQuote({
+    super.id,
+    required super.content,
+    required super.date,
+    required String? rawDeletedAt,
+  })  : _rawDeletedAt = rawDeletedAt,
+        super(isDeleted: true);
+
+  final String? _rawDeletedAt;
+
   @override
-  int get trashRetentionDays => 30;
+  String? get deletedAt => _rawDeletedAt;
+}
+
+class _FakeSettingsService extends ChangeNotifier implements SettingsService {
+  _FakeSettingsService({int trashRetentionDays = 30})
+      : _trashRetentionDays = trashRetentionDays;
+
+  int _trashRetentionDays;
+
+  @override
+  int get trashRetentionDays => _trashRetentionDays;
+
+  void setRetentionDaysForTest(int days) {
+    _trashRetentionDays = days;
+    notifyListeners();
+  }
+
+  void notifyUnrelatedChange() {
+    notifyListeners();
+  }
 
   @override
   bool get prioritizeBoldContentInCollapse => false;
@@ -102,22 +132,30 @@ class _FakeBatchTrashDb extends ChangeNotifier implements DatabaseService {
 Widget _wrapTrashPage({
   required DatabaseService db,
   required SettingsService settings,
+  Locale locale = const Locale('zh'),
+  ValueChanged<String?>? onCardBuiltForTest,
+  VoidCallback? onListViewBuiltForTest,
+  ValueChanged<String?>? onDateFormatEvaluatedForTest,
 }) {
   return MultiProvider(
     providers: [
       ChangeNotifierProvider<DatabaseService>.value(value: db),
       ChangeNotifierProvider<SettingsService>.value(value: settings),
     ],
-    child: const MaterialApp(
-      locale: Locale('zh'),
-      localizationsDelegates: [
+    child: MaterialApp(
+      locale: locale,
+      localizationsDelegates: const [
         AppLocalizations.delegate,
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
       supportedLocales: AppLocalizations.supportedLocales,
-      home: TrashPage(),
+      home: TrashPage(
+        onCardBuiltForTest: onCardBuiltForTest,
+        onListViewBuiltForTest: onListViewBuiltForTest,
+        onDateFormatEvaluatedForTest: onDateFormatEvaluatedForTest,
+      ),
     ),
   );
 }
@@ -364,5 +402,319 @@ void main() {
       find.byKey(const ValueKey('trash_selection_count_text')),
       findsNothing,
     );
+  });
+
+  testWidgets(
+      'toggling a single card in multi-select only rebuilds that card and skips date reformatting',
+      (tester) async {
+    final now = DateTime.now().toUtc();
+    final db = _FakeBatchTrashDb([
+      Quote(
+        id: 'q1',
+        content: '回收站卡片一',
+        date: now.toIso8601String(),
+        isDeleted: true,
+        deletedAt: now.toIso8601String(),
+      ),
+      Quote(
+        id: 'q2',
+        content: '回收站卡片二',
+        date: now.toIso8601String(),
+        isDeleted: true,
+        deletedAt: now.subtract(const Duration(days: 3)).toIso8601String(),
+      ),
+      Quote(
+        id: 'q3',
+        content: '回收站卡片三',
+        date: now.toIso8601String(),
+        isDeleted: true,
+        deletedAt: now.subtract(const Duration(days: 10)).toIso8601String(),
+      ),
+    ]);
+    final settings = _FakeSettingsService();
+    final cardBuildCounts = <String?, int>{};
+    var listViewBuildCount = 0;
+    var dateFormatEvalCount = 0;
+
+    await tester.pumpWidget(
+      _wrapTrashPage(
+        db: db,
+        settings: settings,
+        onCardBuiltForTest: (id) {
+          cardBuildCounts[id] = (cardBuildCounts[id] ?? 0) + 1;
+        },
+        onListViewBuiltForTest: () {
+          listViewBuildCount++;
+        },
+        onDateFormatEvaluatedForTest: (_) {
+          dateFormatEvalCount++;
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(dateFormatEvalCount, 3);
+
+    // 进入多选模式：ListView 不重建，日期不重新格式化
+    listViewBuildCount = 0;
+    dateFormatEvalCount = 0;
+    await tester.tap(find.byKey(const ValueKey('trash_select_mode_button')));
+    await tester.pumpAndSettle();
+
+    expect(listViewBuildCount, 0);
+    expect(dateFormatEvalCount, 0);
+
+    // 清零计数后，勾选第 1 张卡片：仅 q1 重建 1 次，q2/q3 重建 0 次，日期格式化 0 次
+    cardBuildCounts.clear();
+    listViewBuildCount = 0;
+    dateFormatEvalCount = 0;
+
+    await tester.tap(find.byType(TrashQuoteCard).first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('已选 1 项'), findsOneWidget);
+    expect(cardBuildCounts['q1'], 1);
+    expect(cardBuildCounts['q2'] ?? 0, 0);
+    expect(cardBuildCounts['q3'] ?? 0, 0);
+    expect(listViewBuildCount, 0);
+    expect(dateFormatEvalCount, 0);
+
+    // 取消勾选第 1 张卡片：仍然仅 q1 重建 1 次
+    cardBuildCounts.clear();
+    await tester.tap(find.byType(TrashQuoteCard).first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('已选 0 项'), findsOneWidget);
+    expect(cardBuildCounts['q1'], 1);
+    expect(cardBuildCounts['q2'] ?? 0, 0);
+    expect(cardBuildCounts['q3'] ?? 0, 0);
+    expect(listViewBuildCount, 0);
+    expect(dateFormatEvalCount, 0);
+  });
+
+  testWidgets(
+      'unrelated SettingsService notifications do not rebuild TrashPage list or cards, while trashRetentionDays updates remaining days',
+      (tester) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    final db = _FakeBatchTrashDb([
+      Quote(
+        id: 'q1',
+        content: '设置订阅测试卡片一',
+        date: now,
+        isDeleted: true,
+        deletedAt: now,
+      ),
+      Quote(
+        id: 'q2',
+        content: '设置订阅测试卡片二',
+        date: now,
+        isDeleted: true,
+        deletedAt: now,
+      ),
+    ]);
+    final settings = _FakeSettingsService(trashRetentionDays: 30);
+    final cardBuildCounts = <String?, int>{};
+    var listViewBuildCount = 0;
+    var dateFormatEvalCount = 0;
+
+    await tester.pumpWidget(
+      _wrapTrashPage(
+        db: db,
+        settings: settings,
+        onCardBuiltForTest: (id) {
+          cardBuildCounts[id] = (cardBuildCounts[id] ?? 0) + 1;
+        },
+        onListViewBuiltForTest: () {
+          listViewBuildCount++;
+        },
+        onDateFormatEvaluatedForTest: (_) {
+          dateFormatEvalCount++;
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('剩余 30 天'), findsNWidgets(2));
+
+    // 无关设置通知：ListView、卡片、日期格式化均不触发
+    cardBuildCounts.clear();
+    listViewBuildCount = 0;
+    dateFormatEvalCount = 0;
+
+    settings.notifyUnrelatedChange();
+    await tester.pumpAndSettle();
+
+    expect(listViewBuildCount, 0);
+    expect(cardBuildCounts, isEmpty);
+    expect(dateFormatEvalCount, 0);
+
+    // 实际变更 trashRetentionDays (30 -> 7)：所有可见卡片剩余天数刷新
+    settings.setRetentionDaysForTest(7);
+    await tester.pumpAndSettle();
+
+    expect(find.text('剩余 7 天'), findsNWidgets(2));
+    expect(find.text('剩余 30 天'), findsNothing);
+    expect(dateFormatEvalCount, 2);
+  });
+
+  testWidgets(
+      'entering and exiting multi-select keeps ListView intact and toggles bottom spacer height',
+      (tester) async {
+    final db = _FakeBatchTrashDb(sampleQuotes());
+    final settings = _FakeSettingsService();
+    var listViewBuildCount = 0;
+
+    await tester.pumpWidget(
+      _wrapTrashPage(
+        db: db,
+        settings: settings,
+        onListViewBuiltForTest: () {
+          listViewBuildCount++;
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final listViewElementBefore = tester.element(find.byType(ListView));
+    final spacerFinder = find.byKey(const ValueKey('trash_list_bottom_spacer'));
+    expect(tester.widget<SizedBox>(spacerFinder).height, 32);
+
+    listViewBuildCount = 0;
+    await tester.tap(find.byKey(const ValueKey('trash_select_mode_button')));
+    await tester.pumpAndSettle();
+
+    expect(listViewBuildCount, 0);
+    expect(
+      identical(listViewElementBefore, tester.element(find.byType(ListView))),
+      isTrue,
+    );
+    expect(tester.widget<SizedBox>(spacerFinder).height, 116);
+
+    await tester
+        .tap(find.byKey(const ValueKey('trash_selection_cancel_button')));
+    await tester.pumpAndSettle();
+
+    expect(listViewBuildCount, 0);
+    expect(
+      identical(listViewElementBefore, tester.element(find.byType(ListView))),
+      isTrue,
+    );
+    expect(tester.widget<SizedBox>(spacerFinder).height, 32);
+  });
+
+  testWidgets('locale change invalidates formatted date cache', (tester) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    final db = _FakeBatchTrashDb([
+      Quote(
+        id: 'q1',
+        content: '语言切换测试卡片',
+        date: now,
+        isDeleted: true,
+        deletedAt: now,
+      ),
+    ]);
+    final settings = _FakeSettingsService(trashRetentionDays: 30);
+    var dateFormatEvalCount = 0;
+
+    await tester.pumpWidget(
+      _wrapTrashPage(
+        db: db,
+        settings: settings,
+        locale: const Locale('zh'),
+        onDateFormatEvaluatedForTest: (_) {
+          dateFormatEvalCount++;
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('剩余 30 天'), findsOneWidget);
+    expect(dateFormatEvalCount, 1);
+
+    await tester.pumpWidget(
+      _wrapTrashPage(
+        db: db,
+        settings: settings,
+        locale: const Locale('en'),
+        onDateFormatEvaluatedForTest: (_) {
+          dateFormatEvalCount++;
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(dateFormatEvalCount, 2);
+    expect(find.text('剩余 30 天'), findsNothing);
+    expect(find.textContaining('30'), findsWidgets);
+  });
+
+  testWidgets(
+      'handles null/empty IDs and invalid deletedAt safely across multi-select and dispose',
+      (tester) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    final db = _FakeBatchTrashDb([
+      _DirtyDeletedAtQuote(
+        id: null,
+        content: '空ID脏数据卡片',
+        date: now,
+        rawDeletedAt: 'not-a-valid-timestamp',
+      ),
+      _DirtyDeletedAtQuote(
+        id: '',
+        content: '空字符串ID脏数据卡片',
+        date: now,
+        rawDeletedAt: null,
+      ),
+      Quote(
+        id: 'valid-1',
+        content: '正常回收站卡片',
+        date: now,
+        isDeleted: true,
+        deletedAt: now,
+      ),
+    ]);
+    final settings = _FakeSettingsService(trashRetentionDays: 30);
+
+    await tester.pumpWidget(_wrapTrashPage(db: db, settings: settings));
+    await tester.pumpAndSettle();
+
+    final context = tester.element(find.byType(TrashPage));
+    final l10n = AppLocalizations.of(context);
+
+    // 降级文案正常渲染（deletedAt '-' 与默认保留天数）
+    expect(find.text(l10n.deletedAt('-')), findsNWidgets(2));
+    expect(find.text(l10n.trashRemainingDays(30)), findsNWidgets(3));
+
+    // 长按空 ID 卡片不会进入多选
+    await tester.longPress(find.text('空ID脏数据卡片'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('trash_selection_count_text')),
+      findsNothing,
+    );
+
+    // 通过工具栏进入多选模式
+    await tester.tap(find.byKey(const ValueKey('trash_select_mode_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 0 项'), findsOneWidget);
+
+    // 点击空 ID / 空字符串 ID 卡片不可被误勾选
+    await tester.tap(find.byType(TrashQuoteCard).at(0));
+    await tester.tap(find.byType(TrashQuoteCard).at(1));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 0 项'), findsOneWidget);
+
+    // 全选仅选中有效 ID (valid-1)
+    await tester
+        .tap(find.byKey(const ValueKey('trash_selection_toggle_all_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1 项'), findsOneWidget);
+
+    // 退出多选并卸载页面，验证无监听器泄漏或异常
+    await tester
+        .tap(find.byKey(const ValueKey('trash_selection_cancel_button')));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
   });
 }

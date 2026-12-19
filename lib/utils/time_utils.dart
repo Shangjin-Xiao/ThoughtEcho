@@ -143,11 +143,27 @@ class TimeUtils {
   /// - 往年：yyyy-MM-dd HH:mm
   static String formatRelativeDateTimeLocalized(
       BuildContext context, DateTime dateTime) {
-    final l10n = AppLocalizations.of(context);
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
+    return formatRelativeDateTimeWithL10n(
+      AppLocalizations.of(context),
+      dateTime,
+      localeName: Localizations.localeOf(context).toString(),
+    );
+  }
+
+  /// 同 [formatRelativeDateTimeLocalized]，但直接接收 [AppLocalizations]、
+  /// [localeName]、基准时间 [now] 与可复用的 [weekdayTimeFormat]，
+  /// 避免列表批量构建时逐卡重复查找 InheritedWidget、系统时钟与实例化 [DateFormat]。
+  static String formatRelativeDateTimeWithL10n(
+    AppLocalizations l10n,
+    DateTime dateTime, {
+    required String localeName,
+    DateTime? now,
+    DateFormat? weekdayTimeFormat,
+  }) {
+    final reference = now ?? DateTime.now();
+    final today = DateTime(reference.year, reference.month, reference.day);
     final yesterday = today.subtract(const Duration(days: 1));
-    final weekAgo = now.subtract(const Duration(days: 7));
+    final weekAgo = reference.subtract(const Duration(days: 7));
     final dateOnly = DateTime(dateTime.year, dateTime.month, dateTime.day);
 
     if (dateOnly == today) {
@@ -155,9 +171,10 @@ class TimeUtils {
     } else if (dateOnly == yesterday) {
       return '${l10n.timeYesterday} ${formatQuoteTime(dateTime)}';
     } else if (dateTime.isAfter(weekAgo)) {
-      final locale = Localizations.localeOf(context).toString();
-      return DateFormat('EEE HH:mm', locale).format(dateTime);
-    } else if (dateTime.year == now.year) {
+      final formatter =
+          weekdayTimeFormat ?? DateFormat('EEE HH:mm', localeName);
+      return formatter.format(dateTime);
+    } else if (dateTime.year == reference.year) {
       // Optimized: Avoid DateFormat instantiation for fixed patterns
       return '${_twoDigits(dateTime.month)}-${_twoDigits(dateTime.day)} ${formatQuoteTime(dateTime)}';
     } else {
