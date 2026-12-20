@@ -4038,6 +4038,47 @@
   "webdavTestConnection": "測試連線",
   "webdavTestSuccess": "連線測試成功！",
   "webdavTestFailed": "無法連線伺服器，請檢查網路連線、地址或應用密碼是否正確",
+  "webdavViewGuide": "檢視指南",
+  "webdavRetry": "重試",
+  "webdavTestErrorAuthNutstore": "認證失敗（{code}）：堅果雲需填寫第三方應用專用密碼，不能使用主登入密碼",
+  "@webdavTestErrorAuthNutstore": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorAuth": "認證失敗（{code}）：請檢查帳號和第三方應用專用密碼是否正確",
+  "@webdavTestErrorAuth": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorNotFound": "伺服器路徑不存在（404），請檢查 WebDAV 目錄地址是否正確",
+  "webdavTestErrorMethodNotAllowed": "目前地址不支援 WebDAV 存取（405），請確認填寫的是 WebDAV 專用地址",
+  "webdavTestErrorInsufficientStorage": "雲端網盤儲存空間不足（507），並非帳號密碼錯誤，請清理網盤空間後重試",
+  "webdavTestErrorServer": "雲端服務暫時異常（{code}），並非本地密碼錯誤，請稍後重試",
+  "@webdavTestErrorServer": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorHttp": "伺服器返回異常狀態（{code}），請檢查伺服器設定後重試",
+  "@webdavTestErrorHttp": {
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "webdavTestErrorNetwork": "無法連線到伺服器，請檢查網路連線、網域拼寫或代理設定",
+  "webdavTestErrorTimeout": "連線伺服器逾時，請檢查網路穩定性後重試",
+  "webdavTestErrorTls": "HTTPS 憑證驗證失敗，請檢查伺服器憑證或系統時間是否正確",
+  "webdavTestErrorHttpsRequired": "為保護帳號憑證，僅支援 HTTPS 安全連線（不允許跳轉至明文 HTTP）",
   "webdavAutoSyncLaunch": "開啟或回前臺時自動同步",
   "webdavAutoSyncLaunchSubtitle": "開啟應用或從後臺切回前臺時，自動與雲端合併最新內容",
   "webdavAutoSyncChange": "修改筆記後自動後臺同步",

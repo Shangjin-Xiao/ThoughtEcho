@@ -17,6 +17,22 @@ class TestWebDAVSyncService extends WebDAVSyncService {
   String? lastTestedUrl;
   String? lastTestedUsername;
   String? lastTestedPassword;
+  int testConnectionCallCount = 0;
+  WebDAVConnectionTestResult nextTestResult =
+      const WebDAVConnectionTestResult.success(statusCode: 207);
+
+  @override
+  Future<WebDAVConnectionTestResult> testConnectionDetailed(
+    String testUrl,
+    String testUsername,
+    String testPassword,
+  ) async {
+    testConnectionCallCount++;
+    lastTestedUrl = testUrl;
+    lastTestedUsername = testUsername;
+    lastTestedPassword = testPassword;
+    return nextTestResult;
+  }
 
   @override
   Future<bool> testConnection(
@@ -24,10 +40,12 @@ class TestWebDAVSyncService extends WebDAVSyncService {
     String testUsername,
     String testPassword,
   ) async {
-    lastTestedUrl = testUrl;
-    lastTestedUsername = testUsername;
-    lastTestedPassword = testPassword;
-    return true;
+    final result = await testConnectionDetailed(
+      testUrl,
+      testUsername,
+      testPassword,
+    );
+    return result.isSuccess;
   }
 }
 
@@ -263,5 +281,161 @@ void main() {
 
     expect(syncService.url.toLowerCase().startsWith('https://'), isTrue);
     expect(syncService.url.toLowerCase().startsWith('http://example'), isFalse);
+  });
+
+  testWidgets(
+      'WebDAVSyncPage shows Nutstore 401 app password guidance and opens help guide on action tap',
+      (WidgetTester tester) async {
+    final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
+    await syncService.saveSettings(
+      enabled: false,
+      provider: 'nutstore',
+      url: 'https://dav.jianguoyun.com/dav/',
+      username: 'reader@example.com',
+      password: 'wrong-login-password',
+      syncOnLaunch: true,
+      syncOnChange: true,
+      syncOnCellular: false,
+      syncNotesOnlyOnCellular: false,
+    );
+    syncService.nextTestResult = const WebDAVConnectionTestResult(
+      errorType: WebDAVConnectionErrorType.authFailed,
+      statusCode: 401,
+    );
+
+    await tester.pumpWidget(buildTestApp());
+    await tester.pumpAndSettle();
+
+    final testBtn = find.text(l10n.webdavTestConnection);
+    await tester.ensureVisible(testBtn);
+    await tester.tap(testBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text(l10n.webdavTestErrorAuthNutstore(401)), findsOneWidget);
+    final guideAction = find.text(l10n.webdavViewGuide);
+    expect(guideAction, findsOneWidget);
+
+    await tester.tap(guideAction);
+    await tester.pumpAndSettle();
+    expect(launchUrlCalled, isTrue);
+  });
+
+  testWidgets(
+      'WebDAVSyncPage shows cloud server 500 error and retries on action tap',
+      (WidgetTester tester) async {
+    final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
+    syncService.nextTestResult = const WebDAVConnectionTestResult(
+      errorType: WebDAVConnectionErrorType.serverError,
+      statusCode: 500,
+    );
+
+    await tester.pumpWidget(buildTestApp());
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, l10n.webdavServerUrl),
+      'dav.example.com/dav/',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, l10n.webdavUsername),
+      'testuser',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, l10n.webdavPassword),
+      'testpass',
+    );
+    await tester.pumpAndSettle();
+
+    final testBtn = find.text(l10n.webdavTestConnection);
+    await tester.ensureVisible(testBtn);
+    await tester.tap(testBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text(l10n.webdavTestErrorServer(500)), findsOneWidget);
+    expect(syncService.testConnectionCallCount, 1);
+
+    syncService.nextTestResult =
+        const WebDAVConnectionTestResult.success(statusCode: 207);
+    final retryAction = find.text(l10n.webdavRetry);
+    expect(retryAction, findsOneWidget);
+    await tester.tap(retryAction);
+    await tester.pumpAndSettle();
+
+    expect(syncService.testConnectionCallCount, 2);
+    expect(find.text(l10n.webdavTestSuccess), findsOneWidget);
+  });
+
+  testWidgets('WebDAVSyncPage shows 507 insufficient storage warning',
+      (WidgetTester tester) async {
+    final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
+    syncService.nextTestResult = const WebDAVConnectionTestResult(
+      errorType: WebDAVConnectionErrorType.insufficientStorage,
+      statusCode: 507,
+    );
+
+    await tester.pumpWidget(buildTestApp());
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, l10n.webdavServerUrl),
+      'dav.example.com/dav/',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, l10n.webdavUsername),
+      'testuser',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, l10n.webdavPassword),
+      'testpass',
+    );
+    await tester.pumpAndSettle();
+
+    final testBtn = find.text(l10n.webdavTestConnection);
+    await tester.ensureVisible(testBtn);
+    await tester.tap(testBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text(l10n.webdavTestErrorInsufficientStorage), findsOneWidget);
+  });
+
+  testWidgets(
+      'WebDAVSyncPage shows network unreachable warning with retry action',
+      (WidgetTester tester) async {
+    final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
+    syncService.nextTestResult = const WebDAVConnectionTestResult(
+      errorType: WebDAVConnectionErrorType.networkUnreachable,
+    );
+
+    await tester.pumpWidget(buildTestApp());
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, l10n.webdavServerUrl),
+      'dav.example.com/dav/',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, l10n.webdavUsername),
+      'testuser',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, l10n.webdavPassword),
+      'testpass',
+    );
+    await tester.pumpAndSettle();
+
+    final testBtn = find.text(l10n.webdavTestConnection);
+    await tester.ensureVisible(testBtn);
+    await tester.tap(testBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text(l10n.webdavTestErrorNetwork), findsOneWidget);
+    expect(syncService.testConnectionCallCount, 1);
+
+    final retryAction = find.text(l10n.webdavRetry);
+    expect(retryAction, findsOneWidget);
+    await tester.tap(retryAction);
+    await tester.pumpAndSettle();
+
+    expect(syncService.testConnectionCallCount, 2);
   });
 }
