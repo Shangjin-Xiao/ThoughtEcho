@@ -54,6 +54,25 @@ void main() {
         expect(result, 'https://openrouter.ai/api/v1');
       });
 
+      test('keeps Gemini /v1beta/openai base URL without appending /v1', () {
+        const url = 'https://generativelanguage.googleapis.com/v1beta/openai';
+        final result = OpenAIStreamService.normalizeOpenAIBaseUrl(url);
+        expect(
+          result,
+          'https://generativelanguage.googleapis.com/v1beta/openai',
+        );
+      });
+
+      test('strips /chat/completions from Gemini OpenAI-compatible URL', () {
+        const url =
+            'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+        final result = OpenAIStreamService.normalizeOpenAIBaseUrl(url);
+        expect(
+          result,
+          'https://generativelanguage.googleapis.com/v1beta/openai',
+        );
+      });
+
       test('strips /chat/completions from DeepSeek URL', () {
         const url = 'https://api.deepseek.com/v1/chat/completions';
         final result = OpenAIStreamService.normalizeOpenAIBaseUrl(url);
@@ -81,14 +100,18 @@ void main() {
 
       test('throws FormatException for invalid URL', () {
         const url = 'not a url';
-        expect(() => OpenAIStreamService.normalizeOpenAIBaseUrl(url),
-            throwsFormatException);
+        expect(
+          () => OpenAIStreamService.normalizeOpenAIBaseUrl(url),
+          throwsFormatException,
+        );
       });
 
       test('throws FormatException for empty string', () {
         const url = '';
-        expect(() => OpenAIStreamService.normalizeOpenAIBaseUrl(url),
-            throwsFormatException);
+        expect(
+          () => OpenAIStreamService.normalizeOpenAIBaseUrl(url),
+          throwsFormatException,
+        );
       });
 
       test('handles various localhost Ollama URLs', () {
@@ -137,8 +160,9 @@ void main() {
         // No auth provider or empty Authorization header for empty API key
         expect(config.authProvider, isNull);
         expect(
-          config.defaultHeaders.keys
-              .any((k) => k.toLowerCase() == 'authorization'),
+          config.defaultHeaders.keys.any(
+            (k) => k.toLowerCase() == 'authorization',
+          ),
           isFalse,
         );
       });
@@ -211,8 +235,9 @@ void main() {
           model: 'claude-sonnet-4-5',
           providerSlug: 'anthropic',
         );
-        final sharedConfig =
-            OpenAIStreamService.buildOpenAIConfig(sharedBaseOnAnthropic);
+        final sharedConfig = OpenAIStreamService.buildOpenAIConfig(
+          sharedBaseOnAnthropic,
+        );
         expect(sharedConfig.baseUrl, 'https://api.anthropic.com/v1');
 
         const openAiCompatOnAnthropic = AIProviderSettings(
@@ -222,8 +247,9 @@ void main() {
           apiUrl: 'https://api.anthropic.com/v1/chat/completions',
           model: 'claude-sonnet-4-5',
         );
-        final compatConfig =
-            OpenAIStreamService.buildOpenAIConfig(openAiCompatOnAnthropic);
+        final compatConfig = OpenAIStreamService.buildOpenAIConfig(
+          openAiCompatOnAnthropic,
+        );
         expect(compatConfig.baseUrl, 'https://api.anthropic.com/v1');
 
         const compatMessagesPrefixGateway = AIProviderSettings(
@@ -234,8 +260,9 @@ void main() {
           model: 'gpt-4o-mini',
           protocol: AIProtocolType.openAICompatible,
         );
-        final gwConfig =
-            OpenAIStreamService.buildOpenAIConfig(compatMessagesPrefixGateway);
+        final gwConfig = OpenAIStreamService.buildOpenAIConfig(
+          compatMessagesPrefixGateway,
+        );
         expect(gwConfig.baseUrl, 'https://gateway.example/v1/inbox/messages');
 
         const restoredSlugAnthropicGateway = AIProviderSettings(
@@ -248,7 +275,8 @@ void main() {
         );
         expect(
           () => OpenAIStreamService.buildOpenAIConfig(
-              restoredSlugAnthropicGateway),
+            restoredSlugAnthropicGateway,
+          ),
           throwsA(isA<UnsupportedAIProtocolError>()),
         );
       });
@@ -357,6 +385,92 @@ void main() {
         );
         expect(on.openRouterReasoning?.effort, 'high');
       });
+
+      test(
+        'injects Gemini include_thoughts only for Gemini thinking models',
+        () {
+          const geminiThinking = AIProviderSettings(
+            id: 'gemini',
+            name: 'Google Gemini',
+            apiKey: 'test-key',
+            apiUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+            model: 'gemini-2.5-flash',
+          );
+          const geminiNonThinking = AIProviderSettings(
+            id: 'gemini',
+            name: 'Google Gemini',
+            apiKey: 'test-key',
+            apiUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+            model: 'gemini-2.0-flash',
+          );
+          const geminiViaOpenRouter = AIProviderSettings(
+            id: 'openrouter',
+            name: 'OpenRouter',
+            apiKey: 'sk-test',
+            apiUrl: 'https://openrouter.ai/api/v1',
+            model: 'google/gemini-2.5-flash',
+          );
+
+          final thinkingBody = <String, dynamic>{'model': 'gemini-2.5-flash'};
+          expect(
+            OpenAIStreamService.applyProviderThinkingParams(
+              thinkingBody,
+              provider: geminiThinking,
+            ),
+            isTrue,
+          );
+          expect(thinkingBody['extra_body'], {
+            'google': {
+              'thinking_config': {'include_thoughts': true},
+            },
+          });
+
+          final disabledBody = <String, dynamic>{'model': 'gemini-2.5-flash'};
+          expect(
+            OpenAIStreamService.applyProviderThinkingParams(
+              disabledBody,
+              provider: geminiThinking,
+              enableThinking: false,
+            ),
+            isFalse,
+          );
+          expect(disabledBody.containsKey('extra_body'), isFalse);
+
+          final nonThinkingBody = <String, dynamic>{
+            'model': 'gemini-2.0-flash',
+          };
+          expect(
+            OpenAIStreamService.applyProviderThinkingParams(
+              nonThinkingBody,
+              provider: geminiNonThinking,
+            ),
+            isFalse,
+          );
+          expect(nonThinkingBody.containsKey('extra_body'), isFalse);
+
+          final openRouterBody = <String, dynamic>{
+            'model': 'google/gemini-2.5-flash',
+          };
+          expect(
+            OpenAIStreamService.applyProviderThinkingParams(
+              openRouterBody,
+              provider: geminiViaOpenRouter,
+            ),
+            isFalse,
+          );
+          expect(openRouterBody.containsKey('extra_body'), isFalse);
+
+          final ollamaBody = <String, dynamic>{'model': 'gemma4:31b'};
+          expect(
+            OpenAIStreamService.applyProviderThinkingParams(
+              ollamaBody,
+              provider: gemmaOnOllama,
+            ),
+            isTrue,
+          );
+          expect(ollamaBody['think'], isTrue);
+        },
+      );
     });
 
     group('processStreamToText', () {
@@ -564,6 +678,41 @@ void main() {
         expect(textChunks, ['The answer is 42.']);
       });
 
+      test(
+        'routes inline <thought> blocks to onThinking and keeps content clean',
+        () async {
+          final events = [
+            const openai.ChatStreamEvent(
+              id: 'chatcmpl-gem-1',
+              choices: [
+                openai.ChatStreamChoice(
+                  index: 0,
+                  delta: openai.ChatDelta(content: '<thought>先分析问题'),
+                ),
+              ],
+            ),
+            const openai.ChatStreamEvent(
+              id: 'chatcmpl-gem-1',
+              choices: [
+                openai.ChatStreamChoice(
+                  index: 0,
+                  delta: openai.ChatDelta(content: '</thought>这是最终回答。'),
+                ),
+              ],
+            ),
+          ];
+
+          final reasoningChunks = <String>[];
+          final textChunks = await OpenAIStreamService.processStreamToText(
+            Stream.fromIterable(events),
+            onThinking: reasoningChunks.add,
+          ).toList();
+
+          expect(reasoningChunks, ['先分析问题']);
+          expect(textChunks, ['这是最终回答。']);
+        },
+      );
+
       test('handles stream with null choices gracefully', () async {
         const event = openai.ChatStreamEvent(id: 'chatcmpl-1');
 
@@ -604,8 +753,9 @@ void main() {
           ],
         );
 
-        final result =
-            OpenAIStreamService.extractTextFromCompletion(completion);
+        final result = OpenAIStreamService.extractTextFromCompletion(
+          completion,
+        );
         expect(result, 'Hello, world!');
       });
 
@@ -618,8 +768,9 @@ void main() {
           choices: const [],
         );
 
-        final result =
-            OpenAIStreamService.extractTextFromCompletion(completion);
+        final result = OpenAIStreamService.extractTextFromCompletion(
+          completion,
+        );
         expect(result, '');
       });
 
@@ -638,8 +789,9 @@ void main() {
           ],
         );
 
-        final result =
-            OpenAIStreamService.extractTextFromCompletion(completion);
+        final result = OpenAIStreamService.extractTextFromCompletion(
+          completion,
+        );
         expect(result, '');
       });
     });
@@ -651,7 +803,8 @@ void main() {
         // VERIFIES: No 405 errors for bare host URL configurations
         expect(
           OpenAIStreamService.normalizeOpenAIBaseUrl(
-              'http://192.168.1.100:8080'),
+            'http://192.168.1.100:8080',
+          ),
           'http://192.168.1.100:8080/v1',
         );
       });
@@ -660,7 +813,8 @@ void main() {
         // VERIFIES: No double /v1/v1 path
         expect(
           OpenAIStreamService.normalizeOpenAIBaseUrl(
-              'http://192.168.1.100:8080/v1'),
+            'http://192.168.1.100:8080/v1',
+          ),
           'http://192.168.1.100:8080/v1',
         );
       });
@@ -680,7 +834,8 @@ void main() {
         // OpenRouter uses /api/v1 which should be preserved as-is
         expect(
           OpenAIStreamService.normalizeOpenAIBaseUrl(
-              'https://openrouter.ai/api/v1'),
+            'https://openrouter.ai/api/v1',
+          ),
           'https://openrouter.ai/api/v1',
         );
         expect(
@@ -694,7 +849,8 @@ void main() {
       test('URL without trailing slash after /v1', () {
         expect(
           OpenAIStreamService.normalizeOpenAIBaseUrl(
-              'https://api.deepseek.com/v1'),
+            'https://api.deepseek.com/v1',
+          ),
           'https://api.deepseek.com/v1',
         );
       });
@@ -702,7 +858,8 @@ void main() {
       test('URL with trailing slash after /v1', () {
         expect(
           OpenAIStreamService.normalizeOpenAIBaseUrl(
-              'https://api.deepseek.com/v1/'),
+            'https://api.deepseek.com/v1/',
+          ),
           'https://api.deepseek.com/v1',
         );
       });
@@ -794,18 +951,23 @@ void main() {
         expect(events, isEmpty);
       });
 
-      test('catches malformed JSON without throwing or corrupting stream',
-          () async {
-        final controller = StreamController<openai.ChatStreamEvent>();
-        final eventsFuture = controller.stream.toList();
+      test(
+        'catches malformed JSON without throwing or corrupting stream',
+        () async {
+          final controller = StreamController<openai.ChatStreamEvent>();
+          final eventsFuture = controller.stream.toList();
 
-        OpenAIStreamService.parseSseLine('data: {"id": "chatcmpl', controller);
-        OpenAIStreamService.parseSseLine('data: not json at all', controller);
-        await controller.close();
+          OpenAIStreamService.parseSseLine(
+            'data: {"id": "chatcmpl',
+            controller,
+          );
+          OpenAIStreamService.parseSseLine('data: not json at all', controller);
+          await controller.close();
 
-        final events = await eventsFuture;
-        expect(events, isEmpty);
-      });
+          final events = await eventsFuture;
+          expect(events, isEmpty);
+        },
+      );
 
       test('does not throw when controller is closed', () {
         final controller = StreamController<openai.ChatStreamEvent>();
@@ -836,9 +998,7 @@ void main() {
         List<String> chunks,
       ) async {
         final client = MockClient.streaming((request, body) async {
-          final stream = Stream.fromIterable(
-            chunks.map((c) => utf8.encode(c)),
-          );
+          final stream = Stream.fromIterable(chunks.map((c) => utf8.encode(c)));
           return http.StreamedResponse(stream, 200);
         });
 
@@ -884,34 +1044,38 @@ void main() {
         expect(events[0].choices?[0].delta.content, 'piece by piece');
       });
 
-      test('handles single chunk containing multiple complete SSE lines',
-          () async {
-        final chunks = [
-          'data: {"id": "1", "choices": [{"index": 0, "delta": {"content": "First"}}]}\n'
-              'data: {"id": "2", "choices": [{"index": 0, "delta": {"content": "Second"}}]}\n'
-              'data: {"id": "3", "choices": [{"index": 0, "delta": {"content": "Third"}}]}\n',
-        ];
+      test(
+        'handles single chunk containing multiple complete SSE lines',
+        () async {
+          final chunks = [
+            'data: {"id": "1", "choices": [{"index": 0, "delta": {"content": "First"}}]}\n'
+                'data: {"id": "2", "choices": [{"index": 0, "delta": {"content": "Second"}}]}\n'
+                'data: {"id": "3", "choices": [{"index": 0, "delta": {"content": "Third"}}]}\n',
+          ];
 
-        final events = await executeStream(chunks);
-        expect(events.length, 3);
-        expect(events[0].choices?[0].delta.content, 'First');
-        expect(events[1].choices?[0].delta.content, 'Second');
-        expect(events[2].choices?[0].delta.content, 'Third');
-      });
+          final events = await executeStream(chunks);
+          expect(events.length, 3);
+          expect(events[0].choices?[0].delta.content, 'First');
+          expect(events[1].choices?[0].delta.content, 'Second');
+          expect(events[2].choices?[0].delta.content, 'Third');
+        },
+      );
 
-      test('processes chunks cleanly when each chunk ends with a newline',
-          () async {
-        final chunks = [
-          'data: {"id": "1", "choices": [{"index": 0, "delta": {"content": "Line1"}}]}\n',
-          'data: {"id": "2", "choices": [{"index": 0, "delta": {"content": "Line2"}}]}\n',
-          'data: [DONE]\n',
-        ];
+      test(
+        'processes chunks cleanly when each chunk ends with a newline',
+        () async {
+          final chunks = [
+            'data: {"id": "1", "choices": [{"index": 0, "delta": {"content": "Line1"}}]}\n',
+            'data: {"id": "2", "choices": [{"index": 0, "delta": {"content": "Line2"}}]}\n',
+            'data: [DONE]\n',
+          ];
 
-        final events = await executeStream(chunks);
-        expect(events.length, 2);
-        expect(events[0].choices?[0].delta.content, 'Line1');
-        expect(events[1].choices?[0].delta.content, 'Line2');
-      });
+          final events = await executeStream(chunks);
+          expect(events.length, 2);
+          expect(events[0].choices?[0].delta.content, 'Line1');
+          expect(events[1].choices?[0].delta.content, 'Line2');
+        },
+      );
 
       test(
           'flushes trailing partialLine when stream ends without newline (Requirement 4)',
@@ -927,19 +1091,21 @@ void main() {
         expect(events[1].choices?[0].delta.content, 'Tail');
       });
 
-      test('handles mixed chunk fragmentation with multiple lines and [DONE]',
-          () async {
-        final chunks = [
-          'data: {"id": "1", "choices": [{"index": 0, "delta": {"content": "A"}}]}\ndata: {"id": "2", "choi',
-          'ces": [{"index": 0, "delta": {"content": "B"}}]}\ndata: [DO',
-          'NE]\n',
-        ];
+      test(
+        'handles mixed chunk fragmentation with multiple lines and [DONE]',
+        () async {
+          final chunks = [
+            'data: {"id": "1", "choices": [{"index": 0, "delta": {"content": "A"}}]}\ndata: {"id": "2", "choi',
+            'ces": [{"index": 0, "delta": {"content": "B"}}]}\ndata: [DO',
+            'NE]\n',
+          ];
 
-        final events = await executeStream(chunks);
-        expect(events.length, 2);
-        expect(events[0].choices?[0].delta.content, 'A');
-        expect(events[1].choices?[0].delta.content, 'B');
-      });
+          final events = await executeStream(chunks);
+          expect(events.length, 2);
+          expect(events[0].choices?[0].delta.content, 'A');
+          expect(events[1].choices?[0].delta.content, 'B');
+        },
+      );
 
       test('handles CRLF line endings split across chunks', () async {
         final chunks = [
@@ -953,17 +1119,133 @@ void main() {
         expect(events[1].choices?[0].delta.content, 'crlf2');
       });
 
-      test('skips malformed JSON line and preserves subsequent valid lines',
-          () async {
-        final chunks = [
-          'data: {corrupt json}\n'
-              'data: {"id": "valid", "choices": [{"index": 0, "delta": {"content": "ok"}}]}\n',
-        ];
+      test(
+        'skips malformed JSON line and preserves subsequent valid lines',
+        () async {
+          final chunks = [
+            'data: {corrupt json}\n'
+                'data: {"id": "valid", "choices": [{"index": 0, "delta": {"content": "ok"}}]}\n',
+          ];
 
-        final events = await executeStream(chunks);
-        expect(events.length, 1);
-        expect(events[0].choices?[0].delta.content, 'ok');
-      });
+          final events = await executeStream(chunks);
+          expect(events.length, 1);
+          expect(events[0].choices?[0].delta.content, 'ok');
+        },
+      );
+
+      test(
+        'terminates immediately on [DONE] even when response body stays open',
+        () async {
+          final responseController = StreamController<List<int>>();
+          final client = MockClient.streaming((request, body) async {
+            return http.StreamedResponse(responseController.stream, 200);
+          });
+          final eventController = StreamController<openai.ChatStreamEvent>();
+          final events = <openai.ChatStreamEvent>[];
+          final sub = eventController.stream.listen(events.add);
+
+          responseController.add(
+            utf8.encode(
+              'data: {"id": "1", "choices": [{"index": 0, "delta": {"content": "hello"}}]}\n'
+              'data: [DONE]\n'
+              'data: {"id": "2", "choices": [{"index": 0, "delta": {"content": "ignored"}}]}\n',
+            ),
+          );
+
+          await service
+              .streamWithCustomBody(
+                config: config,
+                requestBody: {'model': 'gemini-2.5-flash'},
+                controller: eventController,
+                httpClient: client,
+              )
+              .timeout(const Duration(seconds: 2));
+          await eventController.close();
+          await sub.cancel();
+
+          expect(events.length, 1);
+          expect(events[0].choices?[0].delta.content, 'hello');
+        },
+      );
+
+      test(
+        'forwards inline SSE error object as stream error and stops reading',
+        () async {
+          final responseController = StreamController<List<int>>();
+          final client = MockClient.streaming((request, body) async {
+            return http.StreamedResponse(responseController.stream, 200);
+          });
+          final eventController = StreamController<openai.ChatStreamEvent>();
+          final events = <openai.ChatStreamEvent>[];
+          final errors = <Object>[];
+          final sub = eventController.stream.listen(
+            events.add,
+            onError: errors.add,
+          );
+
+          responseController.add(
+            utf8.encode(
+              'data: {"id": "1", "choices": [{"index": 0, "delta": {"content": "partial"}}]}\n'
+              'data: {"error": {"message": "Quota exceeded", "code": 429}}\n'
+              'data: {"id": "2", "choices": [{"index": 0, "delta": {"content": "after"}}]}\n',
+            ),
+          );
+
+          await service
+              .streamWithCustomBody(
+                config: config,
+                requestBody: {'model': 'gemini-2.5-flash'},
+                controller: eventController,
+                httpClient: client,
+              )
+              .timeout(const Duration(seconds: 2));
+          await eventController.close();
+          await sub.cancel();
+
+          expect(events.length, 1);
+          expect(events[0].choices?[0].delta.content, 'partial');
+          expect(errors.length, 1);
+          expect(errors[0].toString(), contains('Quota exceeded'));
+        },
+      );
+
+      test(
+        'parseSseLine handles [DONE], inline string error, and null error',
+        () async {
+          final controller =
+              StreamController<openai.ChatStreamEvent>.broadcast();
+          final errors = <Object>[];
+          final events = <openai.ChatStreamEvent>[];
+          final sub = controller.stream.listen(events.add, onError: errors.add);
+
+          expect(
+            OpenAIStreamService.parseSseLine('data: [DONE]', controller),
+            isTrue,
+          );
+          expect(
+            OpenAIStreamService.parseSseLine(
+              'data: {"error": "rate limit"}',
+              controller,
+            ),
+            isTrue,
+          );
+          expect(
+            OpenAIStreamService.parseSseLine(
+              'data: {"id": "ok", "error": null, "choices": [{"index": 0, "delta": {"content": "hi"}}]}',
+              controller,
+            ),
+            isFalse,
+          );
+
+          await Future<void>.delayed(Duration.zero);
+          await sub.cancel();
+          await controller.close();
+          expect(errors.length, 1);
+          expect(errors[0].toString(), contains('rate limit'));
+          expect(events.length, 1);
+          expect(events[0].choices?[0].delta.content, 'hi');
+        },
+      );
 
       test('throws Exception when HTTP response status is not 200', () async {
         final client = MockClient(
@@ -979,9 +1261,7 @@ void main() {
             httpClient: client,
           ),
           throwsA(
-            predicate(
-              (e) => e is Exception && e.toString().contains('500'),
-            ),
+            predicate((e) => e is Exception && e.toString().contains('500')),
           ),
         );
       });
@@ -1046,6 +1326,32 @@ void main() {
                       ),
             ),
           ),
+        );
+      });
+    });
+
+    group('extractTextFromCompletion', () {
+      test('strips Gemini <thought> block from non-stream content', () {
+        final completion = openai.ChatCompletion.fromJson({
+          'id': 'chatcmpl-gem-sync',
+          'object': 'chat.completion',
+          'created': 0,
+          'model': 'gemini-2.5-flash',
+          'choices': [
+            {
+              'index': 0,
+              'message': {
+                'role': 'assistant',
+                'content': '<thought>推理过程</thought>最终答案',
+              },
+              'finish_reason': 'stop',
+            },
+          ],
+        });
+
+        expect(
+          OpenAIStreamService.extractTextFromCompletion(completion),
+          '最终答案',
         );
       });
     });

@@ -19,10 +19,7 @@ void main() {
     });
 
     test('剥掉完整的思考块，只留正文', () {
-      expect(
-        runFilter(['<think>先想想天气</think>窗外在下雨，你在想什么？']),
-        '窗外在下雨，你在想什么？',
-      );
+      expect(runFilter(['<think>先想想天气</think>窗外在下雨，你在想什么？']), '窗外在下雨，你在想什么？');
     });
 
     test('标签被切在 chunk 中间也能剥干净', () {
@@ -40,24 +37,27 @@ void main() {
     });
 
     test('支持 <thinking> 变体', () {
-      expect(
-        runFilter(['<thinking>推理过程</thinking>正文']),
-        '正文',
-      );
+      expect(runFilter(['<thinking>推理过程</thinking>正文']), '正文');
+    });
+
+    test('支持 Gemini OpenAI 兼容层的 <thought> 标签并转交 onThinking', () {
+      final thinking = StringBuffer();
+      final filter = ThinkTagFilter(onThinking: thinking.write);
+
+      expect(filter.process('<tho'), '');
+      expect(filter.process('ught>先梳理步骤，'), '');
+      expect(filter.process('再给出答案</tho'), '');
+      expect(filter.process('ught>最终回复'), '最终回复');
+      expect(filter.flush(), '');
+      expect(thinking.toString(), '先梳理步骤，再给出答案');
     });
 
     test('思考块前后的正文都保留', () {
-      expect(
-        runFilter(['前言<think>中间</think>后记']),
-        '前言后记',
-      );
+      expect(runFilter(['前言<think>中间</think>后记']), '前言后记');
     });
 
     test('同一条流里多个思考块都剥掉', () {
-      expect(
-        runFilter(['<think>一</think>A<think>二</think>B']),
-        'AB',
-      );
+      expect(runFilter(['<think>一</think>A<think>二</think>B']), 'AB');
     });
 
     test('未闭合的思考块整段丢弃，不吐半截推理', () {

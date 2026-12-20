@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:openai_dart/openai_dart.dart' as openai;
 
 import '../constants/ai_provider_presets.dart';
@@ -22,6 +23,7 @@ import 'agent_tool.dart';
 import 'agent_tools/ask_user_tool.dart';
 import 'agent_tools/truncating_agent_tool.dart';
 import 'api_key_manager.dart';
+import 'openai_stream_service.dart';
 import 'settings_service.dart';
 
 /// Agent 运行时事件 — UI 层通过 Stream 订阅这些事件来实时更新界面
@@ -229,6 +231,9 @@ class AgentService extends ChangeNotifier {
   /// 当前 run 的流式 HTTP 客户端 — 停止时直接关闭以中断底层请求。
   openai.OpenAIClient? _activeStreamClient;
 
+  /// 当前 run 的自定义 SSE HTTP 客户端（用于 Gemini 扩展思考参数请求）。
+  http.Client? _activeStreamHttpClient;
+
   /// 当前 run 的流式订阅中断回调 — 停止时主动取消订阅并唤醒等待循环。
   VoidCallback? _activeStreamAbort;
 
@@ -333,6 +338,15 @@ class AgentService extends ChangeNotifier {
         logDebug('AgentService: 关闭流式客户端失败: $e');
       }
     }
+    final httpClient = _activeStreamHttpClient;
+    _activeStreamHttpClient = null;
+    if (httpClient != null) {
+      try {
+        httpClient.close();
+      } catch (e) {
+        logDebug('AgentService: 关闭自定义流式客户端失败: $e');
+      }
+    }
     for (final tool in _tools) {
       tool.cancel();
     }
@@ -389,6 +403,7 @@ class AgentService extends ChangeNotifier {
       _isRunning = false;
       _stopRequested = false;
       _activeStreamClient = null;
+      _activeStreamHttpClient = null;
       _activeStreamAbort = null;
     }
   }
@@ -860,6 +875,7 @@ class AgentService extends ChangeNotifier {
         _isRunning = false;
         _stopRequested = false;
         _activeStreamClient = null;
+        _activeStreamHttpClient = null;
         _activeStreamAbort = null;
         _setStatus('');
         notifyListeners();
@@ -1089,40 +1105,85 @@ class AgentService extends ChangeNotifier {
           await _paceGeminiRequestIfNeeded(currentProvider);
         }
 
-        final client = _streamRequester == null
+        final useGeminiThinkingBody = _streamRequester == null &&
+            currentProvider.isGemini &&
+            OpenAIStreamService.resolveThinkingEnabled(
+              provider: currentProvider,
+            );
+        final client = _streamRequester == null && !useGeminiThinkingBody
             ? openai.OpenAIClient(config: _buildOpenAIConfig(currentProvider))
             : null;
+        final customHttpClient = useGeminiThinkingBody ? http.Client() : null;
         _activeStreamClient = client;
+        _activeStreamHttpClient = customHttpClient;
         final accumulator = AgentChatStreamAccumulator();
+        final visibleContentBuffer = StringBuffer();
+        final thinkFilter = ThinkTagFilter(
+          onThinking: (thinking) {
+            _emitEvent(AgentReasoningDeltaEvent(thinking), runId: runId);
+          },
+        );
         String? finishReason;
 
         try {
           _lastUsedModelLabel = label;
           _emitEvent(AgentModelSelectedEvent(label), runId: runId);
-          final stream = _streamRequester != null
-              ? _streamRequester(
-                  provider: currentProvider,
-                  messages: messages,
-                  tools: tools,
-                  temperature: temperature,
-                  maxTokens: maxTokens,
+          final Stream<openai.ChatStreamEvent> stream;
+          if (_streamRequester != null) {
+            stream = _streamRequester(
+              provider: currentProvider,
+              messages: messages,
+              tools: tools,
+              temperature: temperature,
+              maxTokens: maxTokens,
+            );
+          } else {
+            final request = openai.ChatCompletionCreateRequest(
+              model: currentModel,
+              messages: messages,
+              tools: tools.isEmpty ? null : tools,
+              toolChoice: tools.isEmpty ? openai.ToolChoice.none() : null,
+              parallelToolCalls: true,
+              temperature: temperature,
+              maxTokens: maxTokens,
+              reasoningEffort: _reasoningEffortFor(currentProvider),
+            );
+            if (useGeminiThinkingBody) {
+              final requestBody = request.toJson();
+              OpenAIStreamService.applyProviderThinkingParams(
+                requestBody,
+                provider: currentProvider,
+              );
+              final customController =
+                  StreamController<openai.ChatStreamEvent>();
+              stream = customController.stream;
+              unawaited(
+                OpenAIStreamService()
+                    .streamWithCustomBody(
+                  config: _buildOpenAIConfig(currentProvider),
+                  requestBody: requestBody,
+                  controller: customController,
+                  httpClient: customHttpClient,
                 )
-              : client!.chat.completions.createStream(
-                  openai.ChatCompletionCreateRequest(
-                    model: currentModel,
-                    messages: messages,
-                    tools: tools.isEmpty ? null : tools,
-                    toolChoice: tools.isEmpty ? openai.ToolChoice.none() : null,
-                    parallelToolCalls: true,
-                    temperature: temperature,
-                    maxTokens: maxTokens,
-                    reasoningEffort: _reasoningEffortFor(currentProvider),
-                  ),
-                );
+                    .then((_) async {
+                  if (!customController.isClosed) {
+                    await customController.close();
+                  }
+                }).catchError((Object e, StackTrace st) async {
+                  if (!customController.isClosed) {
+                    customController.addError(e, st);
+                    await customController.close();
+                  }
+                }),
+              );
+            } else {
+              stream = client!.chat.completions.createStream(request);
+            }
+          }
 
           if (!_shouldContinue(runId)) {
             return _StreamCompletionResult(
-              content: accumulator.content,
+              content: visibleContentBuffer.toString(),
               toolCalls: accumulator.toolCalls,
               finishReason: finishReason,
               modelLabel: label,
@@ -1183,7 +1244,11 @@ class AgentService extends ChangeNotifier {
                   if (_shouldContinue(runId) &&
                       textDelta != null &&
                       textDelta.isNotEmpty) {
-                    _emitEvent(AgentTextDeltaEvent(textDelta), runId: runId);
+                    final visible = thinkFilter.process(textDelta);
+                    if (visible.isNotEmpty) {
+                      visibleContentBuffer.write(visible);
+                      _emitEvent(AgentTextDeltaEvent(visible), runId: runId);
+                    }
                   }
                 } catch (e, st) {
                   if (!streamCompleter.isCompleted) {
@@ -1201,6 +1266,11 @@ class AgentService extends ChangeNotifier {
                 }
               },
               onDone: () {
+                final tail = thinkFilter.flush();
+                if (_shouldContinue(runId) && tail.isNotEmpty) {
+                  visibleContentBuffer.write(tail);
+                  _emitEvent(AgentTextDeltaEvent(tail), runId: runId);
+                }
                 if (!streamCompleter.isCompleted) {
                   streamCompleter.complete();
                 }
@@ -1218,7 +1288,7 @@ class AgentService extends ChangeNotifier {
             if (!_shouldContinue(runId)) {
               logDebug('AgentService: 流式请求已因停止而中断: $e');
               return _StreamCompletionResult(
-                content: accumulator.content,
+                content: visibleContentBuffer.toString(),
                 toolCalls: accumulator.toolCalls,
                 finishReason: finishReason,
                 modelLabel: label,
@@ -1236,7 +1306,7 @@ class AgentService extends ChangeNotifier {
           }
 
           return _StreamCompletionResult(
-            content: accumulator.content,
+            content: visibleContentBuffer.toString(),
             toolCalls: accumulator.toolCalls,
             finishReason: finishReason,
             modelLabel: label,
@@ -1274,7 +1344,11 @@ class AgentService extends ChangeNotifier {
           if (identical(_activeStreamClient, client)) {
             _activeStreamClient = null;
           }
+          if (identical(_activeStreamHttpClient, customHttpClient)) {
+            _activeStreamHttpClient = null;
+          }
           client?.close();
+          customHttpClient?.close();
         }
       }
     }
@@ -2017,8 +2091,8 @@ $untrustedDataRule
   static const String _manualLookupRuleEnabled =
       '- 本节没写的功能不要凭记忆回答：用 `web_fetch` 查用户手册原文'
       '（https://raw.githubusercontent.com/Shangjin-Xiao/ThoughtEcho/main/docs/USER_MANUAL.md，'
-      '这个 URL 是系统给定的可信例外，不用先 `web_search`）。手册较长，查具体功能时可先传 `query` 定位相关章节，'
-      '或按返回的 `offset` 提示分段续读，只依据实际抓到的内容回答；'
+      '这个 URL 是系统给定的可信例外，不用先 `web_search`）。手册较长，查具体功能时可先传 `outline: true` 查看带行号的标题大纲，'
+      '再用 `start_line` / `end_line` 精准读取对应章节，或传 `query` 搜索关键词、按返回的 `offset` 提示分段续读，只依据实际抓到的内容回答；'
       '抓不到或手册里确实没有时直接认不知道，不要猜，并指引用户去「设置 > 关于 > 用户指南」'
       '或官网网页版手册（https://note.shangjinyun.cn/user-guide.html）核对。';
 

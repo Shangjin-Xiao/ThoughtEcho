@@ -2064,5 +2064,77 @@ void main() {
       await hangingController.close();
       service.dispose();
     });
+
+    test(
+        'routes inline <thought> chunks to AgentReasoningDeltaEvent and strips them from content',
+        () async {
+      final settings = _FakeSettingsService(
+        const AIProviderSettings(
+          id: 'gemini',
+          name: 'Google Gemini',
+          apiUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          model: 'gemini-2.5-flash',
+        ),
+      );
+      final service = AgentService(
+        settingsService: settings,
+        tools: const [],
+        apiKeyResolver: (_) async => 'test-key',
+        streamRequester: ({
+          required provider,
+          required messages,
+          required tools,
+          required temperature,
+          required maxTokens,
+        }) {
+          return Stream<openai.ChatStreamEvent>.fromIterable([
+            openai.ChatStreamEvent.fromJson({
+              'id': 'gem-1',
+              'object': 'chat.completion.chunk',
+              'created': 0,
+              'model': 'gemini-2.5-flash',
+              'choices': [
+                {
+                  'index': 0,
+                  'delta': {'role': 'assistant', 'content': '<tho'},
+                },
+              ],
+            }),
+            openai.ChatStreamEvent.fromJson({
+              'id': 'gem-1',
+              'object': 'chat.completion.chunk',
+              'created': 0,
+              'model': 'gemini-2.5-flash',
+              'choices': [
+                {
+                  'index': 0,
+                  'delta': {'content': 'ught>先梳理要点</thought>这是答案'},
+                  'finish_reason': 'stop',
+                },
+              ],
+            }),
+          ]);
+        },
+      );
+
+      final reasoning = StringBuffer();
+      final visible = StringBuffer();
+      final sub = service.events.listen((event) {
+        if (event is AgentReasoningDeltaEvent) {
+          reasoning.write(event.delta);
+        } else if (event is AgentTextDeltaEvent) {
+          visible.write(event.delta);
+        }
+      });
+
+      final response = await service.runAgent(userMessage: '你好');
+      await Future<void>.delayed(Duration.zero);
+      await sub.cancel();
+      service.dispose();
+
+      expect(reasoning.toString(), '先梳理要点');
+      expect(visible.toString(), '这是答案');
+      expect(response.content, '这是答案');
+    });
   });
 }
