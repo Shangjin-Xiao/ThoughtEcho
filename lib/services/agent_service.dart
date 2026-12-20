@@ -180,6 +180,7 @@ class AgentService extends ChangeNotifier {
   static const int maxToolRounds = 30;
   static const int _defaultMaxSingleMessageChars = 1200;
   static const int _searchToolMaxSingleMessageChars = 5000;
+  static const int _webFetchToolMaxSingleMessageChars = 16000;
   static const int _maxRepeatedRoundPattern = 3;
 
   /// 无法得知模型上下文上限时使用的保守预算（token）。
@@ -2014,10 +2015,11 @@ $untrustedDataRule
       '遇到需要联网核查或读取网页链接的问题，如实说明当前未开启联网，并提示用户可在「AI 设置」中开启 Thoughter 联网访问。';
 
   static const String _manualLookupRuleEnabled =
-      '- 本节没写的功能不要凭记忆回答：用 `web_fetch` 查一次用户手册原文'
+      '- 本节没写的功能不要凭记忆回答：用 `web_fetch` 查用户手册原文'
       '（https://raw.githubusercontent.com/Shangjin-Xiao/ThoughtEcho/main/docs/USER_MANUAL.md，'
-      '这个 URL 是系统给定的可信例外，不用先 `web_search`），只依据实际抓到的内容回答；'
-      '抓不到、被截断或手册里没有时直接认不知道，不要猜，并指引用户去「设置 > 关于 > 用户指南」'
+      '这个 URL 是系统给定的可信例外，不用先 `web_search`）。手册较长，查具体功能时可先传 `query` 定位相关章节，'
+      '或按返回的 `offset` 提示分段续读，只依据实际抓到的内容回答；'
+      '抓不到或手册里确实没有时直接认不知道，不要猜，并指引用户去「设置 > 关于 > 用户指南」'
       '或官网网页版手册（https://note.shangjinyun.cn/user-guide.html）核对。';
 
   static const String _manualLookupRuleDisabled =
@@ -2344,10 +2346,10 @@ $untrustedDataRule
 
   static int _toolMessageCharLimit(String toolName) {
     return switch (toolName) {
+      'web_fetch' => _webFetchToolMaxSingleMessageChars,
       'explore_notes' ||
       'search_notes' ||
       'get_note_detail' ||
-      'web_fetch' ||
       'web_search' =>
         _searchToolMaxSingleMessageChars,
       'get_tags' || 'get_location_weather' => 3000,

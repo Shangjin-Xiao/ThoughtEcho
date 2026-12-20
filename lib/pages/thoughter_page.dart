@@ -51,6 +51,7 @@ import '../utils/ai_smart_result_utils.dart';
 import '../utils/ai_request_helper.dart';
 import '../utils/agent_history_builder.dart';
 import '../utils/app_logger.dart';
+import '../utils/app_scroll_behavior.dart';
 import '../utils/aptabase_helper.dart';
 import '../utils/note_proposal_applier.dart';
 import '../utils/quill_delta_builder.dart';
@@ -356,6 +357,7 @@ class _ThoughterPageState extends State<ThoughterPage>
 
   // ==================== 性能优化：_scrollToBottom 节流 ====================
   Timer? _scrollThrottleTimer;
+  int _scrollRequestGeneration = 0;
   bool _autoScrollEnabled = true;
   bool _showScrollToBottom = false;
 
@@ -708,6 +710,10 @@ class _ThoughterPageState extends State<ThoughterPage>
   }
 
   void _setAutoScrollEnabled(bool enabled) {
+    if (!enabled) {
+      // 用户主动上滑时立即作废已排队的自动滚底回调，避免和手势抢占。
+      _scrollRequestGeneration++;
+    }
     if (_autoScrollEnabled == enabled &&
         _showScrollToBottom == (!enabled && _isLoading)) {
       return;
@@ -719,8 +725,62 @@ class _ThoughterPageState extends State<ThoughterPage>
   }
 
   void _resumeAutoScroll() {
-    _setAutoScrollEnabled(true);
     _scrollToBottom(force: true);
+  }
+
+  void _animateScrollToBottom({
+    required int requestGeneration,
+    int remainingPasses = 1,
+    Duration duration = const Duration(milliseconds: 240),
+  }) {
+    if (!mounted ||
+        !_autoScrollEnabled ||
+        requestGeneration != _scrollRequestGeneration ||
+        !_scrollController.hasClients) {
+      return;
+    }
+    final position = _scrollController.position;
+    final target = position.maxScrollExtent;
+    if ((target - position.pixels).abs() <= 1.0) {
+      return;
+    }
+    // 使用单调缓动 animateTo 替代直接 jumpTo：避免动态高度 Markdown/卡片
+    // 尚未测量完成时被直接甩到估算的空白区域后再回弹。
+    unawaited(
+      _scrollController
+          .animateTo(
+        target,
+        duration: duration,
+        curve: Curves.easeOutCubic,
+      )
+          .then((_) {
+        if (!mounted ||
+            !_autoScrollEnabled ||
+            requestGeneration != _scrollRequestGeneration ||
+            !_scrollController.hasClients ||
+            remainingPasses <= 1) {
+          return;
+        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted ||
+              !_autoScrollEnabled ||
+              requestGeneration != _scrollRequestGeneration ||
+              !_scrollController.hasClients) {
+            return;
+          }
+          final updatedPosition = _scrollController.position;
+          final remaining =
+              updatedPosition.maxScrollExtent - updatedPosition.pixels;
+          if (remaining > 1.0) {
+            _animateScrollToBottom(
+              requestGeneration: requestGeneration,
+              remainingPasses: remainingPasses - 1,
+              duration: const Duration(milliseconds: 120),
+            );
+          }
+        });
+      }),
+    );
   }
 
   void _scrollToBottom({bool force = false, bool bypassThrottle = false}) {
@@ -743,48 +803,36 @@ class _ThoughterPageState extends State<ThoughterPage>
       _scrollThrottleTimer = Timer(const Duration(milliseconds: 200), () {});
     }
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scrollController.hasClients) return;
+    final requestGeneration = ++_scrollRequestGeneration;
+    if (force && (!_autoScrollEnabled || _showScrollToBottom)) {
+      _setState(() {
+        _autoScrollEnabled = true;
+        _showScrollToBottom = false;
+      });
+    }
 
-      void animateToCurrentBottom({int remainingPasses = 1}) {
-        if (!_scrollController.hasClients) return;
-        unawaited(
-          _scrollController
-              .animateTo(
-            _scrollController.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 300),
-            curve: Curves.easeOut,
-          )
-              .then((_) {
-            if (!mounted || !_autoScrollEnabled || remainingPasses <= 1) {
-              return;
-            }
-            // A lazily built result card can increase maxScrollExtent only
-            // after the first animation exposes it. Follow the moving bottom
-            // until the newly appended card has participated in layout.
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              animateToCurrentBottom(remainingPasses: remainingPasses - 1);
-            });
-          }),
-        );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          requestGeneration != _scrollRequestGeneration ||
+          !_scrollController.hasClients) {
+        return;
       }
 
       if (force) {
-        _setState(() {
-          _autoScrollEnabled = true;
-          _showScrollToBottom = false;
-        });
-        // Hiding the bottom button and retaining the keyboard can change the
-        // viewport. Read maxScrollExtent after that layout has settled.
+        // 隐藏底部按钮或保留键盘可能改变视口高度，待本轮布局落稳后平滑贴底。
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_scrollController.hasClients) {
-            _scrollController.jumpTo(
-              _scrollController.position.maxScrollExtent,
-            );
-          }
+          _animateScrollToBottom(
+            requestGeneration: requestGeneration,
+            remainingPasses: 3,
+            duration: const Duration(milliseconds: 180),
+          );
         });
       } else {
-        animateToCurrentBottom(remainingPasses: bypassThrottle ? 3 : 1);
+        _animateScrollToBottom(
+          requestGeneration: requestGeneration,
+          remainingPasses: bypassThrottle ? 3 : 1,
+          duration: const Duration(milliseconds: 250),
+        );
       }
     });
   }

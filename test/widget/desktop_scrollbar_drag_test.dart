@@ -303,55 +303,119 @@ void main() {
     expect(find.byType(Scrollbar), findsNothing);
   });
 
-  testWidgets('SettingsPage contains a Scrollbar widget', (tester) async {
+  testWidgets('SettingsPage shows Scrollbar only on desktop', (tester) async {
     final appTheme = AppTheme();
     final settingsService = _FakeSettingsService();
     final locationService = LocationService();
 
-    await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider<AppTheme>.value(value: appTheme),
-          ChangeNotifierProvider<SettingsService>.value(value: settingsService),
-          ChangeNotifierProvider<LocationService>.value(value: locationService),
-          ChangeNotifierProvider<UnifiedLogService>.value(
-              value: UnifiedLogService.instance),
-        ],
-        child: MaterialApp(
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          locale: const Locale('zh'),
-          home: const SettingsPage(),
-        ),
-      ),
-    );
+    Widget buildApp(TargetPlatform platform) => MultiProvider(
+          providers: [
+            ChangeNotifierProvider<AppTheme>.value(value: appTheme),
+            ChangeNotifierProvider<SettingsService>.value(
+                value: settingsService),
+            ChangeNotifierProvider<LocationService>.value(
+                value: locationService),
+            ChangeNotifierProvider<UnifiedLogService>.value(
+                value: UnifiedLogService.instance),
+          ],
+          child: MaterialApp(
+            key: ValueKey<TargetPlatform>(platform),
+            theme: ThemeData(platform: platform),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: const Locale('zh'),
+            home: const SettingsPage(),
+          ),
+        );
 
+    await tester.pumpWidget(buildApp(TargetPlatform.windows));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.byType(Scrollbar), findsAtLeastNWidgets(1));
+
+    await tester.pumpWidget(buildApp(TargetPlatform.android));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byType(Scrollbar), findsNothing);
   });
 
-  testWidgets('SessionHistoryPage contains a Scrollbar widget', (tester) async {
+  testWidgets('SessionHistoryPage shows Scrollbar only on desktop',
+      (tester) async {
     final fakeService = _FakeChatSessionService();
 
-    await tester.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        locale: const Locale('zh'),
-        home: SessionHistoryPage(
-          noteId: '',
-          currentSessionId: null,
-          chatSessionService: fakeService,
-          onSelect: (_) {},
-          onDelete: (_) {},
-          onNewChat: () {},
-        ),
-      ),
-    );
+    Widget buildApp(TargetPlatform platform) => MaterialApp(
+          key: ValueKey<TargetPlatform>(platform),
+          theme: ThemeData(platform: platform),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: SessionHistoryPage(
+            noteId: '',
+            currentSessionId: null,
+            chatSessionService: fakeService,
+            onSelect: (_) {},
+            onDelete: (_) {},
+            onNewChat: () {},
+          ),
+        );
 
+    await tester.pumpWidget(buildApp(TargetPlatform.windows));
     await tester.pumpAndSettle();
     expect(find.byType(Scrollbar), findsAtLeastNWidgets(1));
+
+    await tester.pumpWidget(buildApp(TargetPlatform.android));
+    await tester.pumpAndSettle();
+    expect(find.byType(Scrollbar), findsNothing);
+  });
+
+  testWidgets('wrapWithDesktopScrollbar omits Scrollbar on mobile platforms',
+      (tester) async {
+    for (final platform in const [
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          key: ValueKey<TargetPlatform>(platform),
+          theme: ThemeData(platform: platform),
+          home: Builder(
+            builder: (context) => wrapWithDesktopScrollbar(
+              context,
+              thumbVisibility: true,
+              child: const SingleChildScrollView(child: Text('content')),
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(Scrollbar), findsNothing);
+    }
+
+    for (final platform in const [
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+      TargetPlatform.linux,
+    ]) {
+      final controller = ScrollController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          key: ValueKey<TargetPlatform>(platform),
+          theme: ThemeData(platform: platform),
+          home: Builder(
+            builder: (context) => wrapWithDesktopScrollbar(
+              context,
+              controller: controller,
+              thumbVisibility: true,
+              child: SingleChildScrollView(
+                controller: controller,
+                child: const Text('content'),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(Scrollbar), findsAtLeastNWidgets(1));
+    }
   });
 
   testWidgets(

@@ -121,7 +121,8 @@ extension _SessionHistoryPageContent on _SessionHistoryPageState {
     final semanticColors = AppSemanticColors.of(context);
     final now = DateTime.now();
 
-    return Scrollbar(
+    return wrapWithDesktopScrollbar(
+      context,
       controller: _scrollController,
       child: ListView.builder(
         controller: _scrollController,
@@ -157,7 +158,8 @@ extension _SessionHistoryPageContent on _SessionHistoryPageState {
     final now = widget.nowProvider?.call() ?? DateTime.now();
     final items = _getGroupedListItems(context, sessions, l10n, now: now);
 
-    return Scrollbar(
+    return wrapWithDesktopScrollbar(
+      context,
       controller: _scrollController,
       child: ListView.builder(
         controller: _scrollController,

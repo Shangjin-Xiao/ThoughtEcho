@@ -17,6 +17,7 @@ import '../models/quote_model.dart';
 import '../models/note_tag.dart';
 import '../services/clipboard_service.dart';
 import '../services/database_service.dart';
+import '../utils/app_scroll_behavior.dart';
 import '../utils/delta_media_extractor.dart';
 import '../utils/icon_utils.dart';
 import '../utils/frame_timing_stats.dart';

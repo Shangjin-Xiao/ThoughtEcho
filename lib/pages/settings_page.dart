@@ -30,6 +30,7 @@ import 'preferences_detail_page.dart';
 import 'user_guide_page.dart';
 import 'feedback_contact_page.dart';
 import 'release_notes_page.dart';
+import '../utils/app_scroll_behavior.dart';
 import '../utils/feature_guide_helper.dart';
 import 'storage_management_page.dart';
 import 'local_ai_settings_page.dart'; // 导入本地 AI 设置页面
@@ -281,7 +282,8 @@ class SettingsPageState extends State<SettingsPage> {
       appBar: AppBar(
         title: Text(l10n.settingsTitle),
       ),
-      body: Scrollbar(
+      body: wrapWithDesktopScrollbar(
+        context,
         controller: _scrollController,
         child: ListView(
           controller: _scrollController,

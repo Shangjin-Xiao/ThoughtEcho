@@ -134,6 +134,36 @@ void main() {
         });
       }
 
+      test('preserves markdown structure and caches successful fetches',
+          () async {
+        var requestCount = 0;
+        const markdown = '# 用户手册\n\n## 6. 设备同步\n\n- 局域网同步\n- WebDAV\n';
+        final client = MockClient.streaming((request, body) async {
+          await body.toBytes();
+          requestCount++;
+          return http.StreamedResponse(
+            Stream.value(utf8.encode(markdown)),
+            200,
+            headers: {'content-type': 'text/plain; charset=utf-8'},
+          );
+        });
+        addTearDown(client.close);
+
+        final first = await http.runWithClient(
+          () => service.fetchText('http://203.0.113.1/USER_MANUAL.md'),
+          () => client,
+        );
+        final second = await http.runWithClient(
+          () => service.fetchText('http://203.0.113.1/USER_MANUAL.md'),
+          () => client,
+        );
+
+        expect(first, contains('## 6. 设备同步'));
+        expect(first, contains('- 局域网同步'));
+        expect(second, equals(first));
+        expect(requestCount, equals(1));
+      });
+
       test('throws Exception for non-http/https url', () async {
         expect(
           () => service.fetchText('ftp://example.com'),

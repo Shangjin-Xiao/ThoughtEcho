@@ -5,6 +5,7 @@ import '../gen_l10n/app_localizations.dart';
 import '../models/note_tag.dart';
 import '../services/database_service.dart';
 import '../theme/theme_style.dart';
+import '../utils/app_scroll_behavior.dart';
 import '../utils/icon_utils.dart';
 
 /// 只让外层边距响应键盘 inset，避免键盘动画驱动整个弹窗内容重建。
@@ -250,7 +251,8 @@ class _TagSelectionContent extends StatelessWidget {
             // ✅ 隔离标签列表的重绘
             child: SizedBox(
               height: _computeTagListHeight(),
-              child: Scrollbar(
+              child: wrapWithDesktopScrollbar(
+                context,
                 controller: scrollController,
                 thumbVisibility: filteredTags.length > 6,
                 child: ListView.builder(

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../gen_l10n/app_localizations.dart';
 import '../theme/theme_style.dart';
+import '../utils/app_scroll_behavior.dart';
 
 /// 许可证页面
 /// 显示应用使用的第三方资源许可信息
@@ -138,7 +139,8 @@ class _LicensePageState extends State<LicensePage> {
           content: SizedBox(
             width: 400,
             height: 320,
-            child: Scrollbar(
+            child: wrapWithDesktopScrollbar(
+              context,
               thumbVisibility: true,
               child: SingleChildScrollView(
                 child: SelectableText(

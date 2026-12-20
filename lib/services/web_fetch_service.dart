@@ -28,6 +28,10 @@ class WebFetchService {
       '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
   static const Duration _timeout = Duration(seconds: 15);
+  static const int _maxCacheEntries = 4;
+  static const Duration _cacheTtl = Duration(minutes: 2);
+
+  final Map<String, ({String text, DateTime cachedAt})> _textCache = {};
 
   /// 需要移除的 HTML 标签（导航、广告、脚本等无用元素）
   static const _stripTags = [
@@ -46,17 +50,35 @@ class WebFetchService {
   /// 对 LLM 理解网页内容比纯文本更友好。
   Future<String> fetchText(String url) async {
     try {
-      final rawHtml = await _fetchHtml(url);
+      await validateUrlSafety(url);
+      final cached = _getCachedText(url);
+      if (cached != null) {
+        return cached;
+      }
 
-      // 先清理无用标签，再转 Markdown
-      final cleanedHtml = _stripNoiseTags(rawHtml);
-      final markdown = html2md.convert(
-        cleanedHtml,
-        styleOptions: {'headingStyle': 'atx'},
-        ignore: ['img'],
+      final fetched = await _fetchRaw(url, alreadyValidated: true);
+      final isPlainOrMarkdown = _isPlainOrMarkdownResponse(
+        url,
+        fetched.contentType,
       );
 
-      final result = _normalizeWhitespace(markdown);
+      final String result;
+      if (isPlainOrMarkdown) {
+        result = _normalizeMarkdown(fetched.body);
+      } else {
+        // 先清理无用标签，再转 Markdown
+        final cleanedHtml = _stripNoiseTags(fetched.body);
+        final markdown = html2md.convert(
+          cleanedHtml,
+          styleOptions: {'headingStyle': 'atx'},
+          ignore: ['img'],
+        );
+        result = _normalizeWhitespace(markdown);
+      }
+
+      if (result.isNotEmpty) {
+        _putCachedText(url, result);
+      }
       logDebug('WebFetchService: 转换完成（${result.length} 字符）');
       return result;
     } catch (e, stack) {
@@ -215,9 +237,58 @@ class WebFetchService {
     return bytes[10] == 0xff && bytes[11] == 0xff;
   }
 
+  String? _getCachedText(String url) {
+    final now = DateTime.now();
+    _textCache.removeWhere(
+      (_, entry) => now.difference(entry.cachedAt) > _cacheTtl,
+    );
+    return _textCache[url]?.text;
+  }
+
+  void _putCachedText(String url, String text) {
+    final now = DateTime.now();
+    _textCache.removeWhere(
+      (_, entry) => now.difference(entry.cachedAt) > _cacheTtl,
+    );
+    if (_textCache.length >= _maxCacheEntries && !_textCache.containsKey(url)) {
+      final oldestKey = _textCache.entries
+          .reduce(
+            (a, b) => a.value.cachedAt.isBefore(b.value.cachedAt) ? a : b,
+          )
+          .key;
+      _textCache.remove(oldestKey);
+    }
+    _textCache[url] = (text: text, cachedAt: now);
+  }
+
+  static bool _isPlainOrMarkdownResponse(String url, String contentType) {
+    final normalizedType = contentType.toLowerCase();
+    if (normalizedType.contains('text/markdown') ||
+        normalizedType.contains('text/plain')) {
+      return true;
+    }
+    if (normalizedType.contains('text/html') ||
+        normalizedType.contains('application/xhtml')) {
+      return false;
+    }
+    final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+    return path.endsWith('.md') ||
+        path.endsWith('.markdown') ||
+        path.endsWith('.txt');
+  }
+
   /// 抓取网页 HTML 原文
   Future<String> _fetchHtml(String url) async {
-    await validateUrlSafety(url);
+    return (await _fetchRaw(url)).body;
+  }
+
+  Future<({String body, String contentType})> _fetchRaw(
+    String url, {
+    bool alreadyValidated = false,
+  }) async {
+    if (!alreadyValidated) {
+      await validateUrlSafety(url);
+    }
 
     logDebug('WebFetchService: 开始抓取 $url');
     final client = http.Client();
@@ -253,11 +324,8 @@ class WebFetchService {
         ),
       );
 
-      final hasCharset =
-          response.headers['content-type']?.toLowerCase().contains(
-                    'charset=',
-                  ) ??
-              false;
+      final contentType = response.headers['content-type'] ?? '';
+      final hasCharset = contentType.toLowerCase().contains('charset=');
       final body = hasCharset
           ? http.Response.bytes(
               bytes,
@@ -265,7 +333,7 @@ class WebFetchService {
               headers: response.headers,
             ).body
           : utf8.decode(bytes, allowMalformed: true);
-      return body;
+      return (body: body, contentType: contentType);
     } finally {
       client.close();
     }
@@ -324,6 +392,15 @@ class WebFetchService {
       document.querySelectorAll(tag).forEach((e) => e.remove());
     }
     return document.outerHtml;
+  }
+
+  /// 规范化纯文本/Markdown（保留缩进与代码块换行）
+  static String _normalizeMarkdown(String text) {
+    return text
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n')
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+        .trim();
   }
 
   /// 规范化空白字符

@@ -1,6 +1,30 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+/// 判断当前目标平台是否为桌面端（Windows / macOS / Linux）。
+bool isDesktopTargetPlatform(TargetPlatform platform) {
+  return platform == TargetPlatform.windows ||
+      platform == TargetPlatform.macOS ||
+      platform == TargetPlatform.linux;
+}
+
+/// 仅在桌面端包裹原生 [Scrollbar]，移动端保持原生无常显滚动条体验。
+Widget wrapWithDesktopScrollbar(
+  BuildContext context, {
+  ScrollController? controller,
+  bool? thumbVisibility,
+  required Widget child,
+}) {
+  if (isDesktopTargetPlatform(Theme.of(context).platform)) {
+    return Scrollbar(
+      controller: controller,
+      thumbVisibility: thumbVisibility,
+      child: child,
+    );
+  }
+  return child;
+}
+
 /// 全局自定义 [ScrollBehavior] 扩展。
 ///
 /// 在默认 [MaterialScrollBehavior] 基础之上，将 [PointerDeviceKind.mouse]

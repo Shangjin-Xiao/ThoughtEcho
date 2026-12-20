@@ -1609,7 +1609,14 @@ void main() {
       tester.widget<IconButton>(bottomButton).onPressed?.call();
       await tester.pump();
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 350));
+      // 逐帧步进检查：向下箭头平滑滚到底部过程中不应越过 maxScrollExtent 跳进空白区
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          listController.position.pixels,
+          lessThanOrEqualTo(listController.position.maxScrollExtent + 1),
+        );
+      }
       expect(
         listController.position.pixels,
         moreOrLessEquals(

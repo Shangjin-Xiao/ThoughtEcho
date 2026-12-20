@@ -571,13 +571,11 @@ extension _NoteListItemsExtension on NoteListViewState {
     BuildContext context, {
     required Widget child,
   }) {
-    if (Theme.of(context).platform == TargetPlatform.windows) {
-      return Scrollbar(
-        controller: _scrollController,
-        child: child,
-      );
-    }
-    return child;
+    return wrapWithDesktopScrollbar(
+      context,
+      controller: _scrollController,
+      child: child,
+    );
   }
 
   void _cancelScrollEndSettledWork() {

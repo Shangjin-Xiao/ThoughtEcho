@@ -10,6 +10,7 @@ import '../../services/chat_session_service.dart';
 import '../../theme/app_semantic_colors.dart';
 import '../../theme/theme_style.dart';
 import '../../utils/app_logger.dart';
+import '../../utils/app_scroll_behavior.dart';
 import '../../utils/time_utils.dart';
 import '../../widgets/app_empty_animation.dart';
 import '../../widgets/app_empty_view.dart';

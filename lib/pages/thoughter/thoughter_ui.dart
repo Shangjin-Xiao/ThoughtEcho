@@ -252,7 +252,8 @@ extension _ThoughterUI on _ThoughterPageState {
                           }
                           return false;
                         },
-                        child: Scrollbar(
+                        child: wrapWithDesktopScrollbar(
+                          context,
                           controller: _scrollController,
                           child: ListView.builder(
                             controller: _scrollController,
