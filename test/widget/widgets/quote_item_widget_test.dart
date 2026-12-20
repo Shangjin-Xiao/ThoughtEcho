@@ -10,6 +10,9 @@ import 'package:thoughtecho/models/app_settings.dart';
 import 'package:thoughtecho/models/note_tag.dart';
 import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/services/settings_service.dart';
+import 'package:thoughtecho/theme/app_semantic_colors.dart';
+import 'package:thoughtecho/theme/theme_style.dart';
+import 'package:thoughtecho/widgets/common/paper_rule_background.dart';
 import 'package:thoughtecho/widgets/note_list/collapsed_media_thumbnail.dart';
 import 'package:thoughtecho/widgets/note_list/collapsed_rich_text.dart';
 import 'package:thoughtecho/widgets/quote_content_widget.dart';
@@ -1372,6 +1375,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(AnimatedSize), findsNothing);
+      expect(find.byType(AnimatedSwitcher), findsNothing);
 
       final collapsedHeight =
           tester.getSize(find.byType(QuoteItemWidget)).height;
@@ -1381,18 +1385,20 @@ void main() {
           matching: find.byType(LayoutBuilder),
         ),
       );
-      final contentStackFinder = find.ancestor(
-        of: find.byType(AnimatedSwitcher),
-        matching: find.byType(Stack),
-      );
-      final contentStackBefore = tester.element(contentStackFinder.first);
+      final quoteContentBefore = tester.element(find.byType(QuoteContent));
 
-      // 外部直接更新 isExpanded：首帧维持旧高度并挂载 AnimatedSize 捕获起始尺寸
+      // 外部直接更新 isExpanded：首帧维持旧高度并按需挂载 AnimatedSize 与 AnimatedSwitcher 捕获起始状态
       parentSetState(() {
         expanded = true;
       });
       await tester.pump(const Duration(milliseconds: 16));
       expect(find.byType(AnimatedSize), findsOneWidget);
+      expect(find.byType(AnimatedSwitcher), findsOneWidget);
+      expect(
+        identical(
+            quoteContentBefore, tester.element(find.byType(QuoteContent))),
+        isTrue,
+      );
       expect(
         tester.getSize(find.byType(QuoteItemWidget)).height,
         closeTo(collapsedHeight, 0.5),
@@ -1403,12 +1409,14 @@ void main() {
         await tester.pump(const Duration(milliseconds: 16));
       }
       expect(find.byType(AnimatedSize), findsOneWidget);
+      expect(find.byType(AnimatedSwitcher), findsOneWidget);
       final midHeight = tester.getSize(find.byType(QuoteItemWidget)).height;
       expect(midHeight, greaterThan(collapsedHeight));
 
-      // 三路动画全部结束后安全卸载 AnimatedSize，且核心子树 Element 恒等
+      // 全部过渡动画结束后安全卸载 AnimatedSize 与 AnimatedSwitcher，且核心子树 Element 恒等
       await tester.pumpAndSettle();
       expect(find.byType(AnimatedSize), findsNothing);
+      expect(find.byType(AnimatedSwitcher), findsNothing);
       final expandedHeight =
           tester.getSize(find.byType(QuoteItemWidget)).height;
       expect(expandedHeight, greaterThan(midHeight));
@@ -1420,12 +1428,163 @@ void main() {
         ),
       );
       expect(identical(layoutBuilderBefore, layoutBuilderAfter), isTrue);
-      expect(
-        identical(contentStackBefore, tester.element(contentStackFinder.first)),
-        isTrue,
-      );
       expect(find.byType(QuoteContent), findsOneWidget);
     });
+
+    testWidgets(
+      '无来源长笔记展开与收起动画中间帧高度平滑过渡且无首帧反向跳变，独立提示行不绘制纸张横线',
+      (tester) async {
+        final quote = _buildQuote(
+          id: 'no-source-smooth-height',
+          content: List.filled(8, _longContentChunk).join('\n'),
+          editSource: 'inline',
+        );
+
+        bool expanded = false;
+        late StateSetter parentSetState;
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider<SettingsService>.value(
+            value: _FakeSettingsService(),
+            child: MaterialApp(
+              localizationsDelegates: const [
+                AppLocalizations.delegate,
+                GlobalMaterialLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+              ],
+              supportedLocales: AppLocalizations.supportedLocales,
+              locale: const Locale('zh'),
+              theme: ThemeData(
+                useMaterial3: true,
+                extensions: [
+                  AppShapeTokens.fromForm(
+                    ThemeStyleForm.paper,
+                    Brightness.light,
+                  ),
+                  AppSemanticColors.light,
+                ],
+              ),
+              home: Material(
+                child: SingleChildScrollView(
+                  child: StatefulBuilder(
+                    builder: (context, setState) {
+                      parentSetState = setState;
+                      return QuoteItemWidget(
+                        quote: quote,
+                        tagMap: const {},
+                        isExpanded: expanded,
+                        onToggleExpanded: (_) {},
+                        onEdit: () {},
+                        onDelete: () {},
+                        onAskAI: () {},
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('双击查看全文'), findsOneWidget);
+        // 纸张横线只包裹正文，不包裹独立折叠提示行
+        expect(
+          find.ancestor(
+            of: find.byType(QuoteContent),
+            matching: find.byType(PaperRuleBackground),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.ancestor(
+            of: find.text('双击查看全文'),
+            matching: find.byType(PaperRuleBackground),
+          ),
+          findsNothing,
+        );
+
+        final collapsedHeight =
+            tester.getSize(find.byType(QuoteItemWidget)).height;
+
+        // 1. 展开过程：逐帧采样，验证首帧不因提示行消失而向下跳变，且中间帧单调平滑递增
+        parentSetState(() {
+          expanded = true;
+        });
+        await tester.pump(const Duration(milliseconds: 16)); // 阶段一挂载
+        expect(find.byType(AnimatedSize), findsOneWidget);
+        expect(
+          tester.getSize(find.byType(QuoteItemWidget)).height,
+          closeTo(collapsedHeight, 0.5),
+        );
+
+        final expandSamples = <double>[];
+        double prevHeight = collapsedHeight;
+        for (int i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          final h = tester.getSize(find.byType(QuoteItemWidget)).height;
+          expandSamples.add(h);
+          expect(
+            h,
+            greaterThanOrEqualTo(prevHeight - 0.5),
+            reason: '展开第 ${i + 1} 帧高度不应反向变矮（prev=$prevHeight, cur=$h）',
+          );
+          prevHeight = h;
+        }
+
+        await tester.pumpAndSettle();
+        final expandedHeight =
+            tester.getSize(find.byType(QuoteItemWidget)).height;
+        expect(expandedHeight, greaterThan(collapsedHeight));
+        expect(
+          expandSamples.any(
+            (h) => h > collapsedHeight + 1.0 && h < expandedHeight - 1.0,
+          ),
+          isTrue,
+          reason: '展开动画应包含介于折叠与展开高度之间的平滑中间帧（samples=$expandSamples）',
+        );
+
+        // 2. 收起过程：逐帧采样，验证首帧不因提示行重新出现而向上跳变，且中间帧单调平滑递减
+        parentSetState(() {
+          expanded = false;
+        });
+        await tester.pump(const Duration(milliseconds: 16)); // 阶段一挂载
+        expect(find.byType(AnimatedSize), findsOneWidget);
+        expect(
+          tester.getSize(find.byType(QuoteItemWidget)).height,
+          closeTo(expandedHeight, 0.5),
+        );
+
+        final collapseSamples = <double>[];
+        prevHeight = expandedHeight;
+        for (int i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          final h = tester.getSize(find.byType(QuoteItemWidget)).height;
+          collapseSamples.add(h);
+          expect(
+            h,
+            lessThanOrEqualTo(prevHeight + 0.5),
+            reason: '收起第 ${i + 1} 帧高度不应反向变高（prev=$prevHeight, cur=$h）',
+          );
+          prevHeight = h;
+        }
+
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSize(find.byType(QuoteItemWidget)).height,
+          closeTo(collapsedHeight, 0.5),
+        );
+        expect(
+          collapseSamples.any(
+            (h) => h < expandedHeight - 1.0 && h > collapsedHeight + 1.0,
+          ),
+          isTrue,
+          reason: '收起动画应包含介于展开与折叠高度之间的平滑中间帧（samples=$collapseSamples）',
+        );
+        expect(find.byType(AnimatedSize), findsNothing);
+      },
+    );
 
     testWidgets(
       '双击展开与收起富文本卡片保持核心子树 Element 恒等、三路动画播完才复位守卫且交叉切换无重复 GlobalKey',
@@ -1498,12 +1657,16 @@ void main() {
         final contentGesture = find.byKey(
           const ValueKey('quote_item.double_tap_region'),
         );
+        expect(find.byType(AnimatedSwitcher), findsNothing);
+        expect(find.byType(AnimatedSize), findsNothing);
 
         // 1. 双击展开富文本卡片
         await tester.tap(contentGesture);
         await tester.pump(const Duration(milliseconds: 40));
         await tester.tap(contentGesture);
         await tester.pump(const Duration(milliseconds: 16)); // 阶段一挂载
+        expect(find.byType(AnimatedSwitcher), findsOneWidget);
+        expect(find.byType(AnimatedSize), findsOneWidget);
         expect(
           identical(layoutBuilderInitial, tester.element(layoutBuilderFinder)),
           isTrue,
@@ -1511,6 +1674,7 @@ void main() {
 
         await tester.pump(const Duration(milliseconds: 16)); // 阶段二切为展开
         expect(expanded, isTrue);
+        expect(find.byType(AnimatedSwitcher), findsOneWidget);
         expect(find.byType(quill.QuillEditor), findsOneWidget);
         final quillElementDuringExpand =
             tester.element(find.byType(quill.QuillEditor));
@@ -1518,6 +1682,7 @@ void main() {
         // 推进至 180ms（超过 170ms 尺寸动画，但早于 200ms 阴影与 240ms 双击反馈）
         await tester.pump(const Duration(milliseconds: 150));
         expect(find.byType(AnimatedSize), findsOneWidget);
+        expect(find.byType(AnimatedSwitcher), findsOneWidget);
         expect(
           identical(
             quillElementDuringExpand,
@@ -1526,9 +1691,10 @@ void main() {
           isTrue,
         );
 
-        // 等待 200ms 阴影与 240ms 双击反馈全部播完，验证 QuillEditor 无二次重建
+        // 等待 200ms 阴影与 240ms 双击反馈全部播完，验证自动卸载且 QuillEditor 无二次重建
         await tester.pumpAndSettle();
         expect(find.byType(AnimatedSize), findsNothing);
+        expect(find.byType(AnimatedSwitcher), findsNothing);
         expect(
           identical(layoutBuilderInitial, tester.element(layoutBuilderFinder)),
           isTrue,
@@ -1592,17 +1758,26 @@ void main() {
 
         await tester.pumpAndSettle();
         expect(find.byType(AnimatedSize), findsNothing);
+        expect(find.byType(AnimatedSwitcher), findsNothing);
         expect(find.byType(AnimatedContainer), findsNothing);
         expect(
           identical(layoutBuilderInitial, tester.element(layoutBuilderFinder)),
           isTrue,
         );
 
-        // 4. 快速连续双击与多选切换交叉场景：不得抛出 Duplicate GlobalKey 异常
+        // 4. 130ms 淡出窗内快速连续双击反转与多选切换交叉场景：不得抛出 Duplicate GlobalKey 异常
+        await tester.tap(contentGesture);
+        await tester.pump(const Duration(milliseconds: 40));
+        await tester.tap(contentGesture);
+        await tester.pump(const Duration(milliseconds: 16)); // 阶段一
+        await tester.pump(const Duration(milliseconds: 16)); // 阶段二展开
+        expect(expanded, isTrue);
+        // 在 130ms 正文淡入淡出尚未完成时立即再次双击反转收起
         await tester.tap(contentGesture);
         await tester.pump(const Duration(milliseconds: 40));
         await tester.tap(contentGesture);
         await tester.pump(const Duration(milliseconds: 16));
+        expect(expanded, isFalse);
         parentSetState(() {
           selectionMode = true;
           isSelected = true;
@@ -1614,6 +1789,8 @@ void main() {
         });
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+        expect(find.byType(AnimatedSize), findsNothing);
+        expect(find.byType(AnimatedSwitcher), findsNothing);
         expect(
           identical(layoutBuilderInitial, tester.element(layoutBuilderFinder)),
           isTrue,
