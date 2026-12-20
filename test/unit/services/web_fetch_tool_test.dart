@@ -282,7 +282,7 @@ void main() {
         expect(capped.content, contains('受 max_chars=500 限制'));
         expect(capped.content, contains('如需续读，请传入 start_line='));
 
-        final singleHugeLine = '${'A' * 495}😀${'B' * 100}';
+        final singleHugeLine = '${'A' * 496}😀${'B' * 100}';
         final singleLineTool = WebFetchTool(
           _FakeWebFetchService(singleHugeLine),
         );
@@ -336,6 +336,155 @@ void main() {
         );
         expect(oob.isError, isFalse);
         expect(oob.content, contains('超出文档总行数'));
+      },
+    );
+
+    test(
+      'outline handles leading indentation, literal hashes, and nested fences',
+      () async {
+        const doc = '# C#\n'
+            '  ## Installation\n'
+            '   ### C# #\n'
+            '    #### Indented code\n'
+            '## Title ###\n'
+            '````markdown\n'
+            '```\n'
+            '# Fake heading inside 4-backtick block\n'
+            '```\n'
+            '```` trailing text is not a close\n'
+            '## Still inside fence\n'
+            '````  \n'
+            '~~~yaml\n'
+            '````\n'
+            '# Inside tilde fence\n'
+            '~~~\n'
+            '## After fences\n';
+        final tool = WebFetchTool(_FakeWebFetchService(doc));
+
+        final result = await tool.execute(
+          ToolCall(
+            id: 'outline_edge_cases',
+            name: 'web_fetch',
+            arguments: const {
+              'url': 'https://203.0.113.1/edge.md',
+              'outline': true,
+            },
+          ),
+        );
+
+        expect(result.isError, isFalse);
+        expect(result.content, contains('1: # C#'));
+        expect(result.content, contains('2: ## Installation'));
+        expect(result.content, contains('3: ### C#'));
+        expect(result.content, isNot(contains('3: ### C# #')));
+        expect(result.content, isNot(contains('4: #### Indented code')));
+        expect(result.content, contains('5: ## Title'));
+        expect(result.content, isNot(contains('5: ## Title ###')));
+        expect(result.content, isNot(contains('Fake heading')));
+        expect(result.content, isNot(contains('Still inside fence')));
+        expect(result.content, isNot(contains('Inside tilde fence')));
+        expect(result.content, contains('17: ## After fences'));
+      },
+    );
+
+    test(
+      'rejects malformed or fractional start_line and end_line values',
+      () async {
+        final tool = WebFetchTool(_FakeWebFetchService('a\nb\nc'));
+
+        final badStart = await tool.execute(
+          ToolCall(
+            id: 'bad_start',
+            name: 'web_fetch',
+            arguments: const {
+              'url': 'https://203.0.113.1/doc.txt',
+              'start_line': '12a',
+            },
+          ),
+        );
+        expect(badStart.isError, isTrue);
+        expect(badStart.content, contains('start_line'));
+
+        final fracEnd = await tool.execute(
+          ToolCall(
+            id: 'frac_end',
+            name: 'web_fetch',
+            arguments: const {
+              'url': 'https://203.0.113.1/doc.txt',
+              'start_line': 1,
+              'end_line': 1.5,
+            },
+          ),
+        );
+        expect(fracEnd.isError, isTrue);
+        expect(fracEnd.content, contains('end_line'));
+
+        final boolStart = await tool.execute(
+          ToolCall(
+            id: 'bool_start',
+            name: 'web_fetch',
+            arguments: const {
+              'url': 'https://203.0.113.1/doc.txt',
+              'start_line': true,
+            },
+          ),
+        );
+        expect(boolStart.isError, isTrue);
+        expect(boolStart.content, contains('start_line'));
+
+        final wholeDouble = await tool.execute(
+          ToolCall(
+            id: 'whole_double',
+            name: 'web_fetch',
+            arguments: const {
+              'url': 'https://203.0.113.1/doc.txt',
+              'start_line': 2.0,
+              'end_line': 2.0,
+            },
+          ),
+        );
+        expect(wholeDouble.isError, isFalse);
+        expect(wholeDouble.content, contains('2: b'));
+      },
+    );
+
+    test(
+      'partial first line reports offset continuation instead of skipping line',
+      () async {
+        final doc = '${'A' * 600}\nsecond-line';
+        final tool = WebFetchTool(_FakeWebFetchService(doc));
+
+        final first = await tool.execute(
+          ToolCall(
+            id: 'partial_line_1',
+            name: 'web_fetch',
+            arguments: const {
+              'url': 'https://203.0.113.1/long-line.txt',
+              'start_line': 1,
+              'max_chars': 500,
+            },
+          ),
+        );
+
+        expect(first.isError, isFalse);
+        expect(first.content, contains('单行超出 max_chars=500 已截断'));
+        expect(first.content, contains('offset=497'));
+        expect(first.content, isNot(contains('start_line=2')));
+
+        final second = await tool.execute(
+          ToolCall(
+            id: 'partial_line_2',
+            name: 'web_fetch',
+            arguments: const {
+              'url': 'https://203.0.113.1/long-line.txt',
+              'offset': 497,
+              'max_chars': 500,
+            },
+          ),
+        );
+
+        expect(second.isError, isFalse);
+        expect(second.content, contains('${'A' * 103}\nsecond-line'));
       },
     );
   });

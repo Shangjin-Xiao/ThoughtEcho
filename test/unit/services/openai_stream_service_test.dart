@@ -1133,6 +1133,120 @@ void main() {
         },
       );
 
+      test(
+        'terminates immediately on [DONE] even when response body stays open',
+        () async {
+          final responseController = StreamController<List<int>>();
+          final client = MockClient.streaming((request, body) async {
+            return http.StreamedResponse(responseController.stream, 200);
+          });
+          final eventController = StreamController<openai.ChatStreamEvent>();
+          final events = <openai.ChatStreamEvent>[];
+          final sub = eventController.stream.listen(events.add);
+
+          responseController.add(
+            utf8.encode(
+              'data: {"id": "1", "choices": [{"index": 0, "delta": {"content": "hello"}}]}\n'
+              'data: [DONE]\n'
+              'data: {"id": "2", "choices": [{"index": 0, "delta": {"content": "ignored"}}]}\n',
+            ),
+          );
+
+          await service
+              .streamWithCustomBody(
+                config: config,
+                requestBody: {'model': 'gemini-2.5-flash'},
+                controller: eventController,
+                httpClient: client,
+              )
+              .timeout(const Duration(seconds: 2));
+          await eventController.close();
+          await sub.cancel();
+
+          expect(events.length, 1);
+          expect(events[0].choices?[0].delta.content, 'hello');
+        },
+      );
+
+      test(
+        'forwards inline SSE error object as stream error and stops reading',
+        () async {
+          final responseController = StreamController<List<int>>();
+          final client = MockClient.streaming((request, body) async {
+            return http.StreamedResponse(responseController.stream, 200);
+          });
+          final eventController = StreamController<openai.ChatStreamEvent>();
+          final events = <openai.ChatStreamEvent>[];
+          final errors = <Object>[];
+          final sub = eventController.stream.listen(
+            events.add,
+            onError: errors.add,
+          );
+
+          responseController.add(
+            utf8.encode(
+              'data: {"id": "1", "choices": [{"index": 0, "delta": {"content": "partial"}}]}\n'
+              'data: {"error": {"message": "Quota exceeded", "code": 429}}\n'
+              'data: {"id": "2", "choices": [{"index": 0, "delta": {"content": "after"}}]}\n',
+            ),
+          );
+
+          await service
+              .streamWithCustomBody(
+                config: config,
+                requestBody: {'model': 'gemini-2.5-flash'},
+                controller: eventController,
+                httpClient: client,
+              )
+              .timeout(const Duration(seconds: 2));
+          await eventController.close();
+          await sub.cancel();
+
+          expect(events.length, 1);
+          expect(events[0].choices?[0].delta.content, 'partial');
+          expect(errors.length, 1);
+          expect(errors[0].toString(), contains('Quota exceeded'));
+        },
+      );
+
+      test(
+        'parseSseLine handles [DONE], inline string error, and null error',
+        () async {
+          final controller =
+              StreamController<openai.ChatStreamEvent>.broadcast();
+          final errors = <Object>[];
+          final events = <openai.ChatStreamEvent>[];
+          final sub = controller.stream.listen(events.add, onError: errors.add);
+
+          expect(
+            OpenAIStreamService.parseSseLine('data: [DONE]', controller),
+            isTrue,
+          );
+          expect(
+            OpenAIStreamService.parseSseLine(
+              'data: {"error": "rate limit"}',
+              controller,
+            ),
+            isTrue,
+          );
+          expect(
+            OpenAIStreamService.parseSseLine(
+              'data: {"id": "ok", "error": null, "choices": [{"index": 0, "delta": {"content": "hi"}}]}',
+              controller,
+            ),
+            isFalse,
+          );
+
+          await Future<void>.delayed(Duration.zero);
+          await sub.cancel();
+          await controller.close();
+          expect(errors.length, 1);
+          expect(errors[0].toString(), contains('rate limit'));
+          expect(events.length, 1);
+          expect(events[0].choices?[0].delta.content, 'hi');
+        },
+      );
+
       test('throws Exception when HTTP response status is not 200', () async {
         final client = MockClient(
           (request) async => http.Response('Server Error', 500),

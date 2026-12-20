@@ -13,9 +13,14 @@ class WebFetchTool extends AgentTool {
   static const int _queryWindowMaxChars = 1600;
   static const int _lineSnapWindowChars = 400;
   static final RegExp _markdownHeadingPattern = RegExp(
-    r'^(#{1,6})\s+(.+?)\s*#*\s*$',
+    r'^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$',
   );
-  static final RegExp _codeFencePattern = RegExp(r'^\s*(```|~~~)');
+  static final RegExp _openCodeFencePattern = RegExp(
+    r'^ {0,3}(`{3,}(?=[^`]*$)|~{3,})',
+  );
+  static final RegExp _closeCodeFencePattern = RegExp(
+    r'^ {0,3}(`{3,}|~{3,})[ \t]*$',
+  );
 
   final WebFetchService _webFetchService;
 
@@ -89,8 +94,24 @@ class WebFetchTool extends AgentTool {
     final maxChars = rawMaxChars.clamp(minAllowedChars, maxAllowedChars);
     final query = call.getString('query').trim();
     final outline = _getBool(call, 'outline');
-    final rawStartLine = _getOptionalInt(call, 'start_line');
-    final rawEndLine = _getOptionalInt(call, 'end_line');
+    final startLineParsed = _parseOptionalInt(call, 'start_line');
+    if (startLineParsed.error != null) {
+      return ToolResult(
+        toolCallId: call.id,
+        content: startLineParsed.error!,
+        isError: true,
+      );
+    }
+    final endLineParsed = _parseOptionalInt(call, 'end_line');
+    if (endLineParsed.error != null) {
+      return ToolResult(
+        toolCallId: call.id,
+        content: endLineParsed.error!,
+        isError: true,
+      );
+    }
+    final rawStartLine = startLineParsed.value;
+    final rawEndLine = endLineParsed.value;
     final hasLineRange = rawStartLine != null || rawEndLine != null;
 
     if (trimmedUrl.isEmpty) {
@@ -223,13 +244,29 @@ class WebFetchTool extends AgentTool {
     return false;
   }
 
-  static int? _getOptionalInt(ToolCall call, String key) {
-    final value = call.arguments[key];
-    if (value == null) return null;
-    if (value is int) return value;
-    if (value is double) return value.toInt();
-    if (value is String) return int.tryParse(value.trim());
-    return null;
+  static const double _maxSafeIntDouble = 9007199254740991;
+
+  static ({int? value, String? error}) _parseOptionalInt(
+    ToolCall call,
+    String key,
+  ) {
+    final raw = call.arguments[key];
+    if (raw == null) return (value: null, error: null);
+    if (raw is int) return (value: raw, error: null);
+    if (raw is double) {
+      if (raw.isFinite &&
+          raw == raw.truncateToDouble() &&
+          raw.abs() <= _maxSafeIntDouble) {
+        return (value: raw.toInt(), error: null);
+      }
+      return (value: null, error: '参数 $key 无效：必须为整数，收到 $raw');
+    }
+    if (raw is String) {
+      final parsed = int.tryParse(raw.trim());
+      if (parsed != null) return (value: parsed, error: null);
+      return (value: null, error: '参数 $key 无效：必须为整数，收到 "$raw"');
+    }
+    return (value: null, error: '参数 $key 无效：必须为整数，收到 ${raw.runtimeType}');
   }
 
   static List<String> _splitLines(String text) {
@@ -240,6 +277,14 @@ class WebFetchTool extends AgentTool {
     ];
   }
 
+  static int _lineStartOffset(List<String> rawLines, int lineNum) {
+    var offset = 0;
+    for (var i = 0; i < lineNum - 1; i++) {
+      offset += rawLines[i].length + 1;
+    }
+    return offset;
+  }
+
   static String _buildOutlineResult({
     required String text,
     required String sourceUrl,
@@ -247,14 +292,29 @@ class WebFetchTool extends AgentTool {
   }) {
     final lines = _splitLines(text);
     final entries = <String>[];
-    var inCodeBlock = false;
+    String? activeFenceChar;
+    var activeFenceLength = 0;
     for (var i = 0; i < lines.length; i++) {
       final line = lines[i];
-      if (_codeFencePattern.hasMatch(line)) {
-        inCodeBlock = !inCodeBlock;
+      if (activeFenceChar != null) {
+        final closeMatch = _closeCodeFencePattern.firstMatch(line);
+        if (closeMatch != null) {
+          final marker = closeMatch.group(1)!;
+          if (marker[0] == activeFenceChar &&
+              marker.length >= activeFenceLength) {
+            activeFenceChar = null;
+            activeFenceLength = 0;
+          }
+        }
         continue;
       }
-      if (inCodeBlock) continue;
+      final openMatch = _openCodeFencePattern.firstMatch(line);
+      if (openMatch != null) {
+        final marker = openMatch.group(1)!;
+        activeFenceChar = marker[0];
+        activeFenceLength = marker.length;
+        continue;
+      }
       final match = _markdownHeadingPattern.firstMatch(line);
       if (match == null) continue;
       final hashes = match.group(1)!;
@@ -298,7 +358,11 @@ class WebFetchTool extends AgentTool {
     int? endLine,
     required int maxChars,
   }) {
-    final lines = _splitLines(text);
+    final rawLines = text.split('\n');
+    final lines = [
+      for (final line in rawLines)
+        line.endsWith('\r') ? line.substring(0, line.length - 1) : line,
+    ];
     if (startLine > lines.length) {
       return '[start_line=$startLine 超出文档总行数 ${lines.length}，已无更多内容]';
     }
@@ -307,9 +371,11 @@ class WebFetchTool extends AgentTool {
     final buffer = StringBuffer();
     var lastLine = startLine - 1;
     var truncatedByChars = false;
+    var partialLineNextOffset = -1;
 
     for (var lineNum = startLine; lineNum <= effectiveEndLine; lineNum++) {
-      final formatted = '$lineNum: ${lines[lineNum - 1]}';
+      final prefix = '$lineNum: ';
+      final formatted = '$prefix${lines[lineNum - 1]}';
       final separatorLen = lastLine < startLine ? 0 : 1;
       if (lastLine >= startLine &&
           buffer.length + separatorLen + formatted.length > maxChars) {
@@ -320,8 +386,13 @@ class WebFetchTool extends AgentTool {
         final safeEnd = _adjustEndBoundary(formatted, maxChars);
         buffer.write(formatted.substring(0, safeEnd));
         lastLine = lineNum;
-        truncatedByChars =
-            lineNum < effectiveEndLine || safeEnd < formatted.length;
+        final isPartialLine = safeEnd < formatted.length;
+        truncatedByChars = lineNum < effectiveEndLine || isPartialLine;
+        if (isPartialLine) {
+          final consumedLineChars = math.max(0, safeEnd - prefix.length);
+          partialLineNextOffset =
+              _lineStartOffset(rawLines, lineNum) + consumedLineChars;
+        }
         break;
       }
       if (lastLine >= startLine) buffer.write('\n');
@@ -330,6 +401,9 @@ class WebFetchTool extends AgentTool {
     }
 
     final wrapped = wrapWebContent(buffer.toString(), source: sourceUrl);
+    if (partialLineNextOffset >= 0) {
+      return '$wrapped\n\n[行范围返回：$startLine–$lastLine / 共 ${lines.length} 行（单行超出 max_chars=$maxChars 已截断）。如需续读该行剩余内容，请改用 offset=$partialLineNextOffset（不要传入 start_line / end_line）]';
+    }
     if (truncatedByChars && lastLine < effectiveEndLine) {
       final endHint = endLine != null ? ', end_line=$effectiveEndLine' : '';
       return '$wrapped\n\n[行范围返回：$startLine–$lastLine / 共 ${lines.length} 行（受 max_chars=$maxChars 限制）。如需续读，请传入 start_line=${lastLine + 1}$endHint]';

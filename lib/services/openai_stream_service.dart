@@ -633,16 +633,20 @@ class OpenAIStreamService extends ChangeNotifier {
         ..headers.addAll(headers)
         ..body = jsonBody;
 
-      final response = await client.send(request);
+      final response = await client.send(request).timeout(config.timeout);
 
       if (response.statusCode != 200) {
-        final body = await response.stream.bytesToString();
+        final body = await response.stream.bytesToString().timeout(
+              config.timeout,
+            );
         throw Exception('AI 请求失败 (HTTP ${response.statusCode}): $body');
       }
 
       String partialLine = '';
+      var done = false;
 
-      await for (final chunk in response.stream.transform(utf8.decoder)) {
+      await for (final chunk
+          in response.stream.transform(utf8.decoder).timeout(config.timeout)) {
         if (controller.isClosed) break;
 
         final text = partialLine + chunk;
@@ -653,9 +657,14 @@ class OpenAIStreamService extends ChangeNotifier {
           final line = text.substring(startIndex, newlineIndex);
           startIndex = newlineIndex + 1;
 
-          _parseSseLine(line, controller);
+          if (_parseSseLine(line, controller)) {
+            done = true;
+            break;
+          }
           if (controller.isClosed) break;
         }
+
+        if (done || controller.isClosed) break;
 
         partialLine = text.substring(startIndex);
         if (partialLine.length > maxSseLineLength) {
@@ -663,8 +672,8 @@ class OpenAIStreamService extends ChangeNotifier {
         }
       }
 
-      // 当响应流读取完成（Stream 结束）且 controller 未关闭时，若 partialLine 中仍有残余文本，进行最后一次兜底解析刷新
-      if (!controller.isClosed && partialLine.isNotEmpty) {
+      // 当响应流读取完成（Stream 结束）且未收到终止标记时，若 partialLine 中仍有残余文本，进行最后一次兜底解析刷新
+      if (!done && !controller.isClosed && partialLine.isNotEmpty) {
         _parseSseLine(partialLine, controller);
         partialLine = '';
       }
@@ -676,20 +685,42 @@ class OpenAIStreamService extends ChangeNotifier {
   }
 
   /// 解析单行 SSE 数据并向控制器派发事件
-  static void _parseSseLine(
+  ///
+  /// 收到 `[DONE]` 结束标记或内联 `error` 载荷时返回 `true`，通知读取循环立即终止。
+  static bool _parseSseLine(
     String line,
     StreamController<openai.ChatStreamEvent> controller,
   ) {
     final trimmed = line.trim();
-    if (trimmed.isEmpty) return;
+    if (trimmed.isEmpty) return false;
 
     if (trimmed.startsWith('data:')) {
       final data = trimmed.substring(5).trim();
-      if (data.isEmpty || data == '[DONE]') return;
+      if (data.isEmpty) return false;
+      if (data == '[DONE]') return true;
 
       try {
-        final json = jsonDecode(data) as Map<String, dynamic>;
-        final event = openai.ChatStreamEvent.fromJson(json);
+        final decoded = jsonDecode(data);
+        if (decoded is! Map<String, dynamic>) {
+          return false;
+        }
+        final errorPayload = decoded['error'];
+        if (errorPayload != null) {
+          final String message;
+          if (errorPayload is Map<String, dynamic>) {
+            final rawMessage = errorPayload['message']?.toString().trim();
+            message = (rawMessage != null && rawMessage.isNotEmpty)
+                ? rawMessage
+                : jsonEncode(errorPayload);
+          } else {
+            message = errorPayload.toString();
+          }
+          if (!controller.isClosed) {
+            controller.addError(Exception('AI 流式响应错误: $message'));
+          }
+          return true;
+        }
+        final event = openai.ChatStreamEvent.fromJson(decoded);
         if (!controller.isClosed) {
           controller.add(event);
         }
@@ -698,11 +729,12 @@ class OpenAIStreamService extends ChangeNotifier {
         logDebug('[OpenAIStreamService] SSE 解析错误: $e');
       }
     }
+    return false;
   }
 
   /// 供单元测试验证单行 SSE 解析逻辑
   @visibleForTesting
-  static void parseSseLine(
+  static bool parseSseLine(
     String line,
     StreamController<openai.ChatStreamEvent> controller,
   ) =>
