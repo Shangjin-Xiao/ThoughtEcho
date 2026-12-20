@@ -247,28 +247,34 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
       final memoryPressure = await memoryManager.getMemoryPressureLevel();
       if (!mounted) return;
 
-      if (memoryPressure >= 3) {
-        // 临界状态
-        logDebug('内存不足，回退到纯文本模式');
-        _editorState.richTextLoadFailed = true;
-        final plainContent = widget.initialQuote?.content ??
-            _editorState.fullInitialQuote?.content;
-        _initializeAsPlainText(plainContent);
-        return;
-      }
-
       // 根据内容大小和内存压力选择处理策略
-      if (contentSize > 10 * 1024 * 1024) {
-        // 10MB以上
-        logDebug('超大富文本内容，使用分段加载');
-        await _initializeWithChunkedLoading(deltaContent);
-      } else if (contentSize > 2 * 1024 * 1024 || memoryPressure >= 2) {
-        // 2MB以上或高内存压力
-        logDebug('大富文本内容，使用后台处理');
-        await _initializeWithIsolate(deltaContent);
-      } else {
-        logDebug('普通富文本内容，直接处理');
-        await _initializeDirectly(deltaContent);
+      final strategy = NoteFullEditorPage.selectRichTextInitStrategy(
+        contentLength: contentSize,
+        memoryPressure: memoryPressure,
+      );
+      switch (strategy) {
+        case RichTextInitStrategy.plainTextFallback:
+          // 临界状态
+          logDebug('内存不足，回退到纯文本模式');
+          _editorState.richTextLoadFailed = true;
+          final plainContent = widget.initialQuote?.content ??
+              _editorState.fullInitialQuote?.content;
+          _initializeAsPlainText(plainContent);
+          return;
+        case RichTextInitStrategy.chunked:
+          // 10M字符以上
+          logDebug('超大富文本内容，使用分段加载');
+          await _initializeWithChunkedLoading(deltaContent);
+          break;
+        case RichTextInitStrategy.isolate:
+          // 超过 256K 字符阈值或高内存压力
+          logDebug('中大型富文本内容，使用后台处理');
+          await _initializeWithIsolate(deltaContent);
+          break;
+        case RichTextInitStrategy.direct:
+          logDebug('普通富文本内容，直接处理');
+          await _initializeDirectly(deltaContent);
+          break;
       }
     } catch (e) {
       logDebug('富文本初始化失败: $e，回退到纯文本');
@@ -280,20 +286,12 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
     }
   }
 
-  /// 修复：直接初始化富文本内容，增加Delta格式验证
+  /// 直接初始化富文本内容（单次解码并校验 Delta 结构）
   Future<void> _initializeDirectly(String deltaContent) async {
     try {
-      // 修复：验证Delta格式的完整性
-      if (!_isValidDeltaFormat(deltaContent)) {
-        throw const FormatException('Delta格式无效');
-      }
-
-      final deltaJson = jsonDecode(deltaContent);
-
-      // 修复：验证解析后的JSON结构
-      if (!_isValidDeltaJson(deltaJson)) {
-        throw const FormatException('Delta JSON结构无效');
-      }
+      final deltaJson = NoteFullEditorPage.parseAndValidateDeltaJson(
+        deltaContent,
+      );
 
       final document = quill.Document.fromJson(deltaJson);
 
@@ -327,46 +325,13 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
     }
   }
 
-  /// 修复：验证Delta格式的基本有效性
-  bool _isValidDeltaFormat(String deltaContent) {
-    try {
-      if (deltaContent.trim().isEmpty) return false;
-
-      // 基本JSON格式检查
-      final decoded = jsonDecode(deltaContent);
-      return decoded is List || decoded is Map;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  /// 修复：验证Delta JSON结构的有效性
-  bool _isValidDeltaJson(dynamic deltaJson) {
-    try {
-      if (deltaJson is List) {
-        // 验证Delta操作数组
-        for (final op in deltaJson) {
-          if (op is! Map<String, dynamic>) return false;
-          if (!op.containsKey('insert') &&
-              !op.containsKey('retain') &&
-              !op.containsKey('delete')) {
-            return false;
-          }
-        }
-        return true;
-      } else if (deltaJson is Map<String, dynamic>) {
-        // 验证Document格式
-        return deltaJson.containsKey('ops') && deltaJson['ops'] is List;
-      }
-      return false;
-    } catch (e) {
-      return false;
-    }
-  }
-
   /// 使用Isolate初始化富文本内容
   Future<void> _initializeWithIsolate(String deltaContent) async {
     try {
+      final hook = NoteFullEditorPage.debugBeforeIsolateParseHook;
+      if (hook != null) {
+        await hook();
+      }
       final deltaJson = await compute(
         _NoteFullEditorPageState._parseJsonInIsolate,
         deltaContent,
