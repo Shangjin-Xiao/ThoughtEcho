@@ -307,6 +307,22 @@ List<RichTextBlock> parseDeltaRichText(String? deltaContent) {
   return blocks;
 }
 
+/// 从已解析的富文本块序列派生媒体摘要，避免对同一份 delta 再次执行 `jsonDecode`。
+DeltaMediaSummary summarizeRichTextBlocksMedia(Iterable<RichTextBlock> blocks) {
+  return summarizeDeltaMediaRefs(_iterBlockMediaRefs(blocks));
+}
+
+Iterable<DeltaMediaRef> _iterBlockMediaRefs(
+  Iterable<RichTextBlock> blocks,
+) sync* {
+  for (final block in blocks) {
+    final media = block.media;
+    if (block.isMedia && media != null) {
+      yield media;
+    }
+  }
+}
+
 /// 「折叠时加粗内容优先」设置下的块排序：带加粗的块提到前面，其余保持原序。
 ///
 /// 没有加粗内容时内容原样返回。返回值一律不可修改——调用方拿到的是共享缓存里的
@@ -628,6 +644,13 @@ class DeltaRichTextCache {
     if (micros > _worstWorkMicros) {
       _worstWorkMicros = micros;
     }
+
+    // 联动回填 DeltaMediaCache：普通媒体同时写入摘要与布尔缓存，`data:` 媒体仅写
+    // 布尔缓存、跳过摘要 LRU，避免后续 hasMediaOf / of 再次触发 jsonDecode。
+    DeltaMediaCache.recordParsedSummary(
+      key,
+      summarizeRichTextBlocksMedia(blocks),
+    );
 
     // 带 `data:` 内嵌媒体的笔记不进缓存：那种 source 就是整段 base64，200 条缓存
     // 全是这种笔记时能把若干十 MB 长期钉在堆上。这类笔记本来就少，重解一次远比

@@ -9,7 +9,10 @@ import 'package:thoughtecho/utils/delta_rich_text_parser.dart';
 /// 转换器保证。所以属性映射在这里逐项断言——golden 用的是测试默认字体，所有字形
 /// 都是同样的方块，粗体/斜体/字体族在图里根本看不出差别，恰好是最需要盯住的几项。
 void main() {
-  setUp(DeltaRichTextCache.clear);
+  setUp(() {
+    DeltaRichTextCache.clear();
+    DeltaMediaCache.clear();
+  });
 
   String deltaOf(List<Map<String, dynamic>> ops) => jsonEncode(ops);
 
@@ -563,6 +566,71 @@ void main() {
         ),
         throwsUnsupportedError,
       );
+    });
+
+    test('普通富文本经由 DeltaRichTextCache.of 后联动回填 DeltaMediaCache，后续零未命中', () {
+      final delta = deltaOf([
+        {'insert': '配图\n'},
+        {
+          'insert': {'image': 'https://example.com/pic.png'},
+        },
+        {
+          'insert': {
+            'custom': {'audio': '/tmp/voice.m4a'},
+          },
+        },
+        {'insert': '\n'},
+      ]);
+
+      final blocks = DeltaRichTextCache.of(delta);
+      expect(blocks.any((b) => b.isMedia), isTrue);
+      expect(DeltaRichTextCache.stats['missCount'], 1);
+      expect(DeltaMediaCache.stats['missCount'], 0);
+      expect(DeltaMediaCache.stats['cacheSize'], 1);
+      expect(DeltaMediaCache.stats['hasMediaCacheSize'], 1);
+
+      expect(DeltaMediaCache.hasMediaOf(delta), isTrue);
+      final summary = DeltaMediaCache.of(delta);
+      expect(summary.firstImageSource, 'https://example.com/pic.png');
+      expect(summary.imageCount, 1);
+      expect(summary.audioCount, 1);
+      expect(DeltaMediaCache.stats['missCount'], 0);
+      expect(DeltaMediaCache.stats['hitCount'], 1);
+    });
+
+    test('无来源畸形图片节点经由 summarizeRichTextBlocksMedia 与回填后保持 hasMedia == false',
+        () {
+      final delta = deltaOf([
+        {
+          'insert': {'image': ''},
+        },
+        {'insert': '短文本\n'},
+      ]);
+
+      final blocks = DeltaRichTextCache.of(delta);
+      final summary = summarizeRichTextBlocksMedia(blocks);
+      expect(summary.hasMedia, isFalse);
+      expect(summary.imageCount, 0);
+      expect(DeltaMediaCache.hasMediaOf(delta), isFalse);
+      expect(DeltaMediaCache.of(delta).hasMedia, isFalse);
+      expect(DeltaMediaCache.stats['missCount'], 0);
+    });
+
+    test('内嵌 data: 图片卡片回填布尔缓存但保持双 LRU cacheSize == 0', () {
+      final delta = deltaOf([
+        {
+          'insert': {'image': 'data:image/png;base64,AAAA'},
+        },
+        {'insert': '说明\n'},
+      ]);
+
+      DeltaRichTextCache.of(delta);
+
+      expect(DeltaRichTextCache.stats['cacheSize'], 0);
+      expect(DeltaMediaCache.stats['cacheSize'], 0);
+      expect(DeltaMediaCache.stats['hasMediaCacheSize'], 1);
+      expect(DeltaMediaCache.hasMediaOf(delta), isTrue);
+      expect(DeltaMediaCache.stats['missCount'], 0);
     });
   });
 }

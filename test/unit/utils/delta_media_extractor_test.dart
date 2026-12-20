@@ -454,4 +454,81 @@ void main() {
       expect(extractDeltaImageSources(delta), ['a.png', 'b.png']);
     });
   });
+
+  group('summarizeDeltaMediaRefs 与 recordParsedSummary', () {
+    setUp(DeltaMediaCache.clear);
+
+    test('summarizeDeltaMediaRefs 统计口径与 parseDeltaMedia 一致，空来源图片不计数', () {
+      expect(summarizeDeltaMediaRefs(const []), DeltaMediaSummary.empty);
+
+      final malformedOnly = summarizeDeltaMediaRefs(const [
+        DeltaMediaRef(kind: DeltaMediaKind.image, source: null),
+        DeltaMediaRef(kind: DeltaMediaKind.image, source: ''),
+      ]);
+      expect(malformedOnly.hasMedia, isFalse);
+      expect(malformedOnly.imageCount, 0);
+      expect(malformedOnly.firstImageSource, isNull);
+
+      final mixed = summarizeDeltaMediaRefs(const [
+        DeltaMediaRef(kind: DeltaMediaKind.image, source: ''),
+        DeltaMediaRef(kind: DeltaMediaKind.image, source: 'first.png'),
+        DeltaMediaRef(kind: DeltaMediaKind.image, source: 'second.png'),
+        DeltaMediaRef(kind: DeltaMediaKind.video, source: 'clip.mp4'),
+        DeltaMediaRef(kind: DeltaMediaKind.audio, source: 'voice.m4a'),
+      ]);
+      expect(mixed.firstImageSource, 'first.png');
+      expect(mixed.imageCount, 2);
+      expect(mixed.videoCount, 1);
+      expect(mixed.audioCount, 1);
+      expect(mixed.hasMedia, isTrue);
+    });
+
+    test('recordParsedSummary 回填普通媒体后，of 与 hasMediaOf 均零未命中', () {
+      final delta = jsonEncode([
+        {
+          'insert': {'image': 'backfill.png'},
+        },
+        {'insert': '\n'},
+      ]);
+      final key = DeltaContentFingerprint.of(delta);
+      const summary = DeltaMediaSummary(
+        firstImageSource: 'backfill.png',
+        imageCount: 1,
+        videoCount: 0,
+        audioCount: 0,
+      );
+
+      DeltaMediaCache.recordParsedSummary(key, summary);
+
+      expect(DeltaMediaCache.stats['cacheSize'], 1);
+      expect(DeltaMediaCache.stats['hasMediaCacheSize'], 1);
+      expect(DeltaMediaCache.hasMediaOf(delta), isTrue);
+      expect(identical(DeltaMediaCache.of(delta), summary), isTrue);
+      expect(DeltaMediaCache.stats['missCount'], 0);
+      expect(DeltaMediaCache.stats['hitCount'], 1);
+    });
+
+    test('recordParsedSummary 对 data: 首图只回填布尔缓存，不写入 LRU 摘要缓存', () {
+      final delta = jsonEncode([
+        {
+          'insert': {'image': 'data:image/png;base64,AAAA'},
+        },
+        {'insert': '\n'},
+      ]);
+      final key = DeltaContentFingerprint.of(delta);
+      const summary = DeltaMediaSummary(
+        firstImageSource: 'data:image/png;base64,AAAA',
+        imageCount: 1,
+        videoCount: 0,
+        audioCount: 0,
+      );
+
+      DeltaMediaCache.recordParsedSummary(key, summary);
+
+      expect(DeltaMediaCache.stats['cacheSize'], 0);
+      expect(DeltaMediaCache.stats['hasMediaCacheSize'], 1);
+      expect(DeltaMediaCache.hasMediaOf(delta), isTrue);
+      expect(DeltaMediaCache.stats['missCount'], 0);
+    });
+  });
 }
