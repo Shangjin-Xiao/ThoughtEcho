@@ -2,6 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../gen_l10n/app_localizations.dart';
+import '../../utils/app_logger.dart';
+import '../app_snackbar.dart';
+
 class AIWorkflowNoticeCard extends StatelessWidget {
   const AIWorkflowNoticeCard({
     super.key,
@@ -88,14 +92,40 @@ class AIWorkflowMarkdownCard extends StatelessWidget {
             MarkdownBody(
               data: content,
               selectable: true,
-              onTapLink: (text, href, title) async {
-                if (href == null || href.isEmpty) return;
+              onTapLink: (_, href, __) async {
+                final trimmed = href?.trim();
+                if (trimmed == null || trimmed.isEmpty) return;
+                final uri = Uri.tryParse(trimmed);
+                if (uri == null) return;
+                final scheme = uri.scheme.toLowerCase();
+                final isAllowedWeb = (scheme == 'http' || scheme == 'https') &&
+                    uri.hasAuthority &&
+                    uri.host.isNotEmpty;
+                if (!isAllowedWeb && scheme != 'mailto') return;
                 try {
-                  final uri = Uri.tryParse(href);
-                  if (uri != null && await canLaunchUrl(uri)) {
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  final launched = await launchUrl(
+                    uri,
+                    mode: LaunchMode.externalApplication,
+                  );
+                  if (!launched && context.mounted) {
+                    AppSnackBar.warning(
+                      context,
+                      AppLocalizations.of(context).openLinkFailed,
+                    );
                   }
-                } catch (_) {}
+                } catch (e, stackTrace) {
+                  AppLogger.w(
+                    'Failed to open workflow card markdown link: $trimmed',
+                    error: e,
+                    stackTrace: stackTrace,
+                  );
+                  if (context.mounted) {
+                    AppSnackBar.warning(
+                      context,
+                      AppLocalizations.of(context).openLinkFailed,
+                    );
+                  }
+                }
               },
             ),
           ],

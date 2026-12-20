@@ -769,4 +769,61 @@ void main() {
     expect(batchDeletedIds, contains('bulk-99'));
     expect(find.byType(AppEmptyView), findsOneWidget);
   });
+
+  testWidgets(
+      'invalidates grouped list cache when clock crosses 24h boundary without reloading sessions',
+      (tester) async {
+    final sessionLastActiveAt = DateTime(2026, 12, 19, 10, 0);
+    var fakeNow = sessionLastActiveAt.add(const Duration(hours: 23));
+    final session = _session(
+      id: 'cross-day',
+      title: '跨日会话',
+      lastActiveAt: sessionLastActiveAt,
+    );
+    final service = _FakeChatSessionService(
+      sessions: [session],
+      messageCounts: const {'cross-day': 2},
+      searchResults: [
+        ChatSessionSearchResult(
+          session: session,
+          snippet: '跨日会话',
+          matchStart: 0,
+          matchEnd: 2,
+          isTruncated: false,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      _buildTestApp(
+        SessionHistoryPage(
+          noteId: '',
+          currentSessionId: null,
+          chatSessionService: service,
+          onSelect: (_) {},
+          onDelete: (_) {},
+          onNewChat: () {},
+          nowProvider: () => fakeNow,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(SessionHistoryPage)),
+    );
+    expect(find.text(l10n.sessionGroupToday), findsOneWidget);
+    expect(find.text(l10n.sessionGroupYesterday), findsNothing);
+
+    // 跨越 24 小时边界但保持 _sessions 引用不变，触发搜索再清空以重建列表
+    fakeNow = sessionLastActiveAt.add(const Duration(hours: 25));
+    await tester.enterText(find.byType(TextField), '跨日');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pumpAndSettle();
+
+    expect(find.text(l10n.sessionGroupToday), findsNothing);
+    expect(find.text(l10n.sessionGroupYesterday), findsOneWidget);
+    expect(find.text('跨日会话'), findsOneWidget);
+  });
 }

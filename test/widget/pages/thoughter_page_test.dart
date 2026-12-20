@@ -5341,6 +5341,85 @@ void main() {
           paperTheme.colorScheme.onSurfaceVariant,
         );
       });
+
+      testWidgets(
+          'AI 回复与开场白中的 Markdown 链接在 canLaunchUrl 为 false 时仍直接调用 launchUrl 且拦截非法协议',
+          (tester) async {
+        const channel = MethodChannel('plugins.flutter.io/url_launcher');
+        final launchedUrls = <String>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (MethodCall call) async {
+          if (call.method == 'canLaunch' || call.method == 'canLaunchUrl') {
+            return false;
+          }
+          if (call.method == 'launch' || call.method == 'launchUrl') {
+            final args = call.arguments;
+            if (args is Map && args['url'] is String) {
+              launchedUrls.add(args['url'] as String);
+            }
+            return true;
+          }
+          return false;
+        });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null);
+        });
+
+        final agentService = _FakeAgentService(
+          settingsService: settingsService,
+          responseContent:
+              '查看 [网页版用户手册](https://note.shangjinyun.cn/zh/user-guide.html) 了解更多。',
+        );
+
+        await tester.pumpWidget(
+          await _buildHarness(
+            settingsService: settingsService,
+            chatSessionService: chatSessionService,
+            agentService: agentService,
+            child: const ThoughterPage(
+              entrySource: ThoughterEntrySource.explore,
+              openingMessage: '欢迎查看 [快速开始](https://note.shangjinyun.cn/zh/)',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final openingMarkdown =
+            tester.widget<MarkdownBody>(find.byType(MarkdownBody).first);
+        expect(openingMarkdown.onTapLink, isNotNull);
+        openingMarkdown.onTapLink!(
+          '快速开始',
+          'https://note.shangjinyun.cn/zh/',
+          '',
+        );
+        await tester.pump();
+
+        // 非法协议应被拦截
+        openingMarkdown.onTapLink!('危险链接', 'javascript:alert(1)', '');
+        await tester.pump();
+
+        await _submitInput(tester, '用户手册在哪里');
+        await _settleAgentTurn(tester);
+        await tester.pumpAndSettle();
+
+        final replyMarkdown =
+            tester.widget<MarkdownBody>(find.byType(MarkdownBody).last);
+        replyMarkdown.onTapLink!(
+          '网页版用户手册',
+          'https://note.shangjinyun.cn/zh/user-guide.html',
+          '',
+        );
+        await tester.pump();
+
+        expect(
+          launchedUrls,
+          equals([
+            'https://note.shangjinyun.cn/zh/',
+            'https://note.shangjinyun.cn/zh/user-guide.html',
+          ]),
+        );
+      });
     });
   });
 }

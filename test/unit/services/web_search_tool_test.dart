@@ -3,6 +3,7 @@ import 'package:thoughtecho/services/agent_tool.dart';
 import 'package:thoughtecho/services/agent_tools/web_search_tool.dart';
 import 'package:thoughtecho/services/settings_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:async';
 
 import '../../test_harness.dart';
 
@@ -381,6 +382,100 @@ void main() {
         );
         expect(result.isError, isFalse);
         expect(regions.length, equals(1));
+      });
+    });
+
+    group('limit enforcement and auto fallback routing', () {
+      test(
+          'truncates results strictly to requested limit even if backend ignores maxResults',
+          () async {
+        final rawTenResults = List.generate(
+          10,
+          (i) => {
+            'title': '结果 ${i + 1}',
+            'body': '摘要 ${i + 1}',
+            'href': 'https://example.com/${i + 1}',
+          },
+        );
+        final tool = WebSearchTool(
+          _MockSettingsService('zh'),
+          (query,
+              {required backend, required region, required maxResults}) async {
+            return rawTenResults;
+          },
+        );
+
+        final limit3Result = await tool.execute(
+          ToolCall(
+            id: 'limit_3',
+            name: 'web_search',
+            arguments: const {'query': 'ThoughtEcho', 'limit': 3},
+          ),
+        );
+        expect(limit3Result.isError, isFalse);
+        expect(limit3Result.content, contains('1. 结果 1'));
+        expect(limit3Result.content, contains('3. 结果 3'));
+        expect(limit3Result.content, isNot(contains('4. 结果 4')));
+        expect(limit3Result.content, isNot(contains('10. 结果 10')));
+
+        final limit5Result = await tool.execute(
+          ToolCall(
+            id: 'limit_5',
+            name: 'web_search',
+            arguments: const {'query': 'ThoughtEcho', 'limit': 5},
+          ),
+        );
+        expect(limit5Result.isError, isFalse);
+        expect(limit5Result.content, contains('5. 结果 5'));
+        expect(limit5Result.content, isNot(contains('6. 结果 6')));
+      });
+
+      test(
+          'auto fallback prefers duckduckgo then google then bing and caps results',
+          () async {
+        final tried = <String>[];
+        final results = await WebSearchTool.runAutoSearchWithFallback(
+          maxResults: 2,
+          perBackendTimeout: const Duration(milliseconds: 50),
+          executeBackend: (backend) async {
+            tried.add(backend);
+            if (backend == 'duckduckgo') {
+              await Future<void>.delayed(const Duration(milliseconds: 120));
+              return _mockResult('太慢的 DDG');
+            }
+            if (backend == 'google') {
+              return [
+                {'title': 'G1', 'body': 'b1', 'href': 'https://g.test/1'},
+                {'title': 'G2', 'body': 'b2', 'href': 'https://g.test/2'},
+                {'title': 'G3', 'body': 'b3', 'href': 'https://g.test/3'},
+              ];
+            }
+            return _mockResult('不应走到 Bing');
+          },
+        );
+
+        expect(tried, equals(['duckduckgo', 'google']));
+        expect(results.length, equals(2));
+        expect(results.first['title'], equals('G1'));
+      });
+
+      test(
+          'auto fallback continues to bing when earlier backends return empty or throw',
+          () async {
+        final tried = <String>[];
+        final results = await WebSearchTool.runAutoSearchWithFallback(
+          maxResults: 3,
+          perBackendTimeout: const Duration(milliseconds: 50),
+          executeBackend: (backend) async {
+            tried.add(backend);
+            if (backend == 'duckduckgo') return const [];
+            if (backend == 'google') throw StateError('blocked');
+            return _mockResult('Bing 兜底');
+          },
+        );
+
+        expect(tried, equals(['duckduckgo', 'google', 'bing']));
+        expect(results.single['title'], equals('Bing 兜底'));
       });
     });
   });

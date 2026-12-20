@@ -154,7 +154,7 @@ extension _SessionHistoryPageContent on _SessionHistoryPageState {
   ) {
     final shapeTokens = AppShapeTokens.of(context);
     final semanticColors = AppSemanticColors.of(context);
-    final now = DateTime.now();
+    final now = widget.nowProvider?.call() ?? DateTime.now();
     final items = _getGroupedListItems(context, sessions, l10n, now: now);
 
     return Scrollbar(

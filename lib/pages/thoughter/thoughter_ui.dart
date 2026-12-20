@@ -681,6 +681,49 @@ extension _ThoughterUI on _ThoughterPageState {
     return !first.isUser && first.id == message.id;
   }
 
+  /// 打开 Thoughter Markdown 中的外部链接。
+  ///
+  /// 直接调用 [launchUrl] 而不依赖 [canLaunchUrl] 前置拦截，避免部分
+  /// Android 设备/系统版本在包可见性受限时误判返回 false。
+  Future<void> _openMarkdownLink(String? href) async {
+    final trimmed = href?.trim();
+    if (trimmed == null || trimmed.isEmpty) return;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return;
+    final scheme = uri.scheme.toLowerCase();
+    final isAllowedWeb = (scheme == 'http' || scheme == 'https') &&
+        uri.hasAuthority &&
+        uri.host.isNotEmpty;
+    if (!isAllowedWeb && scheme != 'mailto') {
+      return;
+    }
+
+    try {
+      final launched = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched && mounted) {
+        AppSnackBar.warning(
+          context,
+          AppLocalizations.of(context).openLinkFailed,
+        );
+      }
+    } catch (e, stackTrace) {
+      AppLogger.w(
+        'Failed to open Thoughter markdown link: $trimmed',
+        error: e,
+        stackTrace: stackTrace,
+      );
+      if (mounted) {
+        AppSnackBar.warning(
+          context,
+          AppLocalizations.of(context).openLinkFailed,
+        );
+      }
+    }
+  }
+
   /// 开场白：左侧一条细竖线的引言块，正文弱一档，不带任何操作。
   Widget _buildOpeningMessage(app_chat.ChatMessage message, ThemeData theme) {
     return Padding(
@@ -712,6 +755,7 @@ extension _ThoughterUI on _ThoughterPageState {
                     height: 1.6,
                   ),
                 ),
+                onTapLink: (_, href, __) => _openMarkdownLink(href),
               ),
             ),
           ],
@@ -832,15 +876,7 @@ extension _ThoughterUI on _ThoughterPageState {
                 theme,
                 theme.colorScheme.onSurface,
               ),
-              onTapLink: (text, href, title) async {
-                if (href == null || href.isEmpty) return;
-                try {
-                  final uri = Uri.tryParse(href);
-                  if (uri != null && await canLaunchUrl(uri)) {
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
-                  }
-                } catch (_) {}
-              },
+              onTapLink: (_, href, __) => _openMarkdownLink(href),
             ),
           // 生成完成后才给操作行：流式过程中正文还在长，复制到的是半截；
           // 一轮里只有收尾那条挂操作行（见 _isTurnClosingMessage）

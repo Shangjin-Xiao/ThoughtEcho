@@ -27,6 +27,7 @@ class SessionHistoryPage extends StatefulWidget {
   final ValueChanged<String> onDelete;
   final FutureOr<void> Function(List<String> ids)? onBatchDelete;
   final VoidCallback onNewChat;
+  final DateTime Function()? nowProvider;
 
   const SessionHistoryPage({
     super.key,
@@ -37,6 +38,7 @@ class SessionHistoryPage extends StatefulWidget {
     required this.onDelete,
     this.onBatchDelete,
     required this.onNewChat,
+    @visibleForTesting this.nowProvider,
   });
 
   @override
@@ -60,6 +62,8 @@ class _SessionHistoryPageState extends State<SessionHistoryPage> {
 
   List<ChatSession>? _cachedGroupedSessionsSource;
   Locale? _cachedGroupedLocale;
+  DateTime? _cachedGroupedComputedAt;
+  DateTime? _cachedGroupedNextBoundary;
   List<_SessionHistoryListItem> _cachedGroupedItems = const [];
 
   /// 笔记入口默认只看这条笔记的对话，但用户也要能翻到全部对话。
@@ -329,7 +333,34 @@ class _SessionHistoryPageState extends State<SessionHistoryPage> {
     return groups;
   }
 
-  /// 获取缓存后的扁平化分组条目，仅在会话列表刷新或本地化环境变化时重建。
+  /// 计算当前会话集合下最早跨越日期分组边界的时间点，用于 O(1) 缓存失效判断。
+  DateTime? _computeNextGroupBoundary(
+    List<ChatSession> sessions,
+    DateTime now,
+  ) {
+    DateTime? earliest;
+    for (final session in sessions) {
+      final date = session.lastActiveAt;
+      final dayDiff = now.difference(date).inDays;
+      DateTime? candidate;
+      if (dayDiff == 0) {
+        candidate = date.add(const Duration(days: 1));
+      } else if (dayDiff == 1) {
+        candidate = date.add(const Duration(days: 2));
+      } else if (dayDiff >= 2 && dayDiff < 7) {
+        candidate = date.add(const Duration(days: 7));
+      } else if (dayDiff < 0) {
+        candidate = date.subtract(const Duration(days: 1));
+      }
+      if (candidate != null &&
+          (earliest == null || candidate.isBefore(earliest))) {
+        earliest = candidate;
+      }
+    }
+    return earliest;
+  }
+
+  /// 获取缓存后的扁平化分组条目；当会话引用、语言变化，或时间跨越分组边界/回拨时重建。
   List<_SessionHistoryListItem> _getGroupedListItems(
     BuildContext context,
     List<ChatSession> sessions,
@@ -337,8 +368,13 @@ class _SessionHistoryPageState extends State<SessionHistoryPage> {
     required DateTime now,
   }) {
     final locale = Localizations.localeOf(context);
-    if (identical(_cachedGroupedSessionsSource, sessions) &&
-        _cachedGroupedLocale == locale) {
+    final cacheValid = identical(_cachedGroupedSessionsSource, sessions) &&
+        _cachedGroupedLocale == locale &&
+        _cachedGroupedComputedAt != null &&
+        !now.isBefore(_cachedGroupedComputedAt!) &&
+        (_cachedGroupedNextBoundary == null ||
+            now.isBefore(_cachedGroupedNextBoundary!));
+    if (cacheValid) {
       return _cachedGroupedItems;
     }
 
@@ -368,6 +404,8 @@ class _SessionHistoryPageState extends State<SessionHistoryPage> {
 
     _cachedGroupedSessionsSource = sessions;
     _cachedGroupedLocale = locale;
+    _cachedGroupedComputedAt = now;
+    _cachedGroupedNextBoundary = _computeNextGroupBoundary(sessions, now);
     _cachedGroupedItems = items;
     return items;
   }

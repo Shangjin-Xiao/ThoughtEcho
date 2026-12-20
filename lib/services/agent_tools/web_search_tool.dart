@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:ddgs/ddgs.dart';
@@ -116,12 +117,14 @@ class WebSearchTool extends AgentTool {
       logDebug(
           'WebSearchTool: $appLangInfo, 检测结果: ${isChinese ? "Chinese" : "Other"}, 使用 $backend ($region) 搜索 "$query"');
 
-      final results = await _searchExecutor(
+      final rawResults = await _searchExecutor(
         query,
         backend: backend,
         region: region,
         maxResults: limit,
       );
+      // 底层 ddgs 未对聚合结果按 maxResults 截断，工具层硬兜底。
+      final results = rawResults.take(limit).toList(growable: false);
 
       if (results.isEmpty) {
         return ToolResult(
@@ -229,20 +232,80 @@ class WebSearchTool extends AgentTool {
     return isChinese ? 'auto' : 'auto';
   }
 
+  /// `auto` 模式按地区参数生效优先级顺序尝试后端，避免 ddgs 随机洗牌
+  /// 将忽略 region 的引擎（或 wikipedia）排在首位导致结果偏日文或长时间超时。
+  static const List<String> _autoFallbackBackends = [
+    'duckduckgo',
+    'google',
+    'bing',
+  ];
+
+  static const Duration _autoEngineTimeout = Duration(seconds: 8);
+  static const Duration _explicitEngineTimeout = Duration(seconds: 12);
+
+  @visibleForTesting
+  static Future<List<Map<String, dynamic>>> runAutoSearchWithFallback({
+    required Future<List<Map<String, dynamic>>> Function(String backend)
+        executeBackend,
+    required int maxResults,
+    List<String> backends = _autoFallbackBackends,
+    Duration perBackendTimeout = _autoEngineTimeout,
+  }) async {
+    Object? lastError;
+    StackTrace? lastStack;
+
+    for (final candidate in backends) {
+      try {
+        final results =
+            await executeBackend(candidate).timeout(perBackendTimeout);
+        if (results.isNotEmpty) {
+          return results.take(maxResults).toList(growable: false);
+        }
+      } catch (e, stack) {
+        lastError = e;
+        lastStack = stack;
+        logDebug('WebSearchTool: auto 回退跳过后端 $candidate: $e');
+      }
+    }
+
+    if (lastError != null && lastStack != null) {
+      Error.throwWithStackTrace(lastError, lastStack);
+    }
+    return const [];
+  }
+
   static Future<List<Map<String, dynamic>>> _defaultSearchExecutor(
     String query, {
     required String backend,
     required String region,
     required int maxResults,
   }) async {
-    final ddgs = DDGS(timeout: const Duration(seconds: 15));
+    final timeout =
+        backend == 'auto' ? _autoEngineTimeout : _explicitEngineTimeout;
+    final ddgs = DDGS(timeout: timeout);
     try {
-      return await ddgs.text(
-        query,
-        backend: backend,
-        region: region,
-        maxResults: maxResults,
-      );
+      if (backend == 'auto') {
+        return await runAutoSearchWithFallback(
+          maxResults: maxResults,
+          perBackendTimeout: _autoEngineTimeout,
+          executeBackend: (candidate) => ddgs.text(
+            query,
+            backend: candidate,
+            region: region,
+            maxResults: maxResults,
+          ),
+        );
+      }
+
+      final results = await ddgs
+          .text(
+            query,
+            backend: backend,
+            region: region,
+            maxResults: maxResults,
+          )
+          .timeout(_explicitEngineTimeout);
+      return results.take(maxResults).toList(growable: false);
     } finally {
       ddgs.close();
     }

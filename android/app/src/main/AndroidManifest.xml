@@ -165,4 +165,20 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <!-- 蓝牙硬件特性 (required=false: 没蓝牙的设备仍能安装) -->
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+
+    <!-- Android 11+ 包可见性：允许查询并打开外部网页与邮件链接 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="mailto" />
+        </intent>
+    </queries>
 </manifest>
