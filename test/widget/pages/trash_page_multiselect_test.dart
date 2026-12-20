@@ -136,6 +136,7 @@ Widget _wrapTrashPage({
   ValueChanged<String?>? onCardBuiltForTest,
   VoidCallback? onListViewBuiltForTest,
   ValueChanged<String?>? onDateFormatEvaluatedForTest,
+  DateTime Function()? nowProviderForTest,
 }) {
   return MultiProvider(
     providers: [
@@ -155,6 +156,7 @@ Widget _wrapTrashPage({
         onCardBuiltForTest: onCardBuiltForTest,
         onListViewBuiltForTest: onListViewBuiltForTest,
         onDateFormatEvaluatedForTest: onDateFormatEvaluatedForTest,
+        nowProviderForTest: nowProviderForTest,
       ),
     ),
   );
@@ -716,5 +718,135 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+      'app resume refreshes relative date and remaining days after crossing midnight without persistent timers',
+      (tester) async {
+    var fakeNow = DateTime(2026, 6, 10, 10, 0);
+    final deletedAt = DateTime(2026, 6, 10, 9, 30).toUtc().toIso8601String();
+    final db = _FakeBatchTrashDb([
+      Quote(
+        id: 'q-day-1',
+        content: '跨日恢复测试卡片',
+        date: deletedAt,
+        isDeleted: true,
+        deletedAt: deletedAt,
+      ),
+    ]);
+    final settings = _FakeSettingsService(trashRetentionDays: 30);
+    var listViewBuildCount = 0;
+    var dateFormatEvalCount = 0;
+
+    await tester.pumpWidget(
+      _wrapTrashPage(
+        db: db,
+        settings: settings,
+        nowProviderForTest: () => fakeNow,
+        onListViewBuiltForTest: () {
+          listViewBuildCount++;
+        },
+        onDateFormatEvaluatedForTest: (_) {
+          dateFormatEvalCount++;
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('删除于 09:30'), findsOneWidget);
+    expect(find.text('剩余 30 天'), findsOneWidget);
+
+    // 同一分钟内切后台再恢复：不触发多余重建或日期重算
+    listViewBuildCount = 0;
+    dateFormatEvalCount = 0;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+
+    expect(listViewBuildCount, 0);
+    expect(dateFormatEvalCount, 0);
+
+    // 模拟跨日并超过 24 小时后回到前台：日期与剩余天数自动更新
+    fakeNow = DateTime(2026, 6, 11, 10, 0);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+
+    expect(find.text('删除于 09:30'), findsNothing);
+    expect(find.text('删除于 昨天 09:30'), findsOneWidget);
+    expect(find.text('剩余 29 天'), findsOneWidget);
+    expect(dateFormatEvalCount, 1);
+  });
+
+  testWidgets(
+      'scrolling after crossing midnight refreshes cached date labels while keeping same-day multi-select isolation',
+      (tester) async {
+    var fakeNow = DateTime(2026, 6, 10, 10, 0);
+    final deletedAt = DateTime(2026, 6, 10, 9, 30).toUtc().toIso8601String();
+    final quotes = List.generate(
+      20,
+      (i) => Quote(
+        id: 'q-$i',
+        content: '跨日滚动测试笔记 $i',
+        date: deletedAt,
+        isDeleted: true,
+        deletedAt: deletedAt,
+      ),
+    );
+    final db = _FakeBatchTrashDb(quotes);
+    final settings = _FakeSettingsService(trashRetentionDays: 30);
+    final cardBuildCounts = <String?, int>{};
+    var listViewBuildCount = 0;
+    var dateFormatEvalCount = 0;
+
+    await tester.pumpWidget(
+      _wrapTrashPage(
+        db: db,
+        settings: settings,
+        nowProviderForTest: () => fakeNow,
+        onCardBuiltForTest: (id) {
+          cardBuildCounts[id] = (cardBuildCounts[id] ?? 0) + 1;
+        },
+        onListViewBuiltForTest: () {
+          listViewBuildCount++;
+        },
+        onDateFormatEvaluatedForTest: (_) {
+          dateFormatEvalCount++;
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('删除于 09:30'), findsWidgets);
+    expect(find.text('剩余 30 天'), findsWidgets);
+
+    // 模拟页面停留在前台直到次日，用户滚动列表触发按需日期校验刷新
+    fakeNow = DateTime(2026, 6, 11, 10, 0);
+    await tester.drag(find.byType(ListView), const Offset(0, -300));
+    await tester.pumpAndSettle();
+
+    expect(find.text('删除于 09:30'), findsNothing);
+    expect(find.text('删除于 昨天 09:30'), findsWidgets);
+    expect(find.text('剩余 29 天'), findsWidgets);
+
+    // 跨日刷新后在同一天内进入多选并点选单张卡片：仍保持行级重建隔离与零日期重算
+    await tester.tap(find.byKey(const ValueKey('trash_select_mode_button')));
+    await tester.pumpAndSettle();
+
+    cardBuildCounts.clear();
+    listViewBuildCount = 0;
+    dateFormatEvalCount = 0;
+
+    final firstVisibleCard = find.byType(TrashQuoteCard).first;
+    final firstVisibleId =
+        tester.widget<TrashQuoteCard>(firstVisibleCard).quote.id;
+    await tester.tap(firstVisibleCard);
+    await tester.pumpAndSettle();
+
+    expect(find.text('已选 1 项'), findsOneWidget);
+    expect(cardBuildCounts[firstVisibleId], 1);
+    expect(cardBuildCounts.length, 1);
+    expect(listViewBuildCount, 0);
+    expect(dateFormatEvalCount, 0);
   });
 }

@@ -25,6 +25,7 @@ class TrashPage extends StatefulWidget {
     this.onCardBuiltForTest,
     this.onListViewBuiltForTest,
     this.onDateFormatEvaluatedForTest,
+    this.nowProviderForTest,
   });
 
   @visibleForTesting
@@ -35,6 +36,9 @@ class TrashPage extends StatefulWidget {
 
   @visibleForTesting
   final ValueChanged<String?>? onDateFormatEvaluatedForTest;
+
+  @visibleForTesting
+  final DateTime Function()? nowProviderForTest;
 
   @override
   State<TrashPage> createState() => _TrashPageState();
@@ -73,7 +77,7 @@ class _TrashFormattedMeta {
   final String remainingDaysText;
 }
 
-class _TrashPageState extends State<TrashPage> {
+class _TrashPageState extends State<TrashPage> with WidgetsBindingObserver {
   static const int _pageSize = 50;
 
   bool _isLoading = true;
@@ -90,9 +94,11 @@ class _TrashPageState extends State<TrashPage> {
   int? _cachedRetentionDays;
   String? _cachedLocaleName;
   int? _cachedMinuteBucket;
+  int? _cachedLocalDayKey;
   DateTime? _cachedNowLocal;
   DateTime? _cachedNowUtc;
   DateFormat? _cachedWeekdayTimeFormat;
+  bool _dayRolloverRefreshScheduled = false;
   Map<String, NoteTag> _tagMap = const {}; // Added
   StreamSubscription<List<NoteTag>>? _categoriesSubscription;
   final ScrollController _scrollController = ScrollController();
@@ -105,6 +111,7 @@ class _TrashPageState extends State<TrashPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     AptabaseHelper.trackPageView('trash');
     _scrollController.addListener(_handleScroll);
     _categoriesSubscription =
@@ -123,13 +130,39 @@ class _TrashPageState extends State<TrashPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _categoriesSubscription?.cancel();
     _scrollController.dispose();
     _selectionController.dispose();
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || !mounted) {
+      return;
+    }
+    if (_cachedMinuteBucket == null && _cachedLocalDayKey == null) {
+      return;
+    }
+    final nowLocal = _nowLocal();
+    final minuteBucket = _minuteBucket(nowLocal);
+    final localDayKey = _localDayKey(nowLocal);
+    if (_cachedMinuteBucket == minuteBucket &&
+        _cachedLocalDayKey == localDayKey) {
+      return;
+    }
+    if (_trashEntries.isEmpty) {
+      _refreshTimeSnapshot(nowLocal);
+      return;
+    }
+    setState(() {
+      _refreshTimeSnapshot(nowLocal);
+    });
+  }
+
   void _handleScroll() {
+    _refreshIfLocalDayChanged();
     if (!_scrollController.hasClients ||
         _isLoading ||
         _isLoadingMore ||
@@ -177,6 +210,7 @@ class _TrashPageState extends State<TrashPage> {
           _trashEntries = parsedEntries;
           _formattedMetaCache.clear();
           _cachedMinuteBucket = null;
+          _cachedLocalDayKey = null;
         } else {
           _trashEntries = [..._trashEntries, ...parsedEntries];
         }
@@ -463,28 +497,69 @@ class _TrashPageState extends State<TrashPage> {
     }
   }
 
+  DateTime _nowLocal() => widget.nowProviderForTest?.call() ?? DateTime.now();
+
+  int _minuteBucket(DateTime localTime) =>
+      localTime.millisecondsSinceEpoch ~/ Duration.millisecondsPerMinute;
+
+  int _localDayKey(DateTime localTime) =>
+      localTime.year * 10000 + localTime.month * 100 + localTime.day;
+
+  void _refreshTimeSnapshot(DateTime nowLocal) {
+    _formattedMetaCache.clear();
+    _cachedMinuteBucket = _minuteBucket(nowLocal);
+    _cachedLocalDayKey = _localDayKey(nowLocal);
+    _cachedNowLocal = nowLocal;
+    _cachedNowUtc = nowLocal.toUtc();
+  }
+
+  void _refreshIfLocalDayChanged() {
+    if (!mounted || _cachedLocalDayKey == null || _trashEntries.isEmpty) {
+      return;
+    }
+    final nowLocal = _nowLocal();
+    if (_localDayKey(nowLocal) == _cachedLocalDayKey) {
+      return;
+    }
+    setState(() {
+      _refreshTimeSnapshot(nowLocal);
+    });
+  }
+
+  void _scheduleDayRolloverRefresh() {
+    if (_dayRolloverRefreshScheduled) {
+      return;
+    }
+    _dayRolloverRefreshScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _dayRolloverRefreshScheduled = false;
+      if (!mounted) {
+        return;
+      }
+      setState(() {});
+    });
+  }
+
   void _ensureFormatCacheValid({
     required int retentionDays,
     required String localeName,
   }) {
-    final nowLocal = DateTime.now();
-    final minuteBucket =
-        nowLocal.millisecondsSinceEpoch ~/ Duration.millisecondsPerMinute;
+    final nowLocal = _nowLocal();
+    final minuteBucket = _minuteBucket(nowLocal);
+    final localDayKey = _localDayKey(nowLocal);
     final localeChanged = _cachedLocaleName != localeName;
     final cacheInvalid = localeChanged ||
         _cachedRetentionDays != retentionDays ||
-        _cachedMinuteBucket != minuteBucket;
+        _cachedMinuteBucket != minuteBucket ||
+        _cachedLocalDayKey != localDayKey;
 
     if (cacheInvalid) {
-      _formattedMetaCache.clear();
       if (localeChanged) {
         _cachedWeekdayTimeFormat = null;
       }
       _cachedRetentionDays = retentionDays;
       _cachedLocaleName = localeName;
-      _cachedMinuteBucket = minuteBucket;
-      _cachedNowLocal = nowLocal;
-      _cachedNowUtc = nowLocal.toUtc();
+      _refreshTimeSnapshot(nowLocal);
     }
   }
 
@@ -494,6 +569,13 @@ class _TrashPageState extends State<TrashPage> {
     required String localeName,
     required int retentionDays,
   }) {
+    final currentLocal = _nowLocal();
+    final currentDayKey = _localDayKey(currentLocal);
+    if (_cachedLocalDayKey != null && _cachedLocalDayKey != currentDayKey) {
+      _refreshTimeSnapshot(currentLocal);
+      _scheduleDayRolloverRefresh();
+    }
+
     final cached = _formattedMetaCache[entry];
     if (cached != null) {
       return cached;
@@ -501,7 +583,7 @@ class _TrashPageState extends State<TrashPage> {
 
     widget.onDateFormatEvaluatedForTest?.call(entry.quote.id);
 
-    final nowLocal = _cachedNowLocal ?? DateTime.now();
+    final nowLocal = _cachedNowLocal ?? currentLocal;
     final nowUtc = _cachedNowUtc ?? nowLocal.toUtc();
 
     final String deletedAtText;
