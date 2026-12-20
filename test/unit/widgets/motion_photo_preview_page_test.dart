@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:photo_view/photo_view.dart';
 import 'package:thoughtecho/gen_l10n/app_localizations.dart';
+import 'package:thoughtecho/utils/delta_media_extractor.dart';
 import 'package:thoughtecho/utils/motion_photo_utils.dart';
 import 'package:thoughtecho/widgets/motion_photo_preview_page.dart';
 import 'package:video_player/video_player.dart';
@@ -761,5 +763,94 @@ void main() {
         }
       },
     );
+
+    testWidgets('图片预览严格限制缩放上下界，禁止无限放大', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: SizedBox.shrink(),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: MotionPhotoPreviewPage(
+            imageUrl: 'https://example.com/photo.jpg',
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final photoView = tester.widget<PhotoView>(find.byType(PhotoView));
+      expect(photoView.strictScale, isTrue);
+      expect(photoView.minScale, PhotoViewComputedScale.contained);
+      expect(
+        photoView.maxScale,
+        PhotoViewComputedScale.contained *
+            MotionPhotoPreviewPage.maxImageScaleFactor,
+      );
+    });
+
+    testWidgets('混合图集打开视频页时直接初始化视频且不显示动态照片按钮', (tester) async {
+      final createdControllers = <_FakeVideoPlayerController>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: MotionPhotoPreviewPage(
+            items: const [
+              PreviewMediaItem.image('https://example.com/photo.jpg'),
+              PreviewMediaItem.video('/tmp/clip.mp4'),
+            ],
+            initialIndex: 1,
+            videoControllerBuilder: (path) {
+              final controller = _FakeVideoPlayerController(path);
+              createdControllers.add(controller);
+              return controller;
+            },
+            videoViewBuilder: (_) => const SizedBox(
+              key: ValueKey('test_standalone_video_view'),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('2 / 2'), findsOneWidget);
+      expect(find.byIcon(Icons.motion_photos_on), findsNothing);
+      expect(
+        find.byKey(const ValueKey('test_standalone_video_view')),
+        findsOneWidget,
+      );
+      expect(createdControllers, hasLength(1));
+      expect(createdControllers.single.dataSource, '/tmp/clip.mp4');
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      expect(createdControllers.single.disposed, isTrue);
+    });
+
+    testWidgets('本地视频文件不存在时展示错误提示而非无限转圈', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: MotionPhotoPreviewPage(
+            items: const [
+              PreviewMediaItem.video('/nonexistent/thoughtecho_missing.mp4'),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump();
+
+      expect(find.byIcon(Icons.videocam_off_outlined), findsOneWidget);
+      expect(find.text('视频文件不存在'), findsOneWidget);
+    });
   });
 }

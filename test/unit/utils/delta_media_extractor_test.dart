@@ -531,4 +531,39 @@ void main() {
       expect(DeltaMediaCache.stats['missCount'], 0);
     });
   });
+
+  group('extractDeltaPreviewMediaItems', () {
+    test('按出现顺序提取图片和视频并跳过音频与空地址', () {
+      final delta = jsonEncode([
+        {'insert': '前言\n'},
+        {
+          'insert': {'image': 'a.jpg'},
+        },
+        {
+          'insert': {'video': 'clip1.mp4'},
+        },
+        {
+          'insert': {
+            'custom': {'audio': 'rec.m4a'},
+          },
+        },
+        {
+          'insert': {'image': ''},
+        },
+        {
+          'insert': {'video': ''},
+        },
+        {
+          'insert': {'image': 'b.jpg'},
+        },
+        {'insert': '\n'},
+      ]);
+
+      expect(extractDeltaPreviewMediaItems(delta), const [
+        PreviewMediaItem.image('a.jpg'),
+        PreviewMediaItem.video('clip1.mp4'),
+        PreviewMediaItem.image('b.jpg'),
+      ]);
+    });
+  });
 }

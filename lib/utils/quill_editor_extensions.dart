@@ -203,6 +203,19 @@ class QuillThemeTypography {
   }
 }
 
+String _extractEmbedSource(dynamic data) {
+  if (data is String) {
+    return data;
+  }
+  if (data is Map) {
+    return data['source']?.toString() ??
+        data['image']?.toString() ??
+        data['video']?.toString() ??
+        '';
+  }
+  return data?.toString() ?? '';
+}
+
 /// 自定义视频嵌入构建器
 class _CustomVideoEmbedBuilder extends quill.EmbedBuilder {
   @override
@@ -210,7 +223,34 @@ class _CustomVideoEmbedBuilder extends quill.EmbedBuilder {
 
   @override
   Widget build(BuildContext context, quill.EmbedContext embedContext) {
-    final videoUrl = embedContext.node.value.data as String;
+    final videoUrl = _extractEmbedSource(embedContext.node.value.data);
+    if (videoUrl.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final controller = embedContext.controller;
+    final node = embedContext.node;
+    final onVideoTap = embedContext.readOnly
+        ? () {
+            final selection = resolveQuillPreviewMediaSelection(
+              controller.document,
+              fallbackKind: DeltaMediaKind.video,
+              fallbackSource: videoUrl,
+              targetDocumentOffset: node.documentOffset,
+            );
+            if (selection.items.isEmpty) {
+              return;
+            }
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => MotionPhotoPreviewPage(
+                  items: selection.items,
+                  initialIndex: selection.initialIndex,
+                ),
+              ),
+            );
+          }
+        : null;
 
     return RepaintBoundary(
       child: Container(
@@ -220,6 +260,7 @@ class _CustomVideoEmbedBuilder extends quill.EmbedBuilder {
           mediaType: MediaType.video,
           width: MediaQuery.of(context).size.width * 0.9,
           height: 200,
+          onVideoTap: onVideoTap,
         ),
       ),
     );
@@ -300,6 +341,72 @@ class _CustomAudioEmbedBuilder extends quill.EmbedBuilder {
   );
 }
 
+/// 从只读 Quill 文档中按出现顺序提取全部图片与视频条目，并精确定位目标节点的初始索引。
+///
+/// 通过累加 op 字符偏移量匹配 [targetDocumentOffset]，即使同一条笔记插入了两个
+/// 相同 URL 的媒体，也能准确落到用户点击的那一项。
+@visibleForTesting
+({List<PreviewMediaItem> items, int initialIndex})
+    resolveQuillPreviewMediaSelection(
+  quill.Document document, {
+  required DeltaMediaKind fallbackKind,
+  required String fallbackSource,
+  int? targetDocumentOffset,
+}) {
+  final items = <PreviewMediaItem>[];
+  int? matchedByOffset;
+  int offset = 0;
+
+  for (final op in document.toDelta().toList()) {
+    final ref = readDeltaMediaEmbed(op.data);
+    if (ref != null && ref.kind != DeltaMediaKind.audio) {
+      final source = ref.source;
+      if (source != null && source.isNotEmpty) {
+        if (targetDocumentOffset != null && offset == targetDocumentOffset) {
+          matchedByOffset = items.length;
+        }
+        items.add(PreviewMediaItem(kind: ref.kind, source: source));
+      }
+    }
+    offset += op.length ?? 1;
+  }
+
+  final canFallback =
+      fallbackKind != DeltaMediaKind.audio && fallbackSource.isNotEmpty;
+
+  if (items.isEmpty) {
+    return (
+      items: canFallback
+          ? <PreviewMediaItem>[
+              PreviewMediaItem(kind: fallbackKind, source: fallbackSource),
+            ]
+          : const <PreviewMediaItem>[],
+      initialIndex: 0,
+    );
+  }
+
+  if (matchedByOffset != null) {
+    return (items: items, initialIndex: matchedByOffset);
+  }
+
+  if (canFallback) {
+    final fallbackIndex = items.indexWhere(
+      (item) => item.kind == fallbackKind && item.source == fallbackSource,
+    );
+    if (fallbackIndex >= 0) {
+      return (items: items, initialIndex: fallbackIndex);
+    }
+    return (
+      items: <PreviewMediaItem>[
+        PreviewMediaItem(kind: fallbackKind, source: fallbackSource),
+      ],
+      initialIndex: 0,
+    );
+  }
+
+  return (items: items, initialIndex: 0);
+}
+
 class _OptimizedImageEmbedBuilder extends quill.EmbedBuilder {
   _OptimizedImageEmbedBuilder({this.enableEditorMenu});
 
@@ -354,7 +461,7 @@ class _OptimizedImageEmbedBuilder extends quill.EmbedBuilder {
     }
 
     final dynamic data = embedContext.node.value.data;
-    final String source = _extractSource(data);
+    final String source = _extractEmbedSource(data);
 
     if (source.isEmpty) {
       logDebug('富文本图片数据为空，跳过渲染', source: 'OptimizedImageEmbed');
@@ -379,23 +486,14 @@ class _OptimizedImageEmbedBuilder extends quill.EmbedBuilder {
         specifiedWidth: specifiedWidth,
         specifiedHeight: specifiedHeight,
         uniqueId: node.hashCode,
-        galleryResolver: () => resolveQuillGallerySelection(
+        mediaGalleryResolver: () => resolveQuillPreviewMediaSelection(
           controller.document,
+          fallbackKind: DeltaMediaKind.image,
           fallbackSource: source,
           targetDocumentOffset: node.documentOffset,
         ),
       ),
     );
-  }
-
-  String _extractSource(dynamic data) {
-    if (data is String) {
-      return data;
-    }
-    if (data is Map<String, dynamic>) {
-      return data['source']?.toString() ?? data['image']?.toString() ?? '';
-    }
-    return data?.toString() ?? '';
   }
 
   double? _readDimension(dynamic rawValue) {
@@ -422,15 +520,15 @@ class _LazyQuillImage extends StatefulWidget {
     required this.uniqueId,
     this.specifiedWidth,
     this.specifiedHeight,
-    this.galleryResolver,
+    this.mediaGalleryResolver,
   });
 
   final String source;
   final int uniqueId;
   final double? specifiedWidth;
   final double? specifiedHeight;
-  final ({List<String> imageUrls, int initialIndex}) Function()?
-      galleryResolver;
+  final ({List<PreviewMediaItem> items, int initialIndex}) Function()?
+      mediaGalleryResolver;
 
   @override
   State<_LazyQuillImage> createState() => _LazyQuillImageState();
@@ -712,18 +810,18 @@ class _LazyQuillImageState extends State<_LazyQuillImage>
       return;
     }
 
-    final selection = widget.galleryResolver?.call();
-    final imageUrls = selection != null && selection.imageUrls.isNotEmpty
-        ? selection.imageUrls
-        : <String>[widget.source];
-    final initialIndex = selection != null && selection.imageUrls.isNotEmpty
+    final selection = widget.mediaGalleryResolver?.call();
+    final items = selection != null && selection.items.isNotEmpty
+        ? selection.items
+        : <PreviewMediaItem>[PreviewMediaItem.image(widget.source)];
+    final initialIndex = selection != null && selection.items.isNotEmpty
         ? selection.initialIndex
         : 0;
 
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => MotionPhotoPreviewPage(
-          imageUrls: imageUrls,
+          items: items,
           initialIndex: initialIndex,
         ),
       ),

@@ -63,6 +63,42 @@ class DeltaMediaRef {
   final String? source;
 }
 
+/// 供全屏媒体预览使用的单个图片或视频条目。
+@immutable
+class PreviewMediaItem {
+  const PreviewMediaItem({
+    required this.kind,
+    required this.source,
+  }) : assert(
+          kind == DeltaMediaKind.image || kind == DeltaMediaKind.video,
+          'PreviewMediaItem only supports image or video.',
+        );
+
+  const PreviewMediaItem.image(this.source) : kind = DeltaMediaKind.image;
+
+  const PreviewMediaItem.video(this.source) : kind = DeltaMediaKind.video;
+
+  final DeltaMediaKind kind;
+  final String source;
+
+  bool get isImage => kind == DeltaMediaKind.image;
+  bool get isVideo => kind == DeltaMediaKind.video;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is PreviewMediaItem &&
+        other.kind == kind &&
+        other.source == source;
+  }
+
+  @override
+  int get hashCode => Object.hash(kind, source);
+
+  @override
+  String toString() => 'PreviewMediaItem($kind, $source)';
+}
+
 /// 读出一个 delta op 的 insert 所代表的嵌入媒体，不是媒体时返回 null。
 ///
 /// 本项目里三种媒体的序列化形状**并不统一**，这里必须全认（可对照
@@ -239,6 +275,37 @@ List<String> extractDeltaImageSourcesFromOps(Iterable<Object?> ops) {
     }
   }
   return sources;
+}
+
+/// 按文档出现顺序提取 delta 中全部有效图片和视频条目。
+///
+/// 供全屏媒体预览按原始顺序左右滑动切换图片与视频。
+List<PreviewMediaItem> extractDeltaPreviewMediaItems(String? deltaContent) {
+  if (deltaContent == null || deltaContent.isEmpty) {
+    return const <PreviewMediaItem>[];
+  }
+  final ops = _decodeOps(deltaContent);
+  if (ops == null || ops.isEmpty) {
+    return const <PreviewMediaItem>[];
+  }
+  return extractDeltaPreviewMediaItemsFromOps(ops);
+}
+
+/// 从已解码的 delta ops 列表按出现顺序提取全部有效图片和视频条目。
+List<PreviewMediaItem> extractDeltaPreviewMediaItemsFromOps(
+  Iterable<Object?> ops,
+) {
+  final items = <PreviewMediaItem>[];
+  for (final op in ops) {
+    if (op is! Map) continue;
+    final ref = readDeltaMediaEmbed(op['insert']);
+    if (ref == null || ref.kind == DeltaMediaKind.audio) continue;
+    final source = ref.source;
+    if (source != null && source.isNotEmpty) {
+      items.add(PreviewMediaItem(kind: ref.kind, source: source));
+    }
+  }
+  return items;
 }
 
 List<Object?>? _decodeOps(String deltaContent) {

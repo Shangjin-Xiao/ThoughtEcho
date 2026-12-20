@@ -150,6 +150,7 @@ class QuoteContent extends StatelessWidget {
     showCursor: false,
     embedBuilders: QuillEditorExtensions.getEmbedBuilders(
       optimizedImages: true,
+      enableEditorMenu: false,
     ),
     padding: EdgeInsets.zero,
     expands: false,
@@ -1108,19 +1109,24 @@ class QuoteContent extends StatelessWidget {
     // 纯媒体笔记（摘掉媒体后一个字都不剩）连正文和间距一起省掉。
     final bool hasTextContent = !plan.isEmpty && boxHeight > 0;
 
-    // 只有音视频、没有可预览的图片时不装点击手势：否则是个空操作，
+    // 只有音频（没有可预览的图片或视频）时不装点击手势：否则是个空操作，
     // 既吞掉卡片自身的交互，又把不可预览的媒体伪装成可点。
-    final VoidCallback? onMediaTap = media.firstImageSource != null
-        ? () => _openMediaPreview(context, media)
-        : null;
+    final VoidCallback? onMediaTap =
+        (media.firstImageSource != null || media.videoCount > 0)
+            ? () => _openMediaPreview(context, media)
+            : null;
 
     Widget content = hasTextContent
         ? CollapsedRichText(
             plan: plan,
             baseStyle: baseStyle,
             boldWeight: boldWeight,
-            onMediaTap: (ref, imageIndex) =>
-                _openMediaSource(context, ref.source, imageIndex: imageIndex),
+            onMediaTap: (ref, mediaIndex) => _openMediaSource(
+              context,
+              ref.source,
+              kind: ref.kind,
+              mediaIndex: mediaIndex,
+            ),
           )
         : const SizedBox.shrink();
 
@@ -1273,38 +1279,82 @@ class QuoteContent extends StatelessWidget {
   static FontWeight collapsedBoldWeight(BuildContext context) =>
       QuillThemeTypography.boldWeight(context);
 
-  /// 点击折叠卡片上的媒体：打开同条笔记多图预览并定位到首图。
+  /// 点击折叠卡片上的媒体：打开同条笔记媒体预览并定位到首图或首个视频。
   ///
-  /// 和「双击卡片展开」是两件事，不冲突：展开看的是完整正文，预览看的是笔记里的图片。
-  /// 没有图片（只有音视频）时不做任何事——那两类的播放入口在展开态里。
+  /// 和「双击卡片展开」是两件事，不冲突：展开看的是完整正文，预览看的是笔记里的图片/视频。
+  /// 只有音频时不做任何事。
   void _openMediaPreview(BuildContext context, DeltaMediaSummary media) {
-    _openMediaSource(context, media.firstImageSource, imageIndex: 0);
+    if (media.firstImageSource != null) {
+      _openMediaSource(
+        context,
+        media.firstImageSource,
+        kind: DeltaMediaKind.image,
+        mediaIndex: 0,
+      );
+      return;
+    }
+    if (media.videoCount > 0) {
+      _openMediaSource(
+        context,
+        null,
+        kind: DeltaMediaKind.video,
+        mediaIndex: 0,
+      );
+    }
   }
 
-  /// 打开大图预览，支持左右滑动切换同条笔记中的全部图片。
+  /// 打开全屏媒体预览，支持左右滑动切换同条笔记中的全部图片和视频。
   ///
-  /// inline 版式点的是正文里具体那一张，按 [imageIndex] 精确定位重复图片的
-  /// 初始页；Banner / 缩略图点的是首图，自然落到第 0 张。
+  /// inline 版式点的是正文里具体那一项，按 [kind] 与同类序数 [mediaIndex] 精确定位
+  /// 重复媒体的初始页；Banner / 缩略图默认落到首图（无图时落到首个视频）。
   void _openMediaSource(
     BuildContext context,
     String? source, {
-    int? imageIndex,
+    DeltaMediaKind kind = DeltaMediaKind.image,
+    int? mediaIndex,
   }) {
-    if (source == null || source.isEmpty) return;
-    final allImages = extractDeltaImageSources(quote.deltaContent);
-    final resolvedIndex = (imageIndex != null &&
-            imageIndex >= 0 &&
-            imageIndex < allImages.length &&
-            allImages[imageIndex] == source)
-        ? imageIndex
-        : allImages.indexOf(source);
-    final galleryImages = resolvedIndex >= 0 ? allImages : <String>[source];
-    final initialIndex = resolvedIndex >= 0 ? resolvedIndex : 0;
+    if (kind == DeltaMediaKind.audio) return;
+    final allItems = extractDeltaPreviewMediaItems(quote.deltaContent);
+
+    int resolvedIndex = -1;
+    if (mediaIndex != null && mediaIndex >= 0) {
+      var kindSeen = 0;
+      for (var i = 0; i < allItems.length; i++) {
+        final item = allItems[i];
+        if (item.kind != kind) continue;
+        if (kindSeen == mediaIndex &&
+            (source == null || source.isEmpty || item.source == source)) {
+          resolvedIndex = i;
+          break;
+        }
+        kindSeen++;
+      }
+    }
+
+    if (resolvedIndex < 0 && source != null && source.isNotEmpty) {
+      resolvedIndex = allItems.indexWhere(
+        (item) => item.kind == kind && item.source == source,
+      );
+    }
+
+    final List<PreviewMediaItem> galleryItems;
+    final int initialIndex;
+    if (resolvedIndex >= 0) {
+      galleryItems = allItems;
+      initialIndex = resolvedIndex;
+    } else if (source != null && source.isNotEmpty) {
+      galleryItems = <PreviewMediaItem>[
+        PreviewMediaItem(kind: kind, source: source),
+      ];
+      initialIndex = 0;
+    } else {
+      return;
+    }
 
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => MotionPhotoPreviewPage(
-          imageUrls: galleryImages,
+          items: galleryItems,
           initialIndex: initialIndex,
         ),
       ),
@@ -1896,6 +1946,7 @@ class _QuoteContentControllerCache {
       quillController: quill.QuillController(
         document: document,
         selection: const TextSelection.collapsed(offset: 0),
+        readOnly: true,
       ),
       scrollController: ScrollController(),
       focusNode: FocusNode(),

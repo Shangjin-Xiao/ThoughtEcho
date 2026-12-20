@@ -12,6 +12,7 @@ import '../gen_l10n/app_localizations.dart';
 import '../theme/app_semantic_colors.dart';
 import 'app_snackbar.dart';
 import '../theme/theme_style.dart';
+import 'motion_photo_preview_page.dart' show resolveMotionPhotoLocalFilePath;
 
 /// 统一的媒体播放器组件
 /// 支持视频和音频播放，提供丰富的用户体验
@@ -21,12 +22,16 @@ class MediaPlayerWidget extends StatefulWidget {
   final double? width;
   final double? height;
 
+  /// 当提供时，点击视频占位卡片将优先回调（例如弹出全屏视频预览），而非在卡片内直接初始化播放。
+  final VoidCallback? onVideoTap;
+
   const MediaPlayerWidget({
     super.key,
     required this.filePath,
     required this.mediaType,
     this.width,
     this.height,
+    this.onVideoTap,
   });
 
   @override
@@ -105,8 +110,10 @@ class _MediaPlayerWidgetState extends State<MediaPlayerWidget> {
 
   Future<void> _initializeVideoPlayer() async {
     try {
-      // 检查文件是否存在
-      final file = File(widget.filePath);
+      // 检查文件是否存在（兼容 file:// URI 形式）
+      final resolvedPath =
+          resolveMotionPhotoLocalFilePath(widget.filePath) ?? widget.filePath;
+      final file = File(resolvedPath);
       if (!await file.exists()) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -438,7 +445,8 @@ class _MediaPlayerWidgetState extends State<MediaPlayerWidget> {
       button: true,
       label: l10n.clickToPlayVideo,
       child: GestureDetector(
-        onTap: _startVideoInitialization,
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onVideoTap ?? _startVideoInitialization,
         child: Container(
           width: widget.width ?? 300,
           height: widget.height ?? 200,

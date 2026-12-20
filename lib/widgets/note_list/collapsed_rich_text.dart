@@ -87,6 +87,7 @@ class CollapsedRichText extends StatelessWidget {
     final palette = CollapsedRichTextPalette.of(context);
 
     var imageIndex = 0;
+    var videoIndex = 0;
     final children = <Widget>[
       for (final entry in plan.entries)
         if (entry.block.isMedia)
@@ -94,10 +95,15 @@ class CollapsedRichText extends StatelessWidget {
             context,
             entry.block,
             entry.mediaHeight,
-            imageIndex: entry.block.media?.kind == DeltaMediaKind.image &&
-                    (entry.block.media?.source?.isNotEmpty ?? false)
-                ? imageIndex++
-                : -1,
+            mediaIndex: switch (entry.block.media?.kind) {
+              DeltaMediaKind.image
+                  when entry.block.media?.source?.isNotEmpty ?? false =>
+                imageIndex++,
+              DeltaMediaKind.video
+                  when entry.block.media?.source?.isNotEmpty ?? false =>
+                videoIndex++,
+              _ => -1,
+            },
           )
         else
           _CollapsedRichTextBlock(
@@ -130,7 +136,7 @@ class CollapsedRichText extends StatelessWidget {
     BuildContext context,
     RichTextBlock block,
     double? height, {
-    required int imageIndex,
+    required int mediaIndex,
   }) {
     final media = block.media!;
     final source = media.source;
@@ -165,12 +171,14 @@ class CollapsedRichText extends StatelessWidget {
     Widget box = SizedBox(height: height ?? inlineMediaHeight, child: child);
     final onTap = onMediaTap;
     if (onTap != null &&
-        media.kind == DeltaMediaKind.image &&
+        (media.kind == DeltaMediaKind.image ||
+            media.kind == DeltaMediaKind.video) &&
         source != null &&
-        imageIndex >= 0) {
+        source.isNotEmpty &&
+        mediaIndex >= 0) {
       box = GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => onTap(media, imageIndex),
+        onTap: () => onTap(media, mediaIndex),
         child: box,
       );
     }

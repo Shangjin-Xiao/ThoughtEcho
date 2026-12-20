@@ -1,14 +1,15 @@
 import 'dart:async';
+import 'dart:io' show File;
 
 import 'package:chewie/chewie.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:photo_view/photo_view.dart';
-import 'package:photo_view/photo_view_gallery.dart';
 import 'package:video_player/video_player.dart';
 
 import '../gen_l10n/app_localizations.dart';
 import '../utils/app_logger.dart';
+import '../utils/delta_media_extractor.dart';
 import '../utils/local_video_controller.dart';
 import '../utils/motion_photo_utils.dart';
 import '../utils/optimized_image_loader.dart';
@@ -27,33 +28,46 @@ bool shouldAutoReturnToStillImage(VideoPlayerValue value) {
   return value.position >= duration;
 }
 
-({List<String> imageUrls, int initialIndex}) _normalizeImageSelection({
+({List<PreviewMediaItem> items, int initialIndex}) _normalizePreviewSelection({
   String? imageUrl,
   List<String>? imageUrls,
+  List<PreviewMediaItem>? items,
   required int initialIndex,
 }) {
-  final normalized = <String>[];
+  final rawList = (items != null && items.isNotEmpty)
+      ? items
+      : (imageUrls != null && imageUrls.isNotEmpty)
+          ? imageUrls.map(PreviewMediaItem.image).toList(growable: false)
+          : (imageUrl == null
+              ? const <PreviewMediaItem>[]
+              : <PreviewMediaItem>[PreviewMediaItem.image(imageUrl)]);
+  final normalized = <PreviewMediaItem>[];
   var keptBefore = 0;
-  if (imageUrls != null) {
-    for (var i = 0; i < imageUrls.length; i++) {
-      final trimmed = imageUrls[i].trim();
-      if (trimmed.isEmpty) {
-        continue;
-      }
-      if (i < initialIndex) {
-        keptBefore++;
-      }
-      normalized.add(trimmed);
+  for (var i = 0; i < rawList.length; i++) {
+    final item = rawList[i];
+    if (item.kind == DeltaMediaKind.audio) {
+      continue;
     }
+    final trimmed = item.source.trim();
+    if (trimmed.isEmpty) {
+      continue;
+    }
+    if (i < initialIndex) {
+      keptBefore++;
+    }
+    normalized.add(PreviewMediaItem(kind: item.kind, source: trimmed));
   }
   if (normalized.isEmpty && imageUrl != null && imageUrl.trim().isNotEmpty) {
-    normalized.add(imageUrl.trim());
-    return (imageUrls: List<String>.unmodifiable(normalized), initialIndex: 0);
+    normalized.add(PreviewMediaItem.image(imageUrl.trim()));
+    return (
+      items: List<PreviewMediaItem>.unmodifiable(normalized),
+      initialIndex: 0,
+    );
   }
   final remappedIndex =
       normalized.isEmpty ? 0 : keptBefore.clamp(0, normalized.length - 1);
   return (
-    imageUrls: List<String>.unmodifiable(normalized),
+    items: List<PreviewMediaItem>.unmodifiable(normalized),
     initialIndex: remappedIndex,
   );
 }
@@ -63,15 +77,17 @@ class MotionPhotoPreviewPage extends StatefulWidget {
     Key? key,
     String? imageUrl,
     List<String>? imageUrls,
+    List<PreviewMediaItem>? items,
     int initialIndex = 0,
     MotionPhotoUtils? motionPhotoUtils,
     VideoPlayerController Function(String filePath)? videoControllerBuilder,
     Widget Function(ChewieController controller)? videoViewBuilder,
   }) : this._internal(
           key: key,
-          selection: _normalizeImageSelection(
+          selection: _normalizePreviewSelection(
             imageUrl: imageUrl,
             imageUrls: imageUrls,
+            items: items,
             initialIndex: initialIndex,
           ),
           motionPhotoUtils: motionPhotoUtils,
@@ -81,17 +97,21 @@ class MotionPhotoPreviewPage extends StatefulWidget {
 
   MotionPhotoPreviewPage._internal({
     super.key,
-    required ({List<String> imageUrls, int initialIndex}) selection,
+    required ({List<PreviewMediaItem> items, int initialIndex}) selection,
     MotionPhotoUtils? motionPhotoUtils,
     VideoPlayerController Function(String filePath)? videoControllerBuilder,
     this.videoViewBuilder,
   })  : assert(
-          selection.imageUrls.isNotEmpty,
-          'MotionPhotoPreviewPage requires at least one non-empty image URL.',
+          selection.items.isNotEmpty,
+          'MotionPhotoPreviewPage requires at least one non-empty media item.',
         ),
-        imageUrls = selection.imageUrls,
+        items = selection.items,
+        imageUrls = List<String>.unmodifiable(
+          selection.items.map((item) => item.source),
+        ),
         initialIndex = selection.initialIndex,
         motionPhotoUtils = motionPhotoUtils ?? createMotionPhotoUtils(),
+        _hasCustomVideoControllerBuilder = videoControllerBuilder != null,
         videoControllerBuilder =
             videoControllerBuilder ?? createLocalVideoPlayerController;
 
@@ -99,13 +119,18 @@ class MotionPhotoPreviewPage extends StatefulWidget {
     'motion_photo_preview.page_indicator',
   );
 
+  /// 图片相对适应屏幕尺寸（contained）的最大放大倍率，防止无限缩放或超长图过度放大。
+  static const double maxImageScaleFactor = 4.0;
+
+  final List<PreviewMediaItem> items;
   final List<String> imageUrls;
   final int initialIndex;
   final MotionPhotoUtils motionPhotoUtils;
+  final bool _hasCustomVideoControllerBuilder;
   final VideoPlayerController Function(String filePath) videoControllerBuilder;
   final Widget Function(ChewieController controller)? videoViewBuilder;
 
-  /// 当前初始图片地址（向后兼容单图访问）。
+  /// 当前初始媒体地址（向后兼容单图访问）。
   String get imageUrl => imageUrls[initialIndex];
 
   @override
@@ -132,28 +157,41 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
   bool _checkingMotionPhoto = false;
   bool _preparingVideo = false;
   bool _showVideo = false;
+  String? _videoErrorMessage;
 
-  String get _currentImageUrl => widget.imageUrls[_currentIndex];
+  PreviewMediaItem get _currentItem => widget.items[_currentIndex];
 
-  bool get _hasMultipleImages => widget.imageUrls.length > 1;
+  String get _currentImageUrl => _currentItem.source;
+
+  bool get _hasMultipleImages => widget.items.length > 1;
 
   @override
   void initState() {
     super.initState();
     _currentIndex = widget.initialIndex;
     _pageController = PageController(initialPage: _currentIndex);
-    _localFilePath = _resolveLocalFilePath(_currentImageUrl);
+    _localFilePath =
+        _currentItem.isImage ? _resolveLocalFilePath(_currentImageUrl) : null;
     final initialGeneration = _activeGeneration;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || initialGeneration != _activeGeneration) {
         return;
       }
-      unawaited(
-        _checkMotionPhotoAvailability(
-          pageIndex: _currentIndex,
-          generation: initialGeneration,
-        ),
-      );
+      if (_currentItem.isVideo) {
+        unawaited(
+          _openStandaloneVideo(
+            pageIndex: _currentIndex,
+            generation: initialGeneration,
+          ),
+        );
+      } else {
+        unawaited(
+          _checkMotionPhotoAvailability(
+            pageIndex: _currentIndex,
+            generation: initialGeneration,
+          ),
+        );
+      }
     });
   }
 
@@ -169,15 +207,16 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
       defaultTargetPlatform == TargetPlatform.android && localFilePath != null;
 
   void _handlePageChanged(int index) {
-    if (index == _currentIndex ||
-        index < 0 ||
-        index >= widget.imageUrls.length) {
+    if (index == _currentIndex || index < 0 || index >= widget.items.length) {
       return;
     }
 
     final nextGeneration = ++_activeGeneration;
-    final nextLocalPath = _resolveLocalFilePath(widget.imageUrls[index]);
-    final hasCachedInfo = _motionInfoCache.containsKey(index);
+    final nextItem = widget.items[index];
+    final nextLocalPath =
+        nextItem.isImage ? _resolveLocalFilePath(nextItem.source) : null;
+    final hasCachedInfo =
+        nextItem.isImage && _motionInfoCache.containsKey(index);
     final cachedInfo = hasCachedInfo ? _motionInfoCache[index] : null;
 
     unawaited(_disposeResources());
@@ -189,7 +228,18 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
       _checkingMotionPhoto = false;
       _preparingVideo = false;
       _showVideo = false;
+      _videoErrorMessage = null;
     });
+
+    if (nextItem.isVideo) {
+      unawaited(
+        _openStandaloneVideo(
+          pageIndex: index,
+          generation: nextGeneration,
+        ),
+      );
+      return;
+    }
 
     if (!hasCachedInfo) {
       unawaited(
@@ -201,11 +251,159 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
     }
   }
 
+  Future<void> _openStandaloneVideo({
+    required int pageIndex,
+    required int generation,
+  }) async {
+    if (!mounted ||
+        generation != _activeGeneration ||
+        pageIndex != _currentIndex) {
+      return;
+    }
+
+    final item = widget.items[pageIndex];
+    if (!item.isVideo) {
+      return;
+    }
+
+    final l10n = AppLocalizations.of(context);
+    final primaryColor = Theme.of(context).colorScheme.primary;
+    setState(() {
+      _preparingVideo = true;
+      _videoErrorMessage = null;
+    });
+
+    VideoPlayerController? videoController;
+    ChewieController? chewieController;
+
+    try {
+      final pendingDisposal = _pendingDisposal;
+      if (pendingDisposal != null) {
+        await pendingDisposal;
+      }
+      if (!mounted ||
+          generation != _activeGeneration ||
+          pageIndex != _currentIndex) {
+        return;
+      }
+
+      await _disposeVideoControllers();
+      if (!mounted ||
+          generation != _activeGeneration ||
+          pageIndex != _currentIndex) {
+        return;
+      }
+
+      final localPath = _resolveLocalFilePath(item.source);
+      if (widget._hasCustomVideoControllerBuilder) {
+        videoController =
+            widget.videoControllerBuilder(localPath ?? item.source);
+      } else if (localPath != null) {
+        final file = File(localPath);
+        if (!await file.exists()) {
+          if (mounted &&
+              generation == _activeGeneration &&
+              pageIndex == _currentIndex) {
+            setState(() {
+              _videoErrorMessage = l10n.videoFileNotFound;
+            });
+          }
+          return;
+        }
+        videoController = widget.videoControllerBuilder(localPath);
+      } else {
+        final uri = Uri.tryParse(item.source);
+        if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+          videoController = VideoPlayerController.networkUrl(uri);
+        } else {
+          if (mounted &&
+              generation == _activeGeneration &&
+              pageIndex == _currentIndex) {
+            setState(() {
+              _videoErrorMessage = l10n.videoFileNotFound;
+            });
+          }
+          return;
+        }
+      }
+
+      await videoController.initialize();
+      if (!mounted ||
+          generation != _activeGeneration ||
+          pageIndex != _currentIndex) {
+        await videoController.dispose();
+        return;
+      }
+
+      chewieController = ChewieController(
+        videoPlayerController: videoController,
+        autoPlay: true,
+        autoInitialize: true,
+        looping: false,
+        showControls: true,
+        allowFullScreen: true,
+        allowMuting: true,
+        allowPlaybackSpeedChanging: true,
+        materialProgressColors: ChewieProgressColors(
+          playedColor: primaryColor,
+          handleColor: primaryColor,
+          bufferedColor: Colors.white38, // ignore: repo_lint
+          backgroundColor: Colors.white24, // ignore: repo_lint
+        ),
+      );
+
+      if (!mounted ||
+          generation != _activeGeneration ||
+          pageIndex != _currentIndex) {
+        chewieController.dispose();
+        await videoController.dispose();
+        return;
+      }
+
+      setState(() {
+        _videoController = videoController;
+        _chewieController = chewieController;
+        _videoErrorMessage = null;
+      });
+    } catch (error, stackTrace) {
+      if (chewieController != null && chewieController != _chewieController) {
+        chewieController.dispose();
+      }
+      if (videoController != null && videoController != _videoController) {
+        await videoController.dispose();
+      }
+      logError(
+        '播放视频预览失败: ${item.source}',
+        error: error,
+        stackTrace: stackTrace,
+        source: 'MotionPhotoPreviewPage',
+      );
+      if (mounted &&
+          generation == _activeGeneration &&
+          pageIndex == _currentIndex) {
+        setState(() {
+          _videoErrorMessage = l10n.videoLoadFailed;
+        });
+      }
+    } finally {
+      if (mounted &&
+          generation == _activeGeneration &&
+          pageIndex == _currentIndex) {
+        setState(() {
+          _preparingVideo = false;
+        });
+      }
+    }
+  }
+
   Future<void> _checkMotionPhotoAvailability({
     required int pageIndex,
     required int generation,
   }) async {
-    final localFilePath = _resolveLocalFilePath(widget.imageUrls[pageIndex]);
+    if (!widget.items[pageIndex].isImage) {
+      return;
+    }
+    final localFilePath = _resolveLocalFilePath(widget.items[pageIndex].source);
     if (!mounted ||
         generation != _activeGeneration ||
         !_canCheckMotionPhotoFor(localFilePath)) {
@@ -491,7 +689,7 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
                       ),
                     ),
                     child: Text(
-                      '${_currentIndex + 1} / ${widget.imageUrls.length}',
+                      '${_currentIndex + 1} / ${widget.items.length}',
                       style: theme.textTheme.labelMedium?.copyWith(
                         color: overlayForeground,
                         fontFeatures: const <FontFeature>[
@@ -512,7 +710,7 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
               onPressed: () => Navigator.of(context).pop(),
             ),
           ),
-          if (_motionInfo != null)
+          if (_currentItem.isImage && _motionInfo != null)
             Positioned(
               right: 16,
               bottom: mediaQuery.padding.bottom + 16,
@@ -558,28 +756,50 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
     final cacheWidth = previewDecodeSizeFor(logicalSize.width, pixelRatio);
     final cacheHeight = previewDecodeSizeFor(logicalSize.height, pixelRatio);
 
-    return PhotoViewGallery.builder(
-      pageController: _pageController,
-      itemCount: widget.imageUrls.length,
-      onPageChanged: _handlePageChanged,
-      backgroundDecoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.scrim,
-      ),
-      scrollPhysics: const BouncingScrollPhysics(),
-      loadingBuilder: (context, event) =>
-          const Center(child: CircularProgressIndicator()),
-      builder: (context, index) {
-        final provider = createOptimizedImageProvider(
-          widget.imageUrls[index],
-          // 两个维度都给：`ResizeImage` 因此走 fit 策略等比缩进框内，横图竖图都不变形，
-          // 单张解码上界也就被这个框钉死了。
-          cacheWidth: cacheWidth,
-          cacheHeight: cacheHeight,
-        );
-        if (provider == null) {
-          return PhotoViewGalleryPageOptions.customChild(
-            disableGestures: true,
-            child: const Center(
+    final scrimColor = Theme.of(context).colorScheme.scrim;
+
+    return PhotoViewGestureDetectorScope(
+      axis: Axis.horizontal,
+      child: PageView.builder(
+        controller: _pageController,
+        itemCount: widget.items.length,
+        onPageChanged: _handlePageChanged,
+        physics: const BouncingScrollPhysics(),
+        itemBuilder: (context, index) {
+          final item = widget.items[index];
+          if (item.isVideo) {
+            return _buildStandaloneVideoPage(index);
+          }
+
+          final provider = createOptimizedImageProvider(
+            item.source,
+            // 两个维度都给：`ResizeImage` 因此走 fit 策略等比缩进框内，横图竖图都不变形，
+            // 单张解码上界也就被这个框钉死了。
+            cacheWidth: cacheWidth,
+            cacheHeight: cacheHeight,
+          );
+          if (provider == null) {
+            return const Center(
+              child: Icon(
+                Icons.broken_image_outlined,
+                color: Colors.white70, // ignore: repo_lint
+                size: 40,
+              ),
+            );
+          }
+
+          return PhotoView(
+            key: ObjectKey(index),
+            imageProvider: provider,
+            backgroundDecoration: BoxDecoration(color: scrimColor),
+            initialScale: PhotoViewComputedScale.contained,
+            minScale: PhotoViewComputedScale.contained,
+            maxScale: PhotoViewComputedScale.contained *
+                MotionPhotoPreviewPage.maxImageScaleFactor,
+            strictScale: true,
+            loadingBuilder: (context, event) =>
+                const Center(child: CircularProgressIndicator()),
+            errorBuilder: (context, error, stackTrace) => const Center(
               child: Icon(
                 Icons.broken_image_outlined,
                 color: Colors.white70, // ignore: repo_lint
@@ -587,23 +807,45 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
               ),
             ),
           );
-        }
-
-        return PhotoViewGalleryPageOptions(
-          imageProvider: provider,
-          initialScale: PhotoViewComputedScale.contained,
-          minScale: PhotoViewComputedScale.contained,
-          maxScale: PhotoViewComputedScale.covered * 3.0,
-          errorBuilder: (context, error, stackTrace) => const Center(
-            child: Icon(
-              Icons.broken_image_outlined,
-              color: Colors.white70, // ignore: repo_lint
-              size: 40,
-            ),
-          ),
-        );
-      },
+        },
+      ),
     );
+  }
+
+  Widget _buildStandaloneVideoPage(int index) {
+    if (index != _currentIndex || _preparingVideo) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final errorMessage = _videoErrorMessage;
+    if (errorMessage != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.videocam_off_outlined,
+                color: Colors.white70, // ignore: repo_lint
+                size: 44,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                errorMessage,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Colors.white70, // ignore: repo_lint
+                    ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_chewieController == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    return _buildVideoContent();
   }
 
   Widget _buildVideoContent() {
@@ -652,7 +894,6 @@ class _CircleIconButton extends StatelessWidget {
 String? _resolveLocalFilePath(String source) =>
     resolveMotionPhotoLocalFilePath(source);
 
-@visibleForTesting
 String? resolveMotionPhotoLocalFilePath(String source) {
   if (source.isEmpty ||
       source.startsWith('assets/') ||

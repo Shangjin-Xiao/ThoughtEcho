@@ -12,6 +12,7 @@ import 'package:thoughtecho/services/settings_service.dart';
 import 'package:thoughtecho/utils/delta_media_extractor.dart';
 import 'package:thoughtecho/utils/delta_rich_text_parser.dart';
 import 'package:thoughtecho/utils/quill_editor_extensions.dart';
+import 'package:thoughtecho/widgets/media_player_widget.dart';
 import 'package:thoughtecho/widgets/motion_photo_preview_page.dart';
 import 'package:thoughtecho/widgets/note_list/collapsed_media_banner.dart';
 import 'package:thoughtecho/widgets/note_list/collapsed_media_image.dart';
@@ -1171,6 +1172,168 @@ void main() {
       await tester.pump();
       // 100px 宽度窄于缩略图最小阈值，走 LayoutBuilder 后不画缩略图，证明未误用 320px 预解析结果。
       expect(find.byType(CollapsedMediaThumbnail), findsNothing);
+    });
+  });
+
+  group('展开态与折叠态媒体预览交互', () {
+    testWidgets('展开态富文本控制器保持只读且点击图片直接打开预览而非编辑菜单', (tester) async {
+      final quote = Quote(
+        id: 'expanded_image_readonly',
+        content: '图片预览',
+        date: '2025-01-01T00:00:00.000Z',
+        editSource: 'fullscreen',
+        deltaContent: jsonEncode([
+          {
+            'insert': {
+              'image':
+                  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+            },
+          },
+          {'insert': '\n'},
+        ]),
+      );
+
+      await tester.pumpWidget(
+        buildTestApp(
+          quote,
+          showFullContent: true,
+          needsExpansionOverride: true,
+          contentWidth: 320,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final editor = tester.widget<quill.QuillEditor>(
+        find.byType(quill.QuillEditor),
+      );
+      expect(editor.controller.readOnly, isTrue);
+
+      await tester.tap(find.byType(Image).first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(SimpleDialog), findsNothing);
+      expect(find.byType(MotionPhotoPreviewPage), findsOneWidget);
+    });
+
+    testWidgets('展开态点击视频卡片弹出统一预览并定位到对应视频', (tester) async {
+      final quote = Quote(
+        id: 'expanded_video_preview',
+        content: '图视频混合',
+        date: '2025-01-01T00:00:00.000Z',
+        editSource: 'fullscreen',
+        deltaContent: jsonEncode([
+          {
+            'insert': {'image': 'https://example.com/photo.jpg'},
+          },
+          {'insert': '\n'},
+          {
+            'insert': {'video': '/nonexistent/clip.mp4'},
+          },
+          {'insert': '\n'},
+        ]),
+      );
+
+      await tester.pumpWidget(
+        buildTestApp(
+          quote,
+          showFullContent: true,
+          needsExpansionOverride: true,
+          contentWidth: 320,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.byType(MediaPlayerWidget), findsOneWidget);
+      await tester.tap(find.byType(MediaPlayerWidget));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final preview = tester.widget<MotionPhotoPreviewPage>(
+        find.byType(MotionPhotoPreviewPage),
+      );
+      expect(preview.initialIndex, 1);
+      expect(preview.items, const [
+        PreviewMediaItem.image('https://example.com/photo.jpg'),
+        PreviewMediaItem.video('/nonexistent/clip.mp4'),
+      ]);
+      expect(find.text('2 / 2'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 200));
+    });
+
+    testWidgets('折叠态纯视频缩略图点击能打开视频预览', (tester) async {
+      final quote = Quote(
+        id: 'collapsed_video_only',
+        content: '纯视频笔记',
+        date: '2025-01-01T00:00:00.000Z',
+        editSource: 'fullscreen',
+        deltaContent: jsonEncode([
+          {
+            'insert': {'video': '/nonexistent/only.mp4'},
+          },
+          {'insert': '\n'},
+          {'insert': '视频说明\n'},
+        ]),
+      );
+
+      await tester.pumpWidget(
+        buildTestApp(quote, needsExpansionOverride: true, contentWidth: 320),
+      );
+      await tester.pump();
+
+      await tester.tap(find.byType(CollapsedMediaThumbnail));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final preview = tester.widget<MotionPhotoPreviewPage>(
+        find.byType(MotionPhotoPreviewPage),
+      );
+      expect(preview.items, const [
+        PreviewMediaItem.video('/nonexistent/only.mp4'),
+      ]);
+      expect(preview.initialIndex, 0);
+    });
+
+    testWidgets('折叠态 inline 视频占位点击打开统一预览并定位到视频页', (tester) async {
+      final mixedQuote = Quote(
+        id: 'collapsed_inline_video',
+        content: 'inline 视频',
+        date: '2025-01-01T00:00:00.000Z',
+        editSource: 'fullscreen',
+        deltaContent: jsonEncode([
+          {
+            'insert': {'image': 'https://example.com/a.jpg'},
+          },
+          {'insert': '\n'},
+          {
+            'insert': {'video': '/nonexistent/inline.mp4'},
+          },
+          {'insert': '\n'},
+        ]),
+      );
+      await tester.pumpWidget(
+        buildTestApp(
+          mixedQuote,
+          needsExpansionOverride: true,
+          contentWidth: 320,
+          mediaStyle: NoteCardMediaStyle.inline,
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.byIcon(Icons.videocam_outlined));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final mixedPreview = tester.widget<MotionPhotoPreviewPage>(
+        find.byType(MotionPhotoPreviewPage),
+      );
+      expect(mixedPreview.initialIndex, 1);
+      expect(find.text('2 / 2'), findsOneWidget);
     });
   });
 }
