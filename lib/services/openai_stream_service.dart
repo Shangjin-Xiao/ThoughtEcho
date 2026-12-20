@@ -28,12 +28,12 @@ class UnsupportedAIProtocolError extends UnsupportedError {
 /// 必须按流处理：标签会被切在两个 chunk 中间（`...<thi` + `nk>...`），
 /// 所以尾部凡是可能构成标签前缀的部分都要先攒着，等下一个 chunk 到了再
 /// 判定，不能逐 chunk 独立匹配。
-@visibleForTesting
 class ThinkTagFilter {
   /// 支持的标签对。不同模型用的名字不一样，都按同一套规则处理。
   static const List<List<String>> _pairs = [
     ['<think>', '</think>'],
     ['<thinking>', '</thinking>'],
+    ['<thought>', '</thought>'],
   ];
 
   ThinkTagFilter({this.onThinking});
@@ -192,7 +192,10 @@ class OpenAIStreamService extends ChangeNotifier {
     // 如果路径不以 /v1 结尾且不是已知的 API 路径（如
     // OpenRouter 的 /api/v1），则追加 /v1。
     // 对于已有路径如 /api/v1 的保持不变
-    if (!path.endsWith('/v1') && !path.contains('/v1/') && path != '/v1') {
+    if (!path.endsWith('/v1') &&
+        !path.contains('/v1/') &&
+        !path.endsWith('/openai') &&
+        path != '/v1') {
       path = '$path/v1';
     }
 
@@ -524,7 +527,9 @@ class OpenAIStreamService extends ChangeNotifier {
           enableThinking: enableThinking,
         );
 
-        final shouldInjectOllamaThinking = _resolveThinkingEnabled(
+        final requestBody = request.toJson();
+        final needsCustomBody = applyProviderThinkingParams(
+          requestBody,
           provider: provider,
           enableThinking: enableThinking,
         );
@@ -535,18 +540,12 @@ class OpenAIStreamService extends ChangeNotifier {
           'baseUrl=${config.baseUrl}, '
           'thinking=$enableThinking, '
           'providerThinking=${provider.enableThinking}, '
-          'injectOllamaThink=$shouldInjectOllamaThinking',
+          'needsCustomBody=$needsCustomBody',
         );
 
-        // 判断是否需要注入额外参数（如 Ollama think: true）
-        final needsCustomBody =
-            shouldInjectOllamaThinking && _isOllamaProvider(provider);
-
         if (needsCustomBody) {
-          // Ollama + thinking: 使用自定义 HTTP 请求注入 think: true
-          // 因为 openai_dart 不直接支持此参数
-          final requestBody = request.toJson();
-          requestBody['think'] = true;
+          // Ollama / Gemini + thinking: 使用自定义 HTTP 请求注入厂商扩展参数
+          // 因为 openai_dart 不直接支持 think / extra_body 字段
           await _streamWithCustomBody(
             config: config,
             requestBody: requestBody,
@@ -709,8 +708,10 @@ class OpenAIStreamService extends ChangeNotifier {
   ) =>
       _parseSseLine(line, controller);
 
-  /// 供单元测试验证自定义请求体的流式解析逻辑
-  @visibleForTesting
+  /// 使用自定义请求体发起 OpenAI 兼容 SSE 流式请求。
+  ///
+  /// 用于注入 openai_dart 不直接支持的厂商扩展字段（例如 Ollama 的 `think`
+  /// 或 Gemini 的 `extra_body.google.thinking_config`）。
   Future<void> streamWithCustomBody({
     required openai.OpenAIConfig config,
     required Map<String, dynamic> requestBody,
@@ -748,7 +749,6 @@ class OpenAIStreamService extends ChangeNotifier {
   /// 关键在最后那个兜底：调用方不表态（null）时落到 `supportsThinking`，而它
   /// 对 gemma4 / qwen3 这类混合思考模型返回 true。所以内容生成那几条路径
   /// （每日提示、周期洞察、空周期洞察）必须**显式**传 false，留 null 等于默认开着。
-  @visibleForTesting
   static bool resolveThinkingEnabled({
     required AIProviderSettings provider,
     bool? enableThinking,
@@ -757,6 +757,56 @@ class OpenAIStreamService extends ChangeNotifier {
         provider: provider,
         enableThinking: enableThinking,
       );
+
+  /// 为需要在请求体中注入厂商扩展参数的提供商补充思考配置。
+  ///
+  /// - 本地 Ollama：`think: true`
+  /// - Google Gemini OpenAI 兼容层：`extra_body.google.thinking_config.include_thoughts: true`
+  ///
+  /// 当返回 `true` 时表示请求体已写入扩展字段，调用方应通过自定义请求发送。
+  static bool applyProviderThinkingParams(
+    Map<String, dynamic> requestBody, {
+    required AIProviderSettings provider,
+    bool? enableThinking,
+  }) {
+    final shouldEnableThinking = _resolveThinkingEnabled(
+      provider: provider,
+      enableThinking: enableThinking,
+    );
+    if (!shouldEnableThinking) {
+      return false;
+    }
+
+    if (_isOllamaProvider(provider)) {
+      requestBody['think'] = true;
+      return true;
+    }
+
+    if (provider.isGemini) {
+      final extraBody = requestBody['extra_body'] is Map<String, dynamic>
+          ? Map<String, dynamic>.from(
+              requestBody['extra_body'] as Map<String, dynamic>,
+            )
+          : <String, dynamic>{};
+      final google = extraBody['google'] is Map<String, dynamic>
+          ? Map<String, dynamic>.from(
+              extraBody['google'] as Map<String, dynamic>,
+            )
+          : <String, dynamic>{};
+      final thinkingConfig = google['thinking_config'] is Map<String, dynamic>
+          ? Map<String, dynamic>.from(
+              google['thinking_config'] as Map<String, dynamic>,
+            )
+          : <String, dynamic>{};
+      thinkingConfig['include_thoughts'] = true;
+      google['thinking_config'] = thinkingConfig;
+      extraBody['google'] = google;
+      requestBody['extra_body'] = extraBody;
+      return true;
+    }
+
+    return false;
+  }
 
   static bool _resolveThinkingEnabled({
     required AIProviderSettings provider,
