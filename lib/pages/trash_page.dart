@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../controllers/note_selection_controller.dart';
@@ -19,13 +20,64 @@ import '../widgets/selection/note_selection_overlay_bar.dart';
 import '../widgets/trash_quote_card.dart';
 
 class TrashPage extends StatefulWidget {
-  const TrashPage({super.key});
+  const TrashPage({
+    super.key,
+    this.onCardBuiltForTest,
+    this.onListViewBuiltForTest,
+    this.onDateFormatEvaluatedForTest,
+    this.nowProviderForTest,
+  });
+
+  @visibleForTesting
+  final ValueChanged<String?>? onCardBuiltForTest;
+
+  @visibleForTesting
+  final VoidCallback? onListViewBuiltForTest;
+
+  @visibleForTesting
+  final ValueChanged<String?>? onDateFormatEvaluatedForTest;
+
+  @visibleForTesting
+  final DateTime Function()? nowProviderForTest;
 
   @override
   State<TrashPage> createState() => _TrashPageState();
 }
 
-class _TrashPageState extends State<TrashPage> {
+class _TrashQuoteEntry {
+  const _TrashQuoteEntry({
+    required this.quote,
+    required this.deletedAtUtc,
+    required this.deletedAtLocal,
+  });
+
+  factory _TrashQuoteEntry.fromQuote(Quote quote) {
+    final rawDeletedAt = quote.deletedAt;
+    final parsed =
+        rawDeletedAt == null ? null : DateTime.tryParse(rawDeletedAt);
+    return _TrashQuoteEntry(
+      quote: quote,
+      deletedAtUtc: parsed?.toUtc(),
+      deletedAtLocal: parsed?.toLocal(),
+    );
+  }
+
+  final Quote quote;
+  final DateTime? deletedAtUtc;
+  final DateTime? deletedAtLocal;
+}
+
+class _TrashFormattedMeta {
+  const _TrashFormattedMeta({
+    required this.deletedAtText,
+    required this.remainingDaysText,
+  });
+
+  final String deletedAtText;
+  final String remainingDaysText;
+}
+
+class _TrashPageState extends State<TrashPage> with WidgetsBindingObserver {
   static const int _pageSize = 50;
 
   bool _isLoading = true;
@@ -36,7 +88,17 @@ class _TrashPageState extends State<TrashPage> {
   bool _isRunningAction = false;
   int _loadRequestToken = 0;
   int _trashTotalCount = 0;
-  List<Quote> _trashQuotes = const [];
+  List<_TrashQuoteEntry> _trashEntries = const [];
+  final Map<_TrashQuoteEntry, _TrashFormattedMeta> _formattedMetaCache =
+      Map<_TrashQuoteEntry, _TrashFormattedMeta>.identity();
+  int? _cachedRetentionDays;
+  String? _cachedLocaleName;
+  int? _cachedMinuteBucket;
+  int? _cachedLocalDayKey;
+  DateTime? _cachedNowLocal;
+  DateTime? _cachedNowUtc;
+  DateFormat? _cachedWeekdayTimeFormat;
+  bool _dayRolloverRefreshScheduled = false;
   Map<String, NoteTag> _tagMap = const {}; // Added
   StreamSubscription<List<NoteTag>>? _categoriesSubscription;
   final ScrollController _scrollController = ScrollController();
@@ -44,11 +106,12 @@ class _TrashPageState extends State<TrashPage> {
       NoteSelectionController();
 
   int get _displayTrashCount =>
-      _trashTotalCount > 0 ? _trashTotalCount : _trashQuotes.length;
+      _trashTotalCount > 0 ? _trashTotalCount : _trashEntries.length;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     AptabaseHelper.trackPageView('trash');
     _scrollController.addListener(_handleScroll);
     _categoriesSubscription =
@@ -67,13 +130,39 @@ class _TrashPageState extends State<TrashPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _categoriesSubscription?.cancel();
     _scrollController.dispose();
     _selectionController.dispose();
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || !mounted) {
+      return;
+    }
+    if (_cachedMinuteBucket == null && _cachedLocalDayKey == null) {
+      return;
+    }
+    final nowLocal = _nowLocal();
+    final minuteBucket = _minuteBucket(nowLocal);
+    final localDayKey = _localDayKey(nowLocal);
+    if (_cachedMinuteBucket == minuteBucket &&
+        _cachedLocalDayKey == localDayKey) {
+      return;
+    }
+    if (_trashEntries.isEmpty) {
+      _refreshTimeSnapshot(nowLocal);
+      return;
+    }
+    setState(() {
+      _refreshTimeSnapshot(nowLocal);
+    });
+  }
+
   void _handleScroll() {
+    _refreshIfLocalDayChanged();
     if (!_scrollController.hasClients ||
         _isLoading ||
         _isLoadingMore ||
@@ -104,7 +193,7 @@ class _TrashPageState extends State<TrashPage> {
 
     try {
       final quotesFuture = db.getDeletedQuotes(
-        offset: reset ? 0 : _trashQuotes.length,
+        offset: reset ? 0 : _trashEntries.length,
         limit: _pageSize,
       );
       final countFuture = reset ? db.getDeletedQuotesCount() : null;
@@ -114,16 +203,28 @@ class _TrashPageState extends State<TrashPage> {
       if (!mounted || requestToken != _loadRequestToken) {
         return;
       }
+      final parsedEntries =
+          quotes.map(_TrashQuoteEntry.fromQuote).toList(growable: false);
       setState(() {
-        _trashQuotes = reset ? quotes : [..._trashQuotes, ...quotes];
+        if (reset) {
+          _trashEntries = parsedEntries;
+          _formattedMetaCache.clear();
+          _cachedMinuteBucket = null;
+          _cachedLocalDayKey = null;
+        } else {
+          _trashEntries = [..._trashEntries, ...parsedEntries];
+        }
         _trashTotalCount = totalCount;
         _hasMore = quotes.length == _pageSize;
         _loadError = false;
         _lastLoadErrorMessage = null;
       });
       if (_selectionController.isSelectionMode) {
-        final validIds =
-            _trashQuotes.map((q) => q.id).whereType<String>().toSet();
+        final validIds = _trashEntries
+            .map((e) => e.quote.id)
+            .whereType<String>()
+            .where((id) => id.isNotEmpty)
+            .toSet();
         _selectionController.pruneNotIn(validIds, exitIfEmpty: true);
       }
     } catch (e, stackTrace) {
@@ -167,34 +268,46 @@ class _TrashPageState extends State<TrashPage> {
   }
 
   bool _removeQuoteFromTrash(String id) {
-    final remainingQuotes =
-        _trashQuotes.where((quote) => quote.id != id).toList();
+    final remainingEntries = <_TrashQuoteEntry>[];
+    for (final entry in _trashEntries) {
+      if (entry.quote.id == id) {
+        _formattedMetaCache.remove(entry);
+      } else {
+        remainingEntries.add(entry);
+      }
+    }
     final remainingTotal =
-        _trashTotalCount > 0 ? _trashTotalCount - 1 : remainingQuotes.length;
+        _trashTotalCount > 0 ? _trashTotalCount - 1 : remainingEntries.length;
 
-    _trashQuotes = remainingQuotes;
+    _trashEntries = remainingEntries;
     _trashTotalCount = remainingTotal;
-    if (_trashQuotes.length >= _trashTotalCount) {
+    if (_trashEntries.length >= _trashTotalCount) {
       _hasMore = false;
     }
-    return _trashQuotes.isEmpty && _trashTotalCount > 0;
+    return _trashEntries.isEmpty && _trashTotalCount > 0;
   }
 
   bool _removeQuotesFromTrash(Set<String> ids, {required int affectedCount}) {
-    final remainingQuotes = _trashQuotes
-        .where((quote) => quote.id == null || !ids.contains(quote.id))
-        .toList();
+    final remainingEntries = <_TrashQuoteEntry>[];
+    for (final entry in _trashEntries) {
+      final entryId = entry.quote.id;
+      if (entryId != null && ids.contains(entryId)) {
+        _formattedMetaCache.remove(entry);
+      } else {
+        remainingEntries.add(entry);
+      }
+    }
     final decrement = affectedCount > 0 ? affectedCount : ids.length;
     final remainingTotal = _trashTotalCount > 0
         ? (_trashTotalCount - decrement).clamp(0, _trashTotalCount)
-        : remainingQuotes.length;
+        : remainingEntries.length;
 
-    _trashQuotes = remainingQuotes;
+    _trashEntries = remainingEntries;
     _trashTotalCount = remainingTotal;
-    if (_trashQuotes.length >= _trashTotalCount) {
+    if (_trashEntries.length >= _trashTotalCount) {
       _hasMore = false;
     }
-    return _trashQuotes.isEmpty && _trashTotalCount > 0;
+    return _trashEntries.isEmpty && _trashTotalCount > 0;
   }
 
   Future<void> _loadNextPageIfVisibleListWasDrained(bool shouldLoad) async {
@@ -205,14 +318,15 @@ class _TrashPageState extends State<TrashPage> {
   }
 
   List<String> _loadedTrashIds() {
-    return _trashQuotes
-        .map((q) => q.id)
+    return _trashEntries
+        .map((e) => e.quote.id)
         .whereType<String>()
+        .where((id) => id.isNotEmpty)
         .toList(growable: false);
   }
 
   void _enterSelectionMode([String? initialId]) {
-    if (_isRunningAction || _isLoading || _trashQuotes.isEmpty) return;
+    if (_isRunningAction || _isLoading || _trashEntries.isEmpty) return;
     HapticFeedback.selectionClick();
     ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
     _selectionController.enter(initialId);
@@ -375,38 +489,148 @@ class _TrashPageState extends State<TrashPage> {
     }
   }
 
-  String _deletedAtText(BuildContext context, Quote quote) {
-    final l10n = AppLocalizations.of(context);
-    final deletedAt = quote.deletedAt;
-    if (deletedAt == null) {
-      return l10n.deletedAt('-');
+  void _handleCardAction(String id, TrashQuoteCardAction action) {
+    if (action == TrashQuoteCardAction.restore) {
+      _restoreQuote(id);
+    } else {
+      _permanentlyDelete(id);
     }
-    final date = DateTime.tryParse(deletedAt);
-    if (date == null) {
-      return l10n.deletedAt('-');
-    }
-    // Use relative date format for better readability (e.g., "Today 14:30" vs "2025-06-21 14:30")
-    return l10n.deletedAt(
-        TimeUtils.formatRelativeDateTimeLocalized(context, date.toLocal()));
   }
 
-  String _remainingDaysText(
-    BuildContext context,
-    Quote quote,
-    int retentionDays,
-  ) {
-    final l10n = AppLocalizations.of(context);
-    final deletedAt = quote.deletedAt;
-    if (deletedAt == null) {
-      return l10n.trashRemainingDays(retentionDays);
+  DateTime _nowLocal() => widget.nowProviderForTest?.call() ?? DateTime.now();
+
+  int _minuteBucket(DateTime localTime) =>
+      localTime.millisecondsSinceEpoch ~/ Duration.millisecondsPerMinute;
+
+  int _localDayKey(DateTime localTime) =>
+      localTime.year * 10000 + localTime.month * 100 + localTime.day;
+
+  void _refreshTimeSnapshot(DateTime nowLocal) {
+    _formattedMetaCache.clear();
+    _cachedMinuteBucket = _minuteBucket(nowLocal);
+    _cachedLocalDayKey = _localDayKey(nowLocal);
+    _cachedNowLocal = nowLocal;
+    _cachedNowUtc = nowLocal.toUtc();
+  }
+
+  void _refreshIfLocalDayChanged() {
+    if (!mounted || _cachedLocalDayKey == null || _trashEntries.isEmpty) {
+      return;
     }
-    final deletedTime = DateTime.tryParse(deletedAt)?.toUtc();
-    if (deletedTime == null) {
-      return l10n.trashRemainingDays(retentionDays);
+    final nowLocal = _nowLocal();
+    if (_localDayKey(nowLocal) == _cachedLocalDayKey) {
+      return;
     }
-    final elapsed = DateTime.now().toUtc().difference(deletedTime).inDays;
-    final left = (retentionDays - elapsed).clamp(0, retentionDays);
-    return l10n.trashRemainingDays(left);
+    setState(() {
+      _refreshTimeSnapshot(nowLocal);
+    });
+  }
+
+  void _scheduleDayRolloverRefresh() {
+    if (_dayRolloverRefreshScheduled) {
+      return;
+    }
+    _dayRolloverRefreshScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _dayRolloverRefreshScheduled = false;
+      if (!mounted) {
+        return;
+      }
+      setState(() {});
+    });
+  }
+
+  void _ensureFormatCacheValid({
+    required int retentionDays,
+    required String localeName,
+  }) {
+    final nowLocal = _nowLocal();
+    final minuteBucket = _minuteBucket(nowLocal);
+    final localDayKey = _localDayKey(nowLocal);
+    final localeChanged = _cachedLocaleName != localeName;
+    final cacheInvalid = localeChanged ||
+        _cachedRetentionDays != retentionDays ||
+        _cachedMinuteBucket != minuteBucket ||
+        _cachedLocalDayKey != localDayKey;
+
+    if (cacheInvalid) {
+      if (localeChanged) {
+        _cachedWeekdayTimeFormat = null;
+      }
+      _cachedRetentionDays = retentionDays;
+      _cachedLocaleName = localeName;
+      _refreshTimeSnapshot(nowLocal);
+    }
+  }
+
+  _TrashFormattedMeta _getFormattedMeta(
+    _TrashQuoteEntry entry, {
+    required AppLocalizations l10n,
+    required String localeName,
+    required int retentionDays,
+  }) {
+    final currentLocal = _nowLocal();
+    final currentDayKey = _localDayKey(currentLocal);
+    if (_cachedLocalDayKey != null && _cachedLocalDayKey != currentDayKey) {
+      _refreshTimeSnapshot(currentLocal);
+      _scheduleDayRolloverRefresh();
+    }
+
+    final cached = _formattedMetaCache[entry];
+    if (cached != null) {
+      return cached;
+    }
+
+    widget.onDateFormatEvaluatedForTest?.call(entry.quote.id);
+
+    final nowLocal = _cachedNowLocal ?? currentLocal;
+    final nowUtc = _cachedNowUtc ?? nowLocal.toUtc();
+
+    final String deletedAtText;
+    final deletedLocal = entry.deletedAtLocal;
+    if (deletedLocal == null) {
+      deletedAtText = l10n.deletedAt('-');
+    } else {
+      final today = DateTime(nowLocal.year, nowLocal.month, nowLocal.day);
+      final yesterday = today.subtract(const Duration(days: 1));
+      final weekAgo = nowLocal.subtract(const Duration(days: 7));
+      final dateOnly = DateTime(
+        deletedLocal.year,
+        deletedLocal.month,
+        deletedLocal.day,
+      );
+      final weekdayFormat = (dateOnly != today &&
+              dateOnly != yesterday &&
+              deletedLocal.isAfter(weekAgo))
+          ? (_cachedWeekdayTimeFormat ??= DateFormat('EEE HH:mm', localeName))
+          : null;
+      deletedAtText = l10n.deletedAt(
+        TimeUtils.formatRelativeDateTimeWithL10n(
+          l10n,
+          deletedLocal,
+          localeName: localeName,
+          now: nowLocal,
+          weekdayTimeFormat: weekdayFormat,
+        ),
+      );
+    }
+
+    final String remainingDaysText;
+    final deletedUtc = entry.deletedAtUtc;
+    if (deletedUtc == null) {
+      remainingDaysText = l10n.trashRemainingDays(retentionDays);
+    } else {
+      final elapsed = nowUtc.difference(deletedUtc).inDays;
+      final left = (retentionDays - elapsed).clamp(0, retentionDays);
+      remainingDaysText = l10n.trashRemainingDays(left);
+    }
+
+    final meta = _TrashFormattedMeta(
+      deletedAtText: deletedAtText,
+      remainingDaysText: remainingDaysText,
+    );
+    _formattedMetaCache[entry] = meta;
+    return meta;
   }
 
   Future<void> _showTrashRetentionSelector() async {
@@ -673,7 +897,8 @@ class _TrashPageState extends State<TrashPage> {
         return;
       }
       setState(() {
-        _trashQuotes = const [];
+        _trashEntries = const [];
+        _formattedMetaCache.clear();
         _trashTotalCount = 0;
         _hasMore = false;
       });
@@ -713,13 +938,103 @@ class _TrashPageState extends State<TrashPage> {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final retentionDays = context.watch<SettingsService>().trashRetentionDays;
+    final retentionDays = context.select<SettingsService, int>(
+      (settings) => settings.trashRetentionDays,
+    );
+    final localeName = Localizations.localeOf(context).toString();
     final hasTrash = _displayTrashCount > 0;
     final bottomPadding = MediaQuery.paddingOf(context).bottom;
 
+    _ensureFormatCacheValid(
+      retentionDays: retentionDays,
+      localeName: localeName,
+    );
+
+    final Widget bodyChild;
+    if (_isLoading) {
+      bodyChild = const Center(child: CircularProgressIndicator());
+    } else if (_loadError) {
+      bodyChild = _buildErrorState(l10n);
+    } else if (!hasTrash) {
+      bodyChild = _buildEmptyState(l10n, colorScheme, theme);
+    } else {
+      widget.onListViewBuiltForTest?.call();
+      bodyChild = Stack(
+        children: [
+          RefreshIndicator(
+            onRefresh: () => _loadTrashQuotes(reset: true),
+            child: ListView.builder(
+              controller: _scrollController,
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: EdgeInsets.zero,
+              // +1 for the info banner at the top, +1 for the trailing bottom spacer
+              itemCount:
+                  _trashEntries.length + 1 + (_isLoadingMore ? 1 : 0) + 1,
+              itemBuilder: (context, index) {
+                if (index == 0) {
+                  return _buildInfoBanner(
+                    l10n,
+                    theme,
+                    colorScheme,
+                  );
+                }
+                final itemIndex = index - 1;
+                if (itemIndex < _trashEntries.length) {
+                  final entry = _trashEntries[itemIndex];
+                  final formatted = _getFormattedMeta(
+                    entry,
+                    l10n: l10n,
+                    localeName: localeName,
+                    retentionDays: retentionDays,
+                  );
+                  return _TrashRowSelectionScope(
+                    quote: entry.quote,
+                    deletedAtText: formatted.deletedAtText,
+                    remainingDaysText: formatted.remainingDaysText,
+                    actionsEnabled:
+                        !_isRunningAction && !_isLoadingMore && !_isLoading,
+                    tagMap: _tagMap,
+                    controller: _selectionController,
+                    onEnterSelectionMode: _enterSelectionMode,
+                    onToggleSelection: _toggleSelection,
+                    onActionSelected: _handleCardAction,
+                    onCardBuiltForTest: widget.onCardBuiltForTest,
+                  );
+                }
+                if (_isLoadingMore && itemIndex == _trashEntries.length) {
+                  return const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 16),
+                    child: Center(
+                      child: CircularProgressIndicator(),
+                    ),
+                  );
+                }
+                return ValueListenableBuilder<bool>(
+                  valueListenable:
+                      _selectionController.isSelectionModeListenable,
+                  builder: (context, isSelectionMode, _) {
+                    return SizedBox(
+                      key: const ValueKey('trash_list_bottom_spacer'),
+                      height: isSelectionMode ? bottomPadding + 116 : 32,
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          _buildTrashSelectionBottomBar(
+            context: context,
+            l10n: l10n,
+            bottomPadding: bottomPadding,
+          ),
+        ],
+      );
+    }
+
     return ValueListenableBuilder<bool>(
       valueListenable: _selectionController.isSelectionModeListenable,
-      builder: (context, isSelectionMode, _) {
+      child: bodyChild,
+      builder: (context, isSelectionMode, child) {
         return PopScope(
           canPop: !isSelectionMode,
           onPopInvokedWithResult: (didPop, _) {
@@ -734,103 +1049,7 @@ class _TrashPageState extends State<TrashPage> {
               hasTrash: hasTrash,
               isSelectionMode: isSelectionMode,
             ),
-            body: _isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : _loadError
-                    ? _buildErrorState(l10n)
-                    : !hasTrash
-                        ? _buildEmptyState(l10n, colorScheme, theme)
-                        : Stack(
-                            children: [
-                              RefreshIndicator(
-                                onRefresh: () => _loadTrashQuotes(reset: true),
-                                child: ListView.builder(
-                                  controller: _scrollController,
-                                  physics:
-                                      const AlwaysScrollableScrollPhysics(),
-                                  padding: EdgeInsets.only(
-                                    bottom: isSelectionMode
-                                        ? bottomPadding + 116
-                                        : 32,
-                                  ),
-                                  // +1 for the info banner at the top
-                                  itemCount: _trashQuotes.length +
-                                      1 +
-                                      (_isLoadingMore ? 1 : 0),
-                                  itemBuilder: (context, index) {
-                                    if (index == 0) {
-                                      return _buildInfoBanner(
-                                        l10n,
-                                        theme,
-                                        colorScheme,
-                                      );
-                                    }
-                                    final itemIndex = index - 1;
-                                    if (itemIndex >= _trashQuotes.length) {
-                                      return const Padding(
-                                        padding:
-                                            EdgeInsets.symmetric(vertical: 16),
-                                        child: Center(
-                                          child: CircularProgressIndicator(),
-                                        ),
-                                      );
-                                    }
-                                    final quote = _trashQuotes[itemIndex];
-                                    final id = quote.id;
-                                    return ListenableBuilder(
-                                      listenable: _selectionController,
-                                      builder: (context, _) {
-                                        final selectionActive =
-                                            _selectionController
-                                                .isSelectionMode;
-                                        final isSelected = selectionActive &&
-                                            id != null &&
-                                            _selectionController.isSelected(id);
-                                        return TrashQuoteCard(
-                                          quote: quote,
-                                          deletedAtText:
-                                              _deletedAtText(context, quote),
-                                          remainingDaysText: _remainingDaysText(
-                                            context,
-                                            quote,
-                                            retentionDays,
-                                          ),
-                                          actionsEnabled: !_isRunningAction &&
-                                              !_isLoadingMore &&
-                                              !_isLoading,
-                                          selectionMode: selectionActive,
-                                          isSelected: isSelected,
-                                          onLongPress: id == null
-                                              ? null
-                                              : () => _enterSelectionMode(id),
-                                          onToggleSelection: id == null
-                                              ? null
-                                              : () => _toggleSelection(id),
-                                          onActionSelected: id == null
-                                              ? null
-                                              : (action) {
-                                                  if (action ==
-                                                      TrashQuoteCardAction
-                                                          .restore) {
-                                                    _restoreQuote(id);
-                                                  } else {
-                                                    _permanentlyDelete(id);
-                                                  }
-                                                },
-                                          tagMap: _tagMap,
-                                        );
-                                      },
-                                    );
-                                  },
-                                ),
-                              ),
-                              _buildTrashSelectionBottomBar(
-                                context: context,
-                                l10n: l10n,
-                                bottomPadding: bottomPadding,
-                              ),
-                            ],
-                          ),
+            body: child,
           ),
         );
       },
@@ -1095,6 +1314,152 @@ class _TrashPageState extends State<TrashPage> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// 回收站行级局部多选状态监听作用域：仅在「多选模式开关」或「本行选中态」实际翻转时
+/// 重建本行 [TrashQuoteCard]，并缓存行级回调以消除局部重建时的闭包分配。
+class _TrashRowSelectionScope extends StatefulWidget {
+  const _TrashRowSelectionScope({
+    required this.quote,
+    required this.deletedAtText,
+    required this.remainingDaysText,
+    required this.actionsEnabled,
+    required this.tagMap,
+    required this.controller,
+    required this.onEnterSelectionMode,
+    required this.onToggleSelection,
+    required this.onActionSelected,
+    this.onCardBuiltForTest,
+  });
+
+  final Quote quote;
+  final String deletedAtText;
+  final String remainingDaysText;
+  final bool actionsEnabled;
+  final Map<String, NoteTag> tagMap;
+  final NoteSelectionController controller;
+  final void Function(String id) onEnterSelectionMode;
+  final void Function(String id) onToggleSelection;
+  final void Function(String id, TrashQuoteCardAction action) onActionSelected;
+  final ValueChanged<String?>? onCardBuiltForTest;
+
+  @override
+  State<_TrashRowSelectionScope> createState() =>
+      _TrashRowSelectionScopeState();
+}
+
+class _TrashRowSelectionScopeState extends State<_TrashRowSelectionScope> {
+  late bool _selectionMode;
+  late bool _isSelected;
+
+  late final VoidCallback _onLongPress = _handleLongPress;
+  late final VoidCallback _onToggleSelection = _handleToggleSelection;
+  late final ValueChanged<TrashQuoteCardAction> _onActionSelected =
+      _handleActionSelected;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncCurrentState();
+    _attachListeners();
+  }
+
+  @override
+  void didUpdateWidget(covariant _TrashRowSelectionScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller) ||
+        oldWidget.quote.id != widget.quote.id) {
+      _detachListeners(oldWidget.controller, oldWidget.quote.id);
+      _syncCurrentState();
+      _attachListeners();
+    }
+  }
+
+  void _syncCurrentState() {
+    final id = widget.quote.id;
+    _selectionMode = widget.controller.isSelectionMode;
+    _isSelected = _selectionMode &&
+        id != null &&
+        id.isNotEmpty &&
+        widget.controller.isSelected(id);
+  }
+
+  void _attachListeners() {
+    widget.controller.isSelectionModeListenable
+        .addListener(_handleSelectionChanged);
+    final id = widget.quote.id;
+    if (id != null && id.isNotEmpty) {
+      widget.controller.addItemSelectionListener(id, _handleSelectionChanged);
+    }
+  }
+
+  void _detachListeners(NoteSelectionController controller, String? quoteId) {
+    controller.isSelectionModeListenable
+        .removeListener(_handleSelectionChanged);
+    if (quoteId != null && quoteId.isNotEmpty) {
+      controller.removeItemSelectionListener(quoteId, _handleSelectionChanged);
+    }
+  }
+
+  void _handleSelectionChanged() {
+    if (!mounted) return;
+    final id = widget.quote.id;
+    final nextMode = widget.controller.isSelectionMode;
+    final nextSelected = nextMode &&
+        id != null &&
+        id.isNotEmpty &&
+        widget.controller.isSelected(id);
+    if (nextMode == _selectionMode && nextSelected == _isSelected) {
+      return;
+    }
+    setState(() {
+      _selectionMode = nextMode;
+      _isSelected = nextSelected;
+    });
+  }
+
+  void _handleLongPress() {
+    final id = widget.quote.id;
+    if (id == null || id.isEmpty) return;
+    widget.onEnterSelectionMode(id);
+  }
+
+  void _handleToggleSelection() {
+    final id = widget.quote.id;
+    if (id == null || id.isEmpty) return;
+    widget.onToggleSelection(id);
+  }
+
+  void _handleActionSelected(TrashQuoteCardAction action) {
+    final id = widget.quote.id;
+    if (id == null || id.isEmpty) return;
+    widget.onActionSelected(id, action);
+  }
+
+  @override
+  void dispose() {
+    _detachListeners(widget.controller, widget.quote.id);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    widget.onCardBuiltForTest?.call(widget.quote.id);
+    final id = widget.quote.id;
+    final hasValidId = id != null && id.isNotEmpty;
+    return TrashQuoteCard(
+      quote: widget.quote,
+      deletedAtText: widget.deletedAtText,
+      remainingDaysText: widget.remainingDaysText,
+      actionsEnabled: widget.actionsEnabled,
+      selectionMode: _selectionMode,
+      isSelected: _isSelected,
+      onLongPress: hasValidId ? _onLongPress : null,
+      onToggleSelection: hasValidId ? _onToggleSelection : null,
+      onActionSelected: hasValidId ? _onActionSelected : null,
+      tagMap: widget.tagMap,
     );
   }
 }
