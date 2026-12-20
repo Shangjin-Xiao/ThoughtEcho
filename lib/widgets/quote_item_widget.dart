@@ -996,6 +996,7 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
     final bool showHint = textTruncated && !isExpanded;
     final bool hintInSourceRow = showHint && sourceLine != null;
     final bool showStandaloneHint = showHint && !hintInSourceRow;
+    final bool hasSourceRow = sourceLine != null || hintInSourceRow;
 
     final contentChild = _buildQuoteContentStack(
       canToggle: canToggle,
@@ -1007,9 +1008,47 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
       contentMaxWidth: contentMaxWidth,
     );
 
+    // 纸张横线只裹正文，不裹来源行与折叠提示：来源行/提示行的行高和正文不是一套，
+    // 横线接着往下画会和它错位；外层卡片根壳已包裹 RepaintBoundary，
+    // 此处 isolateRepaint 设 false 避免串联嵌套重绘边界。
+    final Widget ruledContent = paperRulesDisabled
+        ? contentChild
+        : PaperRuleBackground(
+            borderRadius: BorderRadius.zero,
+            isolateRepaint: false,
+            child: contentChild,
+          );
+
+    // 无来源行时独立折叠提示需与正文共用同一段 AnimatedSize 尺寸动画，避免
+    // isExpanded 翻转瞬间提示行及顶部间距立刻增减导致卡片底部首帧跳动。
+    // 过渡期内保持 Column 壳稳定，确保 AnimatedSwitcher 跨阶段不因父节点变更而重建。
+    final bool wrapBodyWithHintColumn = showStandaloneHint ||
+        (_isSizeTransitionActive && canToggle && sourceLine == null);
+    final Widget bodyWithStandaloneHint = wrapBodyWithHintColumn
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ruledContent,
+              if (showStandaloneHint)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    l10n.doubleTapToViewFull,
+                    textAlign: TextAlign.end,
+                    style: innerTheme.textTheme.labelSmall?.copyWith(
+                      color: innerTheme.colorScheme.onSurfaceVariant
+                          .withValues(alpha: 0.8),
+                    ),
+                  ),
+                ),
+            ],
+          )
+        : ruledContent;
+
     final animatedContent = _buildAnimatedQuoteContent(
       innerTheme: innerTheme,
-      child: contentChild,
+      child: bodyWithStandaloneHint,
       canToggle: canToggle,
     );
 
@@ -1036,44 +1075,25 @@ class _QuoteItemWidgetState extends State<QuoteItemWidget>
         // topInset + spacing 起画，而正文首行的行盒顶就是 y=0），后面每一条都
         // 落在行与行之间。圆角传 zero：这里已经在卡片的圆角裁切之内了。
         // 正文里的图片和展开蒙层都画在 painter 之上，会自然盖住横线。
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // 纸张横线只裹正文，不裹来源行与折叠提示：来源行/提示行的行高和正文不是一套，
-            // 横线接着往下画会和它错位；外层卡片根壳已包裹 RepaintBoundary，
-            // 此处 isolateRepaint 设 false 避免串联嵌套重绘边界。
-            if (paperRulesDisabled)
-              animatedContent
-            else
-              PaperRuleBackground(
-                borderRadius: BorderRadius.zero,
-                isolateRepaint: false,
-                child: animatedContent,
-              ),
-            if (showStandaloneHint)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(
-                  l10n.doubleTapToViewFull,
-                  textAlign: TextAlign.end,
-                  style: innerTheme.textTheme.labelSmall?.copyWith(
-                    color: innerTheme.colorScheme.onSurfaceVariant
-                        .withValues(alpha: 0.8),
+        child: hasSourceRow
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  animatedContent,
+                  _buildSourceRow(
+                    sourceLine: sourceLine,
+                    showHint: hintInSourceRow,
+                    rowMaxWidth: contentMaxWidth,
+                    innerTheme: innerTheme,
+                    secondaryTextColor: secondaryTextColor,
+                    l10n: l10n,
                   ),
-                ),
-              ),
-            if (sourceLine != null || hintInSourceRow)
-              _buildSourceRow(
-                sourceLine: sourceLine,
-                showHint: hintInSourceRow,
-                rowMaxWidth: contentMaxWidth,
-                innerTheme: innerTheme,
-                secondaryTextColor: secondaryTextColor,
-                l10n: l10n,
-              ),
-          ],
-        ),
+                ],
+              )
+            : wrapBodyWithHintColumn
+                ? animatedContent
+                : SizedBox(width: double.infinity, child: animatedContent),
       ),
     );
   }
