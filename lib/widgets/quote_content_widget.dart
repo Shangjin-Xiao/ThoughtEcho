@@ -1314,6 +1314,8 @@ class QuoteContent extends StatelessWidget {
     int? mediaIndex,
   }) {
     if (kind == DeltaMediaKind.audio) return;
+    final trimmedSource = source?.trim();
+    final hasSource = trimmedSource != null && trimmedSource.isNotEmpty;
     final allItems = extractDeltaPreviewMediaItems(quote.deltaContent);
 
     int resolvedIndex = -1;
@@ -1323,7 +1325,7 @@ class QuoteContent extends StatelessWidget {
         final item = allItems[i];
         if (item.kind != kind) continue;
         if (kindSeen == mediaIndex &&
-            (source == null || source.isEmpty || item.source == source)) {
+            (!hasSource || item.source == trimmedSource)) {
           resolvedIndex = i;
           break;
         }
@@ -1331,9 +1333,9 @@ class QuoteContent extends StatelessWidget {
       }
     }
 
-    if (resolvedIndex < 0 && source != null && source.isNotEmpty) {
+    if (resolvedIndex < 0 && hasSource) {
       resolvedIndex = allItems.indexWhere(
-        (item) => item.kind == kind && item.source == source,
+        (item) => item.kind == kind && item.source == trimmedSource,
       );
     }
 
@@ -1342,9 +1344,9 @@ class QuoteContent extends StatelessWidget {
     if (resolvedIndex >= 0) {
       galleryItems = allItems;
       initialIndex = resolvedIndex;
-    } else if (source != null && source.isNotEmpty) {
+    } else if (hasSource) {
       galleryItems = <PreviewMediaItem>[
-        PreviewMediaItem(kind: kind, source: source),
+        PreviewMediaItem(kind: kind, source: trimmedSource),
       ];
       initialIndex = 0;
     } else {

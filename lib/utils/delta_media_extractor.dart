@@ -300,7 +300,7 @@ List<PreviewMediaItem> extractDeltaPreviewMediaItemsFromOps(
     if (op is! Map) continue;
     final ref = readDeltaMediaEmbed(op['insert']);
     if (ref == null || ref.kind == DeltaMediaKind.audio) continue;
-    final source = ref.source;
+    final source = ref.source?.trim();
     if (source != null && source.isNotEmpty) {
       items.add(PreviewMediaItem(kind: ref.kind, source: source));
     }

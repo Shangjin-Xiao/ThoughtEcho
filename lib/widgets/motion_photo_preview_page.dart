@@ -101,11 +101,7 @@ class MotionPhotoPreviewPage extends StatefulWidget {
     MotionPhotoUtils? motionPhotoUtils,
     VideoPlayerController Function(String filePath)? videoControllerBuilder,
     this.videoViewBuilder,
-  })  : assert(
-          selection.items.isNotEmpty,
-          'MotionPhotoPreviewPage requires at least one non-empty media item.',
-        ),
-        items = selection.items,
+  })  : items = selection.items,
         imageUrls = List<String>.unmodifiable(
           selection.items.map((item) => item.source),
         ),
@@ -152,6 +148,7 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
   String? _extractedVideoPath;
   ChewieController? _chewieController;
   VideoPlayerController? _videoController;
+  VideoPlayerController? _initializingVideoController;
   VoidCallback? _videoPlaybackListener;
   Future<void>? _pendingDisposal;
   bool _checkingMotionPhoto = false;
@@ -159,25 +156,35 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
   bool _showVideo = false;
   String? _videoErrorMessage;
 
-  PreviewMediaItem get _currentItem => widget.items[_currentIndex];
+  PreviewMediaItem? get _currentItem =>
+      widget.items.isEmpty ? null : widget.items[_currentIndex];
 
-  String get _currentImageUrl => _currentItem.source;
+  String get _currentImageUrl => _currentItem?.source ?? '';
 
   bool get _hasMultipleImages => widget.items.length > 1;
 
   @override
   void initState() {
     super.initState();
-    _currentIndex = widget.initialIndex;
+    _currentIndex = widget.items.isEmpty
+        ? 0
+        : widget.initialIndex.clamp(0, widget.items.length - 1);
     _pageController = PageController(initialPage: _currentIndex);
+    final currentItem = _currentItem;
+    if (currentItem == null) {
+      return;
+    }
     _localFilePath =
-        _currentItem.isImage ? _resolveLocalFilePath(_currentImageUrl) : null;
+        currentItem.isImage ? _resolveLocalFilePath(currentItem.source) : null;
     final initialGeneration = _activeGeneration;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || initialGeneration != _activeGeneration) {
+      final activeItem = _currentItem;
+      if (!mounted ||
+          activeItem == null ||
+          initialGeneration != _activeGeneration) {
         return;
       }
-      if (_currentItem.isVideo) {
+      if (activeItem.isVideo) {
         unawaited(
           _openStandaloneVideo(
             pageIndex: _currentIndex,
@@ -327,11 +334,16 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
         }
       }
 
+      _initializingVideoController = videoController;
       await videoController.initialize();
       if (!mounted ||
           generation != _activeGeneration ||
-          pageIndex != _currentIndex) {
-        await videoController.dispose();
+          pageIndex != _currentIndex ||
+          !identical(_initializingVideoController, videoController)) {
+        if (identical(_initializingVideoController, videoController)) {
+          _initializingVideoController = null;
+          await videoController.dispose();
+        }
         return;
       }
 
@@ -354,12 +366,17 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
 
       if (!mounted ||
           generation != _activeGeneration ||
-          pageIndex != _currentIndex) {
+          pageIndex != _currentIndex ||
+          !identical(_initializingVideoController, videoController)) {
         chewieController.dispose();
-        await videoController.dispose();
+        if (identical(_initializingVideoController, videoController)) {
+          _initializingVideoController = null;
+          await videoController.dispose();
+        }
         return;
       }
 
+      _initializingVideoController = null;
       setState(() {
         _videoController = videoController;
         _chewieController = chewieController;
@@ -369,8 +386,16 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
       if (chewieController != null && chewieController != _chewieController) {
         chewieController.dispose();
       }
-      if (videoController != null && videoController != _videoController) {
+      final stillOwnsInitializing = videoController != null &&
+          identical(_initializingVideoController, videoController);
+      if (stillOwnsInitializing) {
+        _initializingVideoController = null;
         await videoController.dispose();
+      }
+      if (!mounted ||
+          generation != _activeGeneration ||
+          pageIndex != _currentIndex) {
+        return;
       }
       logError(
         '播放视频预览失败: ${item.source}',
@@ -378,13 +403,9 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
         stackTrace: stackTrace,
         source: 'MotionPhotoPreviewPage',
       );
-      if (mounted &&
-          generation == _activeGeneration &&
-          pageIndex == _currentIndex) {
-        setState(() {
-          _videoErrorMessage = l10n.videoLoadFailed;
-        });
-      }
+      setState(() {
+        _videoErrorMessage = l10n.videoLoadFailed;
+      });
     } finally {
       if (mounted &&
           generation == _activeGeneration &&
@@ -495,9 +516,15 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
       }
 
       videoController = widget.videoControllerBuilder(extractedPath);
+      _initializingVideoController = videoController;
       await videoController.initialize();
-      if (!mounted || playGeneration != _activeGeneration) {
-        await videoController.dispose();
+      if (!mounted ||
+          playGeneration != _activeGeneration ||
+          !identical(_initializingVideoController, videoController)) {
+        if (identical(_initializingVideoController, videoController)) {
+          _initializingVideoController = null;
+          await videoController.dispose();
+        }
         return;
       }
       await videoController.setLooping(false);
@@ -529,12 +556,18 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
         ),
       );
 
-      if (!mounted || playGeneration != _activeGeneration) {
+      if (!mounted ||
+          playGeneration != _activeGeneration ||
+          !identical(_initializingVideoController, videoController)) {
         chewieController.dispose();
-        await videoController.dispose();
+        if (identical(_initializingVideoController, videoController)) {
+          _initializingVideoController = null;
+          await videoController.dispose();
+        }
         return;
       }
 
+      _initializingVideoController = null;
       _videoPlaybackListener = playbackListener;
       videoController.addListener(playbackListener);
 
@@ -547,8 +580,14 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
       if (chewieController != null && chewieController != _chewieController) {
         chewieController.dispose();
       }
-      if (videoController != null && videoController != _videoController) {
+      final stillOwnsInitializing = videoController != null &&
+          identical(_initializingVideoController, videoController);
+      if (stillOwnsInitializing) {
+        _initializingVideoController = null;
         await videoController.dispose();
+      }
+      if (!mounted || playGeneration != _activeGeneration) {
+        return;
       }
       logError(
         '播放动态照片失败: $imageUrl',
@@ -556,9 +595,7 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
         stackTrace: stackTrace,
         source: 'MotionPhotoPreviewPage',
       );
-      if (mounted && playGeneration == _activeGeneration) {
-        AppSnackBar.error(context, l10n.motionPhotoPlayFailed);
-      }
+      AppSnackBar.error(context, l10n.motionPhotoPlayFailed);
     } finally {
       if (mounted && playGeneration == _activeGeneration) {
         setState(() {
@@ -635,9 +672,11 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
   Future<void> _disposeVideoControllers() async {
     final chewieController = _chewieController;
     final videoController = _videoController;
+    final initializingController = _initializingVideoController;
     final playbackListener = _videoPlaybackListener;
     _chewieController = null;
     _videoController = null;
+    _initializingVideoController = null;
     _videoPlaybackListener = null;
     if (chewieController != null) {
       chewieController.dispose();
@@ -647,6 +686,10 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
         videoController.removeListener(playbackListener);
       }
       await videoController.dispose();
+    }
+    if (initializingController != null &&
+        !identical(initializingController, videoController)) {
+      await initializingController.dispose();
     }
   }
 
@@ -663,7 +706,15 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
           Positioned.fill(
             child: Offstage(
               offstage: _showVideo,
-              child: _buildGalleryContent(),
+              child: widget.items.isEmpty
+                  ? const Center(
+                      child: Icon(
+                        Icons.broken_image_outlined,
+                        color: Colors.white70, // ignore: repo_lint
+                        size: 40,
+                      ),
+                    )
+                  : _buildGalleryContent(),
             ),
           ),
           if (_showVideo) Positioned.fill(child: _buildVideoContent()),
@@ -710,7 +761,7 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
               onPressed: () => Navigator.of(context).pop(),
             ),
           ),
-          if (_currentItem.isImage && _motionInfo != null)
+          if ((_currentItem?.isImage ?? false) && _motionInfo != null)
             Positioned(
               right: 16,
               bottom: mediaQuery.padding.bottom + 16,

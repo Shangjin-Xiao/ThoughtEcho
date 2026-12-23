@@ -91,10 +91,11 @@ class _PlaybackMotionPhotoUtils extends MotionPhotoUtils {
 }
 
 class _FakeVideoPlayerController extends Fake implements VideoPlayerController {
-  _FakeVideoPlayerController(this.dataSource);
+  _FakeVideoPlayerController(this.dataSource, {this.initCompleter});
 
   @override
   final String dataSource;
+  final Completer<void>? initCompleter;
 
   @override
   DataSourceType get dataSourceType => DataSourceType.file;
@@ -137,7 +138,11 @@ class _FakeVideoPlayerController extends Fake implements VideoPlayerController {
   }
 
   @override
-  Future<void> initialize() async {}
+  Future<void> initialize() async {
+    if (initCompleter != null) {
+      await initCompleter!.future;
+    }
+  }
 
   @override
   Future<void> setLooping(bool looping) async {}
@@ -851,6 +856,71 @@ void main() {
 
       expect(find.byIcon(Icons.videocam_off_outlined), findsOneWidget);
       expect(find.text('视频文件不存在'), findsOneWidget);
+    });
+
+    testWidgets('视频初始化挂起时切页会立即释放控制器', (tester) async {
+      final initCompleter = Completer<void>();
+      final createdControllers = <_FakeVideoPlayerController>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: MotionPhotoPreviewPage(
+            items: const [
+              PreviewMediaItem.video('/tmp/stalled.mp4'),
+              PreviewMediaItem.image('https://example.com/next.jpg'),
+            ],
+            initialIndex: 0,
+            videoControllerBuilder: (path) {
+              final controller = _FakeVideoPlayerController(
+                path,
+                initCompleter: initCompleter,
+              );
+              createdControllers.add(controller);
+              return controller;
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(createdControllers, hasLength(1));
+      expect(createdControllers.single.disposed, isFalse);
+
+      await tester.drag(find.byType(PageView), const Offset(-500, 0));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(createdControllers.single.disposed, isTrue);
+
+      initCompleter.complete();
+      await tester.pump();
+      expect(createdControllers, hasLength(1));
+    });
+
+    testWidgets('空列表、纯空白地址与仅音频条目安全降级不崩溃', (tester) async {
+      final cases = <MotionPhotoPreviewPage>[
+        MotionPhotoPreviewPage(imageUrls: const [], initialIndex: 5),
+        MotionPhotoPreviewPage(
+          imageUrls: const ['   ', '\n'],
+          initialIndex: -1,
+        ),
+        MotionPhotoPreviewPage(
+          items: const [],
+          initialIndex: 2,
+        ),
+      ];
+
+      for (final page in cases) {
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            home: page,
+          ),
+        );
+        await tester.pump();
+        expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+        expect(find.byIcon(Icons.close), findsOneWidget);
+      }
     });
   });
 }

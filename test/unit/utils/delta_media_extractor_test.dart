@@ -565,5 +565,23 @@ void main() {
         PreviewMediaItem.image('b.jpg'),
       ]);
     });
+
+    test('过滤纯空白图片与视频地址并去除首尾空白', () {
+      final delta = jsonEncode([
+        {
+          'insert': {'image': '   '},
+        },
+        {
+          'insert': {'video': '\t\n'},
+        },
+        {
+          'insert': {'image': '  https://example.com/valid.jpg  '},
+        },
+      ]);
+
+      expect(extractDeltaPreviewMediaItems(delta), const [
+        PreviewMediaItem.image('https://example.com/valid.jpg'),
+      ]);
+    });
   });
 }

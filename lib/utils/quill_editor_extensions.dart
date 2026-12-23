@@ -223,7 +223,7 @@ class _CustomVideoEmbedBuilder extends quill.EmbedBuilder {
 
   @override
   Widget build(BuildContext context, quill.EmbedContext embedContext) {
-    final videoUrl = _extractEmbedSource(embedContext.node.value.data);
+    final videoUrl = _extractEmbedSource(embedContext.node.value.data).trim();
     if (videoUrl.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -360,7 +360,7 @@ class _CustomAudioEmbedBuilder extends quill.EmbedBuilder {
   for (final op in document.toDelta().toList()) {
     final ref = readDeltaMediaEmbed(op.data);
     if (ref != null && ref.kind != DeltaMediaKind.audio) {
-      final source = ref.source;
+      final source = ref.source?.trim();
       if (source != null && source.isNotEmpty) {
         if (targetDocumentOffset != null && offset == targetDocumentOffset) {
           matchedByOffset = items.length;
@@ -371,14 +371,18 @@ class _CustomAudioEmbedBuilder extends quill.EmbedBuilder {
     offset += op.length ?? 1;
   }
 
-  final canFallback =
-      fallbackKind != DeltaMediaKind.audio && fallbackSource.isNotEmpty;
+  final normalizedFallbackSource = fallbackSource.trim();
+  final canFallback = fallbackKind != DeltaMediaKind.audio &&
+      normalizedFallbackSource.isNotEmpty;
 
   if (items.isEmpty) {
     return (
       items: canFallback
           ? <PreviewMediaItem>[
-              PreviewMediaItem(kind: fallbackKind, source: fallbackSource),
+              PreviewMediaItem(
+                kind: fallbackKind,
+                source: normalizedFallbackSource,
+              ),
             ]
           : const <PreviewMediaItem>[],
       initialIndex: 0,
@@ -391,14 +395,15 @@ class _CustomAudioEmbedBuilder extends quill.EmbedBuilder {
 
   if (canFallback) {
     final fallbackIndex = items.indexWhere(
-      (item) => item.kind == fallbackKind && item.source == fallbackSource,
+      (item) =>
+          item.kind == fallbackKind && item.source == normalizedFallbackSource,
     );
     if (fallbackIndex >= 0) {
       return (items: items, initialIndex: fallbackIndex);
     }
     return (
       items: <PreviewMediaItem>[
-        PreviewMediaItem(kind: fallbackKind, source: fallbackSource),
+        PreviewMediaItem(kind: fallbackKind, source: normalizedFallbackSource),
       ],
       initialIndex: 0,
     );
