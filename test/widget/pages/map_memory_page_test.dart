@@ -53,7 +53,8 @@ class _TestLocationService extends ChangeNotifier implements LocationService {
   Future<Position?> getCurrentLocation({
     bool highAccuracy = false,
     bool skipPermissionRequest = false,
-  }) async => null;
+  }) async =>
+      null;
 
   @override
   noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -158,7 +159,8 @@ void main() {
     l10n = await AppLocalizations.delegate.load(const Locale('zh'));
   });
 
-  testWidgets('panning and zooming in empty viewport keeps FlutterMap mounted, '
+  testWidgets(
+      'panning and zooming in empty viewport keeps FlutterMap mounted, '
       'preserves global hint/FAB, and never requeries database', (
     tester,
   ) async {
@@ -402,9 +404,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      final controller = tester
-          .widget<FlutterMap>(find.byType(FlutterMap))
-          .mapController!;
+      final controller =
+          tester.widget<FlutterMap>(find.byType(FlutterMap)).mapController!;
       expect(controller.camera.zoom.isFinite, isTrue);
 
       await tester.tap(find.byType(FloatingActionButton));

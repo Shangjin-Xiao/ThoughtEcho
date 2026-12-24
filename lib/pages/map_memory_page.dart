@@ -152,8 +152,7 @@ class _MapMemoryPageState extends State<MapMemoryPage> {
   /// 不往上抛去触发错误态。
   Future<LatLng?> _resolveDeviceCenter(LocationService locationService) async {
     try {
-      final position =
-          locationService.currentPosition ??
+      final position = locationService.currentPosition ??
           await locationService.getCurrentLocation(highAccuracy: false);
       if (position == null) return null;
       return LatLng(position.latitude, position.longitude);
