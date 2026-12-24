@@ -291,9 +291,16 @@ class SettingsService extends ChangeNotifier {
   Set<String> Function()? _identityAliasesProvider;
 
   /// 注册由长期记忆（AgentMemoryService）提供的活跃 identity 别名提供者。
-  void setIdentityAliasesProvider(Set<String> Function()? provider) {
+  ///
+  /// 依赖装配阶段可传 `notify: false`，仅绑定回调而不触发多余的全局设置重建。
+  void setIdentityAliasesProvider(
+    Set<String> Function()? provider, {
+    bool notify = true,
+  }) {
     _identityAliasesProvider = provider;
-    notifyListeners();
+    if (notify) {
+      notifyListeners();
+    }
   }
 
   /// 长期记忆的别名集合变化后由 AgentMemoryService 调用，触发依赖 userAliases 的重建。

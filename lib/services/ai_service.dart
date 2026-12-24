@@ -841,6 +841,7 @@ class AIService extends ChangeNotifier {
 
     return await _requestHelper.executeWithErrorHandling(
       operation: () async {
+        await _memoryService?.ensureIdentityAliasesLoaded(source: 'AIService');
         // 将笔记数据转换为JSON格式
         final jsonData = _requestHelper.convertQuotesToJson(
           quotes,
@@ -893,6 +894,27 @@ class AIService extends ChangeNotifier {
   }) {
     AptabaseHelper.trackEvent(
         'feature_used', {'action': 'ai_insight_generate', 'is_ai': true});
+    return _streamGenerateInsightsInternal(
+      quotes,
+      analysisType: analysisType,
+      analysisStyle: analysisStyle,
+      customPrompt: customPrompt,
+      rangeStart: rangeStart,
+      rangeEnd: rangeEnd,
+      periodLabel: periodLabel,
+    );
+  }
+
+  Stream<String> _streamGenerateInsightsInternal(
+    List<Quote> quotes, {
+    required String analysisType,
+    required String analysisStyle,
+    String? customPrompt,
+    DateTime? rangeStart,
+    DateTime? rangeEnd,
+    String? periodLabel,
+  }) async* {
+    await _memoryService?.ensureIdentityAliasesLoaded(source: 'AIService');
     // 将笔记数据转换为JSON格式
     final jsonData = _requestHelper.convertQuotesToJson(
       quotes,
@@ -932,7 +954,7 @@ class AIService extends ChangeNotifier {
       '请分析以下结构化的笔记数据：\n\n$quotesText',
     ].join('\n\n');
 
-    return _streamViaOpenAI(
+    yield* _streamViaOpenAI(
       task: AITask.periodicInsight,
       systemPrompt: systemPrompt,
       userMessage: userMessage,

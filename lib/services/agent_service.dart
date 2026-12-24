@@ -448,6 +448,8 @@ class AgentService extends ChangeNotifier {
       );
       // 画像层在整轮开始时取一次快照：轮内 remember 的写入下一轮才生效，
       // 免得同一次对话里前后两半看到的画像不一致。
+      // 先按需确保身份别名已加载（幂等），保证后续工具归属判断可见最新别名。
+      await _memoryService?.ensureIdentityAliasesLoaded(source: 'AgentService');
       final profileBlock = await _memoryService?.safeProfileBlock(
         source: 'AgentService',
       );

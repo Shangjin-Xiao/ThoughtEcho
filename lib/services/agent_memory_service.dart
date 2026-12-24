@@ -40,29 +40,23 @@ part 'agent_memory_sync.dart';
 /// 等于不分词，要中文可用得靠 `trigram`（SQLite 3.34+），Android 上跟随系统
 /// SQLite 版本，不可控。检索封在 [searchFacts] 后面，将来换实现不动调用方。
 class AgentMemoryService extends ChangeNotifier {
-  /// [databasePath] 仅供测试注入（可传 `inMemoryDatabasePath`）。
+  /// [databasePath] 与 [databaseFactoryOverride] 仅供测试注入（可传 `inMemoryDatabasePath`）。
   AgentMemoryService({
     required SettingsService settingsService,
     String? databasePath,
+    @visibleForTesting DatabaseFactory? databaseFactoryOverride,
   })  : _settingsService = settingsService,
-        _databasePath = databasePath {
-    _settingsService.setIdentityAliasesProvider(() => _cachedIdentityAliases);
-    if (_databasePath != inMemoryDatabasePath) {
-      unawaited(_warmUpAliases());
-    }
-  }
-
-  Future<void> _warmUpAliases() async {
-    try {
-      await activeIdentityAliases();
-      _settingsService.refreshIdentityAliases();
-    } catch (_) {
-      // 忽略启动预热期异常（如单元测试未初始化 db factory 等情况）
-    }
+        _databasePath = databasePath,
+        _databaseFactoryOverride = databaseFactoryOverride {
+    _settingsService.setIdentityAliasesProvider(
+      () => _cachedIdentityAliases,
+      notify: false,
+    );
   }
 
   SettingsService _settingsService;
   final String? _databasePath;
+  final DatabaseFactory? _databaseFactoryOverride;
   final Uuid _uuid = const Uuid();
 
   SettingsService get settingsService => _settingsService;
@@ -72,9 +66,12 @@ class AgentMemoryService extends ChangeNotifier {
   /// 同步且幂等，不触发额外的 notifyListeners()。
   void updateDependencies({required SettingsService settingsService}) {
     if (identical(_settingsService, settingsService)) return;
-    _settingsService.setIdentityAliasesProvider(null);
+    _settingsService.setIdentityAliasesProvider(null, notify: false);
     _settingsService = settingsService;
-    _settingsService.setIdentityAliasesProvider(() => _cachedIdentityAliases);
+    _settingsService.setIdentityAliasesProvider(
+      () => _cachedIdentityAliases,
+      notify: false,
+    );
   }
 
   Database? _database;
@@ -90,7 +87,16 @@ class AgentMemoryService extends ChangeNotifier {
   /// v2：画像层加 `source_note_ids`（Dreaming 的来源归因），并新增近况切片表。
   /// v3：补齐同步元数据（`updated_at`、`replaces_id`、Dreaming 笔记依据、墓碑表与 `agent_memory_meta`）。
   /// v4：将历史时间戳全表 `NOT GLOB` 规范化收敛为一次性升级任务，避免每次 `onOpen` 全表扫描。
-  static const int schemaVersion = 4;
+  /// v5：移除 `onOpen` 中的重复 DDL/写事务，改为版本化 `onCreate`/`onUpgrade` 单次迁移，
+  ///     改用只读 `PRAGMA table_info` 检查缺列，并新增 `idx_agent_memory_profile_superseded_by` 索引。
+  static const int schemaVersion = 5;
+
+  static const String profileStatusIndex = 'idx_agent_memory_profile_status';
+  static const String profileSupersededByIndex =
+      'idx_agent_memory_profile_superseded_by';
+  static const String factsImportanceIndex =
+      'idx_agent_memory_facts_importance';
+  static const String factsCreatedAtIndex = 'idx_agent_memory_facts_created_at';
 
   static const String profileTable = 'agent_memory_profile';
   static const String factsTable = 'agent_memory_facts';
@@ -181,6 +187,14 @@ class AgentMemoryService extends ChangeNotifier {
   /// 获取当前内存中已缓存的活跃身份别名集合。
   Set<String> get cachedIdentityAliases => _cachedIdentityAliases;
 
+  /// 仅供测试检查底层数据库句柄是否已打开，不触发建连。
+  @visibleForTesting
+  bool get isDatabaseOpen => _database != null && _database!.isOpen;
+
+  /// 仅供测试检查底层数据库是否正在打开中。
+  @visibleForTesting
+  bool get isDatabaseOpening => _opening != null;
+
   bool get isEnabled => _settingsService.agentMemoryEnabled;
 
   int get captureGeneration => _settingsService.agentMemoryGeneration;
@@ -216,19 +230,23 @@ class AgentMemoryService extends ChangeNotifier {
       if (dbPath != inMemoryDatabasePath) {
         await DataDirectoryService.ensureParentDirectoryForFile(dbPath);
       }
-      final db = await openDatabase(
-        dbPath,
-        version: schemaVersion,
-        onCreate: (db, version) => _ensureSchema(db),
-        // 建表语句都是 IF NOT EXISTS，升级和打开都跑一遍即可自愈：
-        // 记忆丢一条不致命，但表不在会让每次 Thoughter 调用都炸。
-        // 历史时间戳全表规范化仅在 oldVersion < 4 的升级路径执行一次，避免每次 onOpen 全表扫描。
-        onUpgrade: (db, oldVersion, newVersion) => _ensureSchema(
-          db,
-          normalizeLegacyTimestamps: oldVersion < 4,
-        ),
-        onOpen: _ensureSchema,
-      );
+      final db = _databaseFactoryOverride != null
+          ? await _databaseFactoryOverride.openDatabase(
+              dbPath,
+              options: OpenDatabaseOptions(
+                version: schemaVersion,
+                onCreate: (db, version) => _createSchema(db),
+                onUpgrade: (db, oldVersion, newVersion) =>
+                    _upgradeSchema(db, oldVersion, newVersion),
+              ),
+            )
+          : await openDatabase(
+              dbPath,
+              version: schemaVersion,
+              onCreate: (db, version) => _createSchema(db),
+              onUpgrade: (db, oldVersion, newVersion) =>
+                  _upgradeSchema(db, oldVersion, newVersion),
+            );
       // dispose 可能发生在打开过程中：那时 _database 还是 null，dispose 关不到
       // 任何东西，而这个连接一旦落到 _database 上就再没人管了。
       if (_disposed) {
@@ -303,10 +321,7 @@ class AgentMemoryService extends ChangeNotifier {
     return path.join(basePath, databaseFileName);
   }
 
-  static Future<void> _ensureSchema(
-    DatabaseExecutor db, {
-    bool normalizeLegacyTimestamps = false,
-  }) async {
+  static Future<void> _createTablesIfNotExists(DatabaseExecutor db) async {
     // 画像层：每次对话注入，因此条目少、有硬预算。
     await db.execute('''
       CREATE TABLE IF NOT EXISTS $profileTable(
@@ -366,51 +381,126 @@ class AgentMemoryService extends ChangeNotifier {
         value TEXT NOT NULL
       )
     ''');
-    // 增量加列：建表语句里已包含新列，升级旧库时补齐并回填。
-    await _addColumnIfMissing(db, profileTable, 'source_note_ids', 'TEXT');
-    await _addColumnIfMissing(db, profileTable, 'updated_at', 'TEXT');
-    await _addColumnIfMissing(db, profileTable, 'replaces_id', 'TEXT');
-    await _addColumnIfMissing(db, profileTable, 'basis_watermark', 'TEXT');
-    await _addColumnIfMissing(db, profileTable, 'basis_note_count', 'INTEGER');
-    await _addColumnIfMissing(db, factsTable, 'updated_at', 'TEXT');
+  }
 
-    await db.execute('''
-      UPDATE $profileTable
-      SET replaces_id = (
-        SELECT old.id FROM $profileTable old
-        WHERE old.superseded_by = $profileTable.id
-        LIMIT 1
-      )
-      WHERE replaces_id IS NULL
-    ''');
-
+  static Future<void> _createIndexes(DatabaseExecutor db) async {
     await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_agent_memory_profile_status '
+      'CREATE INDEX IF NOT EXISTS $profileStatusIndex '
       'ON $profileTable(status)',
     );
     await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_agent_memory_facts_importance '
+      'CREATE INDEX IF NOT EXISTS $profileSupersededByIndex '
+      'ON $profileTable(superseded_by)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS $factsImportanceIndex '
       'ON $factsTable(importance)',
     );
     await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_agent_memory_facts_created_at '
+      'CREATE INDEX IF NOT EXISTS $factsCreatedAtIndex '
       'ON $factsTable(created_at)',
     );
+  }
 
-    if (normalizeLegacyTimestamps) {
-      // 先完成旧时间列的显式时区转换与 6 位微秒定宽补齐（同时为所有被改写列建立 *_backup 快照），
-      // 再用 COALESCE 回填缺失的 updated_at，避免先把无时区列复制到 updated_at 掩盖同事件显式时区配对。
-      await _normalizeLegacyMemoryTimestamps(db);
+  /// 全新安装建库：一次性创建全部表结构与索引，不执行冗余 ALTER TABLE 或空表 UPDATE。
+  static Future<void> _createSchema(DatabaseExecutor db) async {
+    await _createTablesIfNotExists(db);
+    await _createIndexes(db);
+  }
+
+  /// 老版本（v1–v4）增量升级至当前版本。
+  static Future<void> _upgradeSchema(
+    DatabaseExecutor db,
+    int oldVersion,
+    int newVersion,
+  ) async {
+    if (oldVersion < 5) {
+      if (oldVersion < 3) {
+        await _createTablesIfNotExists(db);
+      }
+
+      // 通过只读 PRAGMA table_info 检查缺列后按需补齐，避免 duplicate column 异常往返。
+      final profileColumns = await _existingColumns(db, profileTable);
+      await _addColumnIfMissing(
+        db,
+        profileTable,
+        'superseded_by',
+        'TEXT',
+        existingColumns: profileColumns,
+      );
+      await _addColumnIfMissing(
+        db,
+        profileTable,
+        'source_note_ids',
+        'TEXT',
+        existingColumns: profileColumns,
+      );
+      await _addColumnIfMissing(
+        db,
+        profileTable,
+        'updated_at',
+        'TEXT',
+        existingColumns: profileColumns,
+      );
+      await _addColumnIfMissing(
+        db,
+        profileTable,
+        'replaces_id',
+        'TEXT',
+        existingColumns: profileColumns,
+      );
+      await _addColumnIfMissing(
+        db,
+        profileTable,
+        'basis_watermark',
+        'TEXT',
+        existingColumns: profileColumns,
+      );
+      await _addColumnIfMissing(
+        db,
+        profileTable,
+        'basis_note_count',
+        'INTEGER',
+        existingColumns: profileColumns,
+      );
+
+      final factsColumns = await _existingColumns(db, factsTable);
+      await _addColumnIfMissing(
+        db,
+        factsTable,
+        'updated_at',
+        'TEXT',
+        existingColumns: factsColumns,
+      );
+
+      if (oldVersion < 4) {
+        // 先完成旧时间列的显式时区转换与 6 位微秒定宽补齐（同时为所有被改写列建立 *_backup 快照），
+        // 再用 COALESCE 回填缺失的 updated_at，避免先把无时区列复制到 updated_at 掩盖同事件显式时区配对。
+        await _normalizeLegacyMemoryTimestamps(db);
+
+        await db.execute('''
+          UPDATE $profileTable
+          SET updated_at = COALESCE(NULLIF(updated_at, ''), observed_at)
+          WHERE updated_at IS NULL OR updated_at = ''
+        ''');
+        await db.execute('''
+          UPDATE $factsTable
+          SET updated_at = COALESCE(NULLIF(updated_at, ''), created_at)
+          WHERE updated_at IS NULL OR updated_at = ''
+        ''');
+      }
+
+      // 先建齐索引（含 idx_agent_memory_profile_superseded_by），再执行一次性 replaces_id 回填。
+      await _createIndexes(db);
 
       await db.execute('''
         UPDATE $profileTable
-        SET updated_at = COALESCE(NULLIF(updated_at, ''), observed_at)
-        WHERE updated_at IS NULL OR updated_at = ''
-      ''');
-      await db.execute('''
-        UPDATE $factsTable
-        SET updated_at = COALESCE(NULLIF(updated_at, ''), created_at)
-        WHERE updated_at IS NULL OR updated_at = ''
+        SET replaces_id = (
+          SELECT old.id FROM $profileTable old
+          WHERE old.superseded_by = $profileTable.id
+          LIMIT 1
+        )
+        WHERE replaces_id IS NULL
       ''');
     }
   }
@@ -706,27 +796,39 @@ class AgentMemoryService extends ChangeNotifier {
   static void validateColumnDefinitionForTesting(String definition) =>
       _validateColumnDefinition(definition);
 
-  /// 加列，列已存在时静默跳过。
-  ///
-  /// SQLite 没有 `ADD COLUMN IF NOT EXISTS`，而 [_ensureSchema] 在 onCreate /
-  /// onUpgrade / onOpen 三条路径上都会跑——全新安装时建表语句已经带上这一列，
-  /// 再执行加列必然报 duplicate column。吞掉异常是这里的正常路径，不是兜底。
+  static Future<Set<String>> _existingColumns(
+    DatabaseExecutor db,
+    String table,
+  ) async {
+    final safeTable = _quoteIdentifier(table);
+    final rows = await db.rawQuery('PRAGMA table_info($safeTable)');
+    return <String>{
+      for (final row in rows)
+        if (row['name'] is String) row['name']! as String,
+    };
+  }
+
+  /// 按需加列：先查只读 `PRAGMA table_info`，仅在列缺失时执行 `ALTER TABLE`，
+  /// 彻底避免以 `try/catch` 吞掉 `duplicate column` 异常控制流程。
   static Future<void> _addColumnIfMissing(
     DatabaseExecutor db,
     String table,
     String columnName,
-    String columnDefinition,
-  ) async {
+    String columnDefinition, {
+    Set<String>? existingColumns,
+  }) async {
     final safeTable = _quoteIdentifier(table);
     final safeColumnName = _quoteIdentifier(columnName);
     _validateColumnDefinition(columnDefinition);
 
-    try {
-      await db.execute(
-          'ALTER TABLE $safeTable ADD COLUMN $safeColumnName $columnDefinition');
-    } catch (_) {
-      // 列已存在。其它 DDL 失败会在后续读写时暴露，不在这里吞成静默损坏。
+    final columns = existingColumns ?? await _existingColumns(db, table);
+    if (columns.contains(columnName)) {
+      return;
     }
+    await db.execute(
+      'ALTER TABLE $safeTable ADD COLUMN $safeColumnName $columnDefinition',
+    );
+    columns.add(columnName);
   }
 
   @override
@@ -738,7 +840,7 @@ class AgentMemoryService extends ChangeNotifier {
   @override
   void dispose() {
     _basisChecker = null;
-    _settingsService.setIdentityAliasesProvider(null);
+    _settingsService.setIdentityAliasesProvider(null, notify: false);
     _disposed = true;
     unawaited(_close());
     super.dispose();
@@ -960,10 +1062,51 @@ class AgentMemoryService extends ChangeNotifier {
   }
 
   /// 获取所有活跃的 identity 别名集合。
+  ///
+  /// 长期记忆开关关闭时直接短路返回空集合且不打开数据库。
   Future<Set<String>> activeIdentityAliases() async {
+    if (!isEnabled) {
+      if (_activeProfileCache == null) {
+        _cachedIdentityAliases = const <String>{};
+      }
+      return const <String>{};
+    }
     final entries = await activeProfile();
     _updateCachedIdentityAliases(entries);
     return _cachedIdentityAliases;
+  }
+
+  /// 按需确保活跃身份别名已加载到内存缓存（幂等）。
+  ///
+  /// - 长期记忆关闭或实例已销毁时直接返回空集合且不打开数据库；
+  /// - 活跃画像已缓存时直接复用内存结果，不触发额外 SQL；
+  /// - 首次加载导致别名变化时通知 [SettingsService] 刷新 `userAliases`；
+  /// - 读取失败时记录日志并降级返回当前缓存，不中断上层 AI/Dreaming 链路。
+  Future<Set<String>> ensureIdentityAliasesLoaded({
+    String source = 'AgentMemoryService',
+  }) async {
+    if (_disposed || !isEnabled) {
+      return const <String>{};
+    }
+    if (_activeProfileCache != null) {
+      return _cachedIdentityAliases;
+    }
+    final previous = _cachedIdentityAliases;
+    try {
+      final loaded = await activeIdentityAliases();
+      if (!setEquals(previous, loaded)) {
+        _settingsService.refreshIdentityAliases();
+      }
+      return loaded;
+    } catch (error, stackTrace) {
+      logError(
+        '按需加载活跃身份别名失败，降级使用当前缓存',
+        error: error,
+        stackTrace: stackTrace,
+        source: source,
+      );
+      return _cachedIdentityAliases;
+    }
   }
 
   /// 将离线推断或对话中识别出的用户别名注册进长期记忆的 identity 画像层。
@@ -1157,7 +1300,7 @@ class AgentMemoryService extends ChangeNotifier {
     }
 
     _invalidateProfile();
-    if (kind == AgentMemoryKind.identity) {
+    if (kind == AgentMemoryKind.identity && isEnabled) {
       final activeEntries = await activeProfile();
       _updateCachedIdentityAliases(activeEntries);
       _settingsService.refreshIdentityAliases();
