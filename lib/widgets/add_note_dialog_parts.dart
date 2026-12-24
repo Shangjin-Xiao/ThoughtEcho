@@ -51,7 +51,9 @@ class _KeyboardInsetPaddingState extends State<KeyboardInsetPadding> {
         right: 16,
         top: 16,
       ),
-      child: widget.child,
+      child: RepaintBoundary(
+        child: widget.child,
+      ),
     );
   }
 }

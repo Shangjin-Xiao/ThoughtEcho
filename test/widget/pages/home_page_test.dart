@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -13,6 +14,7 @@ import 'package:thoughtecho/models/anniversary_participation.dart';
 import 'package:thoughtecho/models/app_settings.dart';
 import 'package:thoughtecho/models/local_ai_settings.dart';
 import 'package:thoughtecho/models/multi_ai_settings.dart';
+import 'package:thoughtecho/models/note_tag.dart';
 import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/pages/explore_page.dart';
 import 'package:thoughtecho/pages/home/daily_prompt_panel.dart';
@@ -30,12 +32,38 @@ import 'package:thoughtecho/services/location_service.dart';
 import 'package:thoughtecho/services/settings_service.dart';
 import 'package:thoughtecho/services/smart_push_service.dart';
 import 'package:thoughtecho/services/weather_service.dart';
+import 'package:thoughtecho/widgets/add_note_dialog.dart';
 import 'package:thoughtecho/widgets/daily_quote_view.dart';
 import 'package:thoughtecho/widgets/note_list_view.dart';
 
 import '../../test_harness.dart';
 
 class MockDatabaseService extends ChangeNotifier implements DatabaseService {
+  final StreamController<List<NoteTag>> _tagsStreamController =
+      StreamController<List<NoteTag>>.broadcast();
+  List<NoteTag> _tags = const [];
+  int getTagsCallCount = 0;
+
+  void emitTags(List<NoteTag> tags) {
+    _tags = List<NoteTag>.unmodifiable(tags);
+    _tagsStreamController.add(_tags);
+  }
+
+  @override
+  Stream<List<NoteTag>> watchTags() => _tagsStreamController.stream;
+
+  @override
+  Future<List<NoteTag>> getTags() async {
+    getTagsCallCount++;
+    return _tags;
+  }
+
+  @override
+  void dispose() {
+    _tagsStreamController.close();
+    super.dispose();
+  }
+
   @override
   bool isInitialized = true;
   @override
@@ -137,6 +165,18 @@ class MockSettingsService extends ChangeNotifier implements SettingsService {
   String? get defaultAuthor => null;
   @override
   String? get defaultSource => null;
+  @override
+  List<String> get defaultTagIds => const [];
+  @override
+  bool get autoAttachLocation => false;
+  @override
+  bool get autoAttachWeather => false;
+  @override
+  bool get enableFirstOpenScrollPerfMonitor => false;
+  @override
+  bool get addNoteDialogDeferAutoMetadata => false;
+  @override
+  bool get addNoteDialogAutoFocus => false;
   @override
   LocalAISettings get localAISettings => LocalAISettings.defaultSettings();
   // 本用例不配置 AI provider：每日提示面板据此判定"未配置"并走本地提示。
@@ -273,6 +313,13 @@ class MockWeatherService extends ChangeNotifier implements WeatherService {
   set temperature(String? value) {
     _temperature = value;
   }
+
+  @override
+  bool get hasData => true;
+
+  @override
+  String getFormattedWeather(AppLocalizations l10n) =>
+      '$_currentWeather $_temperature';
 
   @override
   IconData getWeatherIconData() => _weatherIconData;
@@ -1091,6 +1138,42 @@ void main() {
       await tester.tap(navIcon(Icons.auto_awesome_outlined));
       await tester.pumpAndSettle();
       expectOnlyTabTickerEnabled(2);
+    });
+
+    testWidgets(
+        'syncs tags via watchTags so newly opened AddNoteDialog shows latest tags without blocking getTags',
+        (WidgetTester tester) async {
+      await pumpHomePage(tester);
+
+      // 初始标签通过 watchTags() 进入 HomePageController 缓存
+      mockDatabaseService.emitTags([
+        NoteTag(id: 'tag-1', name: '旧标签'),
+      ]);
+      await tester.pump();
+
+      // 模拟在设置页新增、重命名、删除标签后 watchTags() 推送最新列表
+      mockDatabaseService.emitTags([
+        NoteTag(id: 'tag-1', name: '重命名标签'),
+        NoteTag(id: 'tag-2', name: '新增标签'),
+      ]);
+      await tester.pump();
+
+      final getTagsCallsBeforeOpen = mockDatabaseService.getTagsCallCount;
+
+      // 直接点击首页新增笔记按钮，应立即使用最新内存缓存开窗且不再阻塞查库
+      await tester.tap(find.byType(FloatingActionButton));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AddNoteDialog), findsOneWidget);
+      expect(mockDatabaseService.getTagsCallCount, getTagsCallsBeforeOpen);
+
+      // 展开标签选择器，验证呈现的是最新标签而非陈旧缓存
+      await tester.tap(find.byType(ExpansionTile));
+      await tester.pumpAndSettle();
+
+      expect(find.text('重命名标签'), findsOneWidget);
+      expect(find.text('新增标签'), findsOneWidget);
+      expect(find.text('旧标签'), findsNothing);
     });
   });
 }

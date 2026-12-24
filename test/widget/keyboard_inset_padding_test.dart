@@ -139,4 +139,43 @@ void main() {
 
     await tester.pumpAndSettle();
   });
+
+  testWidgets('isolates child in a RepaintBoundary across viewInsets updates',
+      (tester) async {
+    const childKey = ValueKey('inset_child');
+    const cachedChild = SizedBox(key: childKey, width: 100, height: 100);
+
+    Widget buildWithInset(double bottomInset) {
+      return MediaQuery(
+        data: MediaQueryData(
+          viewInsets: EdgeInsets.only(bottom: bottomInset),
+        ),
+        child: const Directionality(
+          textDirection: TextDirection.ltr,
+          child: KeyboardInsetPadding(
+            child: cachedChild,
+          ),
+        ),
+      );
+    }
+
+    await tester.pumpWidget(buildWithInset(0));
+    final boundaryFinder = find.descendant(
+      of: find.byType(KeyboardInsetPadding),
+      matching: find.byType(RepaintBoundary),
+    );
+    expect(boundaryFinder, findsOneWidget);
+    expect(
+      find.descendant(of: boundaryFinder, matching: find.byKey(childKey)),
+      findsOneWidget,
+    );
+
+    final childBefore = tester.widget<SizedBox>(find.byKey(childKey));
+    await tester.pumpWidget(buildWithInset(120));
+    await tester.pumpWidget(buildWithInset(260));
+    final childAfter = tester.widget<SizedBox>(find.byKey(childKey));
+
+    expect(identical(childBefore, childAfter), isTrue);
+    expect(boundaryFinder, findsOneWidget);
+  });
 }

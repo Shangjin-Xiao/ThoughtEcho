@@ -18,6 +18,7 @@ import 'package:thoughtecho/services/location_service.dart';
 import 'package:thoughtecho/services/settings_service.dart';
 import 'package:thoughtecho/services/weather_service.dart';
 import 'package:thoughtecho/widgets/add_note_dialog.dart';
+import 'package:thoughtecho/widgets/add_note_dialog_parts.dart';
 
 import '../../test_harness.dart';
 
@@ -748,6 +749,240 @@ void main() {
               .writeAsBytesSync(png.buffer.asUint8List());
         }
       });
+    });
+
+    testWidgets(
+        'wraps cached dialog body in RepaintBoundary inside KeyboardInsetPadding across viewInsets changes',
+        (tester) async {
+      double bottomInset = 0;
+      late StateSetter updateInset;
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<SettingsService>.value(
+              value: _MockSettingsService(),
+            ),
+            ChangeNotifierProvider<LocationService>.value(
+              value: _MockLocationService(),
+            ),
+            ChangeNotifierProvider<WeatherService>.value(
+              value: _MockWeatherService(),
+            ),
+            ChangeNotifierProvider<DatabaseService>.value(
+              value: _MockDatabaseService(),
+            ),
+            ChangeNotifierProvider<FeatureGuideService>.value(
+              value: _MockFeatureGuideService(),
+            ),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: const Locale('zh'),
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (context, setState) {
+                  updateInset = setState;
+                  return MediaQuery(
+                    data: MediaQuery.of(context).copyWith(
+                      viewInsets: EdgeInsets.only(bottom: bottomInset),
+                    ),
+                    child: AddNoteDialog(
+                      tags: [
+                        NoteTag(id: 'tag-1', name: '灵感'),
+                      ],
+                      prefilledContent: '键盘动画隔离测试',
+                      onSave: (quote) {},
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      final insetPadding = tester.widget<Padding>(
+        find
+            .descendant(
+              of: find.byType(KeyboardInsetPadding),
+              matching: find.byType(Padding),
+            )
+            .first,
+      );
+      expect(insetPadding.child, isA<RepaintBoundary>());
+
+      final insetBoundaryFinder = find
+          .descendant(
+            of: find.byType(KeyboardInsetPadding),
+            matching: find.byType(RepaintBoundary),
+          )
+          .first;
+
+      const contentFieldKey = ValueKey('add_note_content_field');
+      expect(
+        find.descendant(
+          of: insetBoundaryFinder,
+          matching: find.byKey(contentFieldKey),
+        ),
+        findsOneWidget,
+      );
+
+      final contentFieldBefore =
+          tester.widget<TextField>(find.byKey(contentFieldKey));
+
+      for (final inset in <double>[60, 140, 220, 280]) {
+        bottomInset = inset;
+        updateInset(() {});
+        await tester.pump();
+      }
+
+      final contentFieldAfter =
+          tester.widget<TextField>(find.byKey(contentFieldKey));
+      expect(identical(contentFieldBefore, contentFieldAfter), isTrue);
+      expect(
+        tester
+            .widget<Padding>(
+              find
+                  .descendant(
+                    of: find.byType(KeyboardInsetPadding),
+                    matching: find.byType(Padding),
+                  )
+                  .first,
+            )
+            .child,
+        isA<RepaintBoundary>(),
+      );
+
+      // 让 initState 里的 500ms 功能引导延迟计时器自然完成
+      await tester.pump(const Duration(milliseconds: 600));
+    });
+
+    testWidgets(
+        'fullscreen button rebuilds only when content length crosses 100-char threshold',
+        (tester) async {
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<SettingsService>.value(
+              value: _MockSettingsService(),
+            ),
+            ChangeNotifierProvider<LocationService>.value(
+              value: _MockLocationService(),
+            ),
+            ChangeNotifierProvider<WeatherService>.value(
+              value: _MockWeatherService(),
+            ),
+            ChangeNotifierProvider<DatabaseService>.value(
+              value: _MockDatabaseService(),
+            ),
+            ChangeNotifierProvider<FeatureGuideService>.value(
+              value: _MockFeatureGuideService(),
+            ),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: const Locale('zh'),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => Dialog(
+                      child: AddNoteDialog(
+                        tags: [
+                          NoteTag(id: 'tag-1', name: '灵感'),
+                        ],
+                        onSave: (quote) {},
+                      ),
+                    ),
+                  ),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      final contentFieldFinder =
+          find.byKey(const ValueKey('add_note_content_field'));
+      final fullscreenButtonFinder = find.ancestor(
+        of: find.byIcon(Icons.fullscreen),
+        matching: find.byType(IconButton),
+      );
+      final redDotFinder =
+          find.byKey(const ValueKey('add_note_fullscreen_long_text_dot'));
+
+      expect(fullscreenButtonFinder, findsOneWidget);
+      expect(redDotFinder, findsNothing);
+
+      final buttonInitial = tester.widget<IconButton>(fullscreenButtonFinder);
+      final controller =
+          tester.widget<TextField>(contentFieldFinder).controller!;
+
+      // 连续输入 10 次短文本并移动光标：全屏按钮子树重建次数必须为 0
+      var rebuildCount = 1; // 初始构建记 1 次
+      var lastButton = buttonInitial;
+      for (var i = 1; i <= 10; i++) {
+        await tester.enterText(contentFieldFinder, 'a' * i);
+        await tester.pump();
+        controller.selection = TextSelection.collapsed(offset: i ~/ 2);
+        await tester.pump();
+
+        final currentButton = tester.widget<IconButton>(fullscreenButtonFinder);
+        if (!identical(currentButton, lastButton)) {
+          rebuildCount++;
+          lastButton = currentButton;
+        }
+      }
+      expect(rebuildCount, 1);
+      expect(redDotFinder, findsNothing);
+
+      // 跨过 100 字符阈值（101 字）：仅重建 1 次并显示小红点，同时透传复用静态 Icon
+      await tester.enterText(contentFieldFinder, 'a' * 101);
+      await tester.pump();
+
+      final buttonAfterLong = tester.widget<IconButton>(fullscreenButtonFinder);
+      if (!identical(buttonAfterLong, lastButton)) {
+        rebuildCount++;
+        lastButton = buttonAfterLong;
+      }
+      expect(rebuildCount, 2);
+      expect(redDotFinder, findsOneWidget);
+      expect(identical(buttonAfterLong.icon, buttonInitial.icon), isTrue);
+
+      // 在 >100 区间继续输入并移动光标：不再重建
+      await tester.enterText(contentFieldFinder, 'a' * 120);
+      await tester.pump();
+      controller.selection = const TextSelection.collapsed(offset: 10);
+      await tester.pump();
+      expect(
+        identical(
+            tester.widget<IconButton>(fullscreenButtonFinder), lastButton),
+        isTrue,
+      );
+
+      // 删减回 100 字符以内：再重建 1 次并隐藏小红点
+      await tester.enterText(contentFieldFinder, 'a' * 100);
+      await tester.pump();
+
+      final buttonAfterShort =
+          tester.widget<IconButton>(fullscreenButtonFinder);
+      if (!identical(buttonAfterShort, lastButton)) {
+        rebuildCount++;
+        lastButton = buttonAfterShort;
+      }
+      expect(rebuildCount, 3);
+      expect(redDotFinder, findsNothing);
+      expect(identical(buttonAfterShort.icon, buttonInitial.icon), isTrue);
     });
   });
 }
