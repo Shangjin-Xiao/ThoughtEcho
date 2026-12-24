@@ -310,6 +310,7 @@ class DreamingService {
       return null;
     }
 
+    await _memory.ensureIdentityAliasesLoaded(source: 'DreamingService');
     final userNickname = _settings.userNickname;
     final defaultAuthor = _settings.defaultAuthor;
     final defaultSource = _settings.defaultSource;

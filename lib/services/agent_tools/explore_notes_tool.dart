@@ -1,6 +1,7 @@
 import 'dart:convert';
 import '../../utils/app_logger.dart';
 import '../../utils/untrusted_text.dart';
+import '../agent_memory_service.dart';
 import '../agent_tool.dart';
 import '../database_service.dart';
 import '../settings_service.dart';
@@ -15,8 +16,13 @@ import 'tag_argument_resolver.dart';
 class ExploreNotesTool extends AgentTool {
   final DatabaseService _db;
   final SettingsService? _settingsService;
+  final AgentMemoryService? _memoryService;
 
-  const ExploreNotesTool(this._db, [this._settingsService]);
+  const ExploreNotesTool(
+    this._db, [
+    this._settingsService,
+    this._memoryService,
+  ]);
 
   @override
   String get name => 'explore_notes';
@@ -184,6 +190,9 @@ class ExploreNotesTool extends AgentTool {
         for (final category in categories) category.id: category.name,
       };
 
+      await _memoryService?.ensureIdentityAliasesLoaded(
+        source: 'ExploreNotesTool',
+      );
       final formattedNotes = quotes.map((q) {
         final snippet = _buildMatchSnippet(q.content, query);
         final note = <String, Object?>{

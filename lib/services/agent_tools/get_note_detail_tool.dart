@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../utils/app_logger.dart';
 import '../../utils/agent_note_document_codec.dart';
 import '../../utils/untrusted_text.dart';
+import '../agent_memory_service.dart';
 import '../agent_tool.dart';
 import '../database_service.dart';
 import '../settings_service.dart';
@@ -12,8 +13,13 @@ import 'propose_note_edit_tool.dart';
 class GetNoteDetailTool extends AgentTool {
   final DatabaseService _db;
   final SettingsService? _settingsService;
+  final AgentMemoryService? _memoryService;
 
-  const GetNoteDetailTool(this._db, [this._settingsService]);
+  const GetNoteDetailTool(
+    this._db, [
+    this._settingsService,
+    this._memoryService,
+  ]);
 
   @override
   String get name => 'get_note_detail';
@@ -91,6 +97,9 @@ class GetNoteDetailTool extends AgentTool {
         revisionUnavailableReason = 'invalid_stored_delta';
       }
 
+      await _memoryService?.ensureIdentityAliasesLoaded(
+        source: 'GetNoteDetailTool',
+      );
       final response = <String, Object?>{
         'id': q.id,
         // 和 explore_notes 对齐：`excerpt` / `original`。必须排在 content

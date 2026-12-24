@@ -64,7 +64,10 @@ class _FakeSettingsService extends ChangeNotifier implements SettingsService {
   void Function()? _identityAliasesProvider;
 
   @override
-  void setIdentityAliasesProvider(void Function()? provider) {
+  void setIdentityAliasesProvider(
+    void Function()? provider, {
+    bool notify = true,
+  }) {
     _identityAliasesProvider = provider;
   }
 

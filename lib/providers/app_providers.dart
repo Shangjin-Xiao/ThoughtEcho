@@ -50,14 +50,14 @@ List<AgentTool> _buildAgentTools(
   ChatSessionService chatSessionService,
 ) {
   return [
-    ExploreNotesTool(db, settingsService),
+    ExploreNotesTool(db, settingsService, memoryService),
     GetTagsTool(db),
     GetLocationWeatherTool(
       locationService: locationService,
       weatherService: weatherService,
       settingsService: settingsService,
     ),
-    GetNoteDetailTool(db, settingsService),
+    GetNoteDetailTool(db, settingsService, memoryService),
     WebSearchTool(settingsService),
     WebFetchTool(WebFetchService()),
     ProposeNoteCreateTool(db),
