@@ -19,6 +19,7 @@ import '../services/insight_history_service.dart';
 import '../services/location_service.dart';
 import '../services/weather_service.dart';
 import '../utils/app_logger.dart';
+import '../utils/app_tracer.dart';
 import '../utils/time_utils.dart';
 import '../utils/icon_utils.dart';
 import '../utils/ai_prompt_manager.dart';
@@ -41,6 +42,27 @@ part 'explore/explore_stats.dart';
 part 'explore/explore_thoughter_entry.dart';
 part 'explore/explore_map_entry.dart';
 
+class _ExploreInsightState {
+  const _ExploreInsightState({
+    this.text = '',
+    this.isLoading = false,
+  });
+
+  final String text;
+  final bool isLoading;
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other is _ExploreInsightState &&
+            other.text == text &&
+            other.isLoading == isLoading);
+  }
+
+  @override
+  int get hashCode => Object.hash(text, isLoading);
+}
+
 /// 探索页：底部导航第三个 tab，聚合周期洞察与 Thoughter 入口。
 class ExplorePage extends StatefulWidget {
   const ExplorePage({
@@ -61,6 +83,7 @@ class _ExplorePageState extends State<ExplorePage> {
 
   // 数据状态
   List<Quote> _periodQuotes = [];
+  ExplorePeriodStatsSnapshot _periodStats = ExplorePeriodStatsSnapshot.empty;
   bool _isLoadingData = false;
 
   // 新增：周期"最多"统计与洞察
@@ -68,6 +91,7 @@ class _ExplorePageState extends State<ExplorePage> {
   String? _mostWeather; // 晴/雨/多云
   String? _mostTopTag; // 标签名
   int _totalWordCount = 0;
+  int _activeDays = 0;
   String? _notesPreview;
 
   // 新增：用于显示的中文文本和图标
@@ -77,9 +101,30 @@ class _ExplorePageState extends State<ExplorePage> {
   IconData? _mostWeatherIcon; // 天气图标
   Object? _mostTopTagIcon; // 标签图标（IconData 或 emoji 字符串）
 
-  String _insightText = '';
-  bool _insightLoading = false;
+  final ValueNotifier<_ExploreInsightState> _insightNotifier =
+      ValueNotifier<_ExploreInsightState>(const _ExploreInsightState());
+  final ValueNotifier<String?> _completedInsightNotifier =
+      ValueNotifier<String?>(null);
   StreamSubscription<String>? _insightSub;
+
+  String get _insightText => _insightNotifier.value.text;
+  bool get _insightLoading => _insightNotifier.value.isLoading;
+
+  void _setInsightState({
+    required String text,
+    required bool isLoading,
+  }) {
+    if (!mounted) return;
+    final next = _ExploreInsightState(text: text, isLoading: isLoading);
+    if (_insightNotifier.value != next) {
+      _insightNotifier.value = next;
+    }
+    final trimmed = text.trim();
+    final nextCompleted = (!isLoading && trimmed.isNotEmpty) ? trimmed : null;
+    if (_completedInsightNotifier.value != nextCompleted) {
+      _completedInsightNotifier.value = nextCompleted;
+    }
+  }
 
   // 当前洞察对应的数据签名，用于避免同一份数据反复重生成
   String? _insightSignature;
@@ -140,13 +185,16 @@ class _ExplorePageState extends State<ExplorePage> {
     _insightPending = '';
     _insightSignature = null;
     _activeInsightScope = null;
-    if (resetDisplay && mounted) {
-      setState(() {
-        _insightText = '';
-        _insightLoading = false;
-      });
-    } else {
-      _insightLoading = false;
+    if (!mounted) return;
+    if (resetDisplay) {
+      _setInsightState(text: '', isLoading: false);
+    } else if (_insightLoading) {
+      // 中断在途流：停止 loading 态，不把半截文本暴露为已完成洞察
+      _insightNotifier.value = _ExploreInsightState(
+        text: _insightText,
+        isLoading: false,
+      );
+      _completedInsightNotifier.value = null;
     }
   }
 
@@ -329,6 +377,8 @@ class _ExplorePageState extends State<ExplorePage> {
     _insightFlushTimer?.cancel();
     _insightSub?.cancel();
     ++_insightToken;
+    _insightNotifier.dispose();
+    _completedInsightNotifier.dispose();
     super.dispose();
   }
 
@@ -340,15 +390,6 @@ class _ExplorePageState extends State<ExplorePage> {
   /// 完整的周期标签：本周 / 上周 / 8月10日 - 8月16日。
   String _getPeriodLabel(AppLocalizations l10n) =>
       ReportPeriodLabels.label(l10n, _selectedPeriod, _selectedDate);
-
-  /// 获取活跃天数
-  int _getActiveDays() {
-    final dates = _periodQuotes.map((quote) {
-      final date = DateTime.parse(quote.date);
-      return DateTime(date.year, date.month, date.day);
-    }).toSet();
-    return dates.length;
-  }
 
   @override
   Widget build(BuildContext context) => _buildExplorePage(context);

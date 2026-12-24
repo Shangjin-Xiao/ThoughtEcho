@@ -6,9 +6,11 @@ import 'package:thoughtecho/gen_l10n/app_localizations.dart';
 import 'package:thoughtecho/models/ai_provider_settings.dart';
 import 'package:thoughtecho/models/ai_task.dart';
 import 'package:thoughtecho/models/multi_ai_settings.dart';
+import 'package:thoughtecho/models/note_tag.dart';
 import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/pages/explore_page.dart';
 import 'package:thoughtecho/pages/note_full_editor_page.dart';
+import 'package:thoughtecho/pages/thoughter_page.dart';
 import 'package:thoughtecho/models/chat_session.dart';
 import 'package:thoughtecho/services/ai_service.dart';
 import 'package:thoughtecho/services/chat_session_service.dart';
@@ -656,11 +658,16 @@ void main() {
     );
     final entranceRepaintBoundary = find.descendant(
       of: entranceTransform,
-      matching: find.byType(RepaintBoundary),
+      matching: find.ancestor(
+        of: find.text(l10n.dataOverview),
+        matching: find.byType(RepaintBoundary),
+      ),
     );
 
     expect(entranceOpacity, findsOneWidget);
     expect(entranceTransform, findsOneWidget);
+    expect(tester.widget<Transform>(entranceTransform).child,
+        isA<RepaintBoundary>());
     expect(entranceRepaintBoundary, findsOneWidget);
     expect(
       find.descendant(
@@ -1539,4 +1546,313 @@ void main() {
     expect(aiService.reportInsightCalls, 2);
     expect(find.text('激活后重生成的洞察'), findsOneWidget);
   });
+
+  testWidgets(
+      'streaming report insight updates only insight card without rebuilding overview stats, favorites, recent notes, or quick asks',
+      (tester) async {
+    const gatewayA = AIProviderSettings(
+      id: 'p_gateway_a',
+      name: '网关A',
+      apiUrl: 'https://gateway-a.example/v1',
+      model: 'gpt-4o-mini',
+    );
+    final settings = _AiSignatureSettingsService(
+      const MultiAISettings(
+        providers: [gatewayA],
+        currentProviderId: 'p_gateway_a',
+      ),
+    );
+    final now = DateTime.now();
+    final database = _RichPeriodDatabaseService([
+      Quote(
+        id: 'fav_1',
+        content: '第一条高收藏笔记内容',
+        date: now.toIso8601String(),
+        favoriteCount: 5,
+      ),
+      Quote(
+        id: 'fav_2',
+        content: '第二条收藏笔记内容',
+        date: now.subtract(const Duration(hours: 2)).toIso8601String(),
+        favoriteCount: 3,
+      ),
+      Quote(
+        id: 'plain_3',
+        content: '第三条普通笔记内容',
+        date: now.subtract(const Duration(hours: 4)).toIso8601String(),
+        favoriteCount: 0,
+      ),
+    ]);
+    final insights = _RecordingInsightHistoryService(settingsService: settings);
+    final aiService = _ControllableReportInsightAIService(
+      settingsService: settings,
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<SettingsService>.value(value: settings),
+          ChangeNotifierProvider<DatabaseService>.value(value: database),
+          ChangeNotifierProvider<InsightHistoryService>.value(value: insights),
+          ChangeNotifierProvider<AIService>.value(value: aiService),
+        ],
+        child: const MaterialApp(
+          locale: Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ExplorePage(),
+        ),
+      ),
+    );
+    // 完成初始加载与 300ms 入场动画，同时保持 AI 流处于进行中
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    final context = tester.element(find.byType(ExplorePage));
+    final l10n = AppLocalizations.of(context);
+
+    expect(aiService.reportInsightCalls, 1);
+    final controller = aiService.controllers.single;
+    expect(find.text(l10n.mostFavoritedInPeriod), findsOneWidget);
+    expect(find.text(l10n.recentNotes), findsOneWidget);
+    expect(find.text(l10n.exploreAskAboutInsight), findsNothing);
+
+    // 记录流式刷新前各非洞察子树的 Widget 实例引用
+    final overviewHeaderBefore = tester.widget(find.text(l10n.dataOverview));
+    final summaryLabelBefore = tester.widget(find.text(l10n.totalWordCount));
+    final topFavoritesHeaderBefore =
+        tester.widget(find.text(l10n.mostFavoritedInPeriod));
+    final recentNotesHeaderBefore = tester.widget(find.text(l10n.recentNotes));
+    final quickAsksWrapBefore = tester.widget(
+      find
+          .ancestor(
+            of: find.text(l10n.exploreFreeChat),
+            matching: find.byType(Wrap),
+          )
+          .first,
+    );
+
+    // 模拟 12 次跨 120ms 间隔的流式片段刷新
+    final buffer = StringBuffer();
+    for (var i = 1; i <= 12; i++) {
+      final piece = '片段$i。';
+      buffer.write(piece);
+      controller.add(piece);
+      await tester.pump(const Duration(milliseconds: 125));
+
+      expect(find.text(buffer.toString()), findsOneWidget);
+      expect(find.text(l10n.exploreAskAboutInsight), findsNothing);
+
+      // 概览头部、摘要带、收藏排行、最近笔记与快捷追问在流式期间重建次数严格为 0
+      expect(
+        identical(
+          tester.widget(find.text(l10n.dataOverview)),
+          overviewHeaderBefore,
+        ),
+        isTrue,
+        reason: 'Overview header must not rebuild on flush #$i',
+      );
+      expect(
+        identical(
+          tester.widget(find.text(l10n.totalWordCount)),
+          summaryLabelBefore,
+        ),
+        isTrue,
+        reason: 'Summary band must not rebuild on flush #$i',
+      );
+      expect(
+        identical(
+          tester.widget(find.text(l10n.mostFavoritedInPeriod)),
+          topFavoritesHeaderBefore,
+        ),
+        isTrue,
+        reason: 'Top favorites section must not rebuild on flush #$i',
+      );
+      expect(
+        identical(
+          tester.widget(find.text(l10n.recentNotes)),
+          recentNotesHeaderBefore,
+        ),
+        isTrue,
+        reason: 'Recent notes section must not rebuild on flush #$i',
+      );
+      expect(
+        identical(
+          tester.widget(
+            find
+                .ancestor(
+                  of: find.text(l10n.exploreFreeChat),
+                  matching: find.byType(Wrap),
+                )
+                .first,
+          ),
+          quickAsksWrapBefore,
+        ),
+        isTrue,
+        reason: 'Thoughter quick asks must not rebuild while streaming (#$i)',
+      );
+    }
+
+    // 流式结束：仅洞察卡片与 Thoughter 快捷追问更新，其余概览区域仍保持零重建
+    unawaited(controller.close());
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    final fullInsight = buffer.toString();
+    expect(find.text(fullInsight), findsOneWidget);
+    expect(find.text(l10n.exploreAskAboutInsight), findsOneWidget);
+
+    expect(
+      identical(
+        tester.widget(find.text(l10n.dataOverview)),
+        overviewHeaderBefore,
+      ),
+      isTrue,
+    );
+    expect(
+      identical(
+        tester.widget(find.text(l10n.totalWordCount)),
+        summaryLabelBefore,
+      ),
+      isTrue,
+    );
+    expect(
+      identical(
+        tester.widget(find.text(l10n.mostFavoritedInPeriod)),
+        topFavoritesHeaderBefore,
+      ),
+      isTrue,
+    );
+    expect(
+      identical(
+        tester.widget(find.text(l10n.recentNotes)),
+        recentNotesHeaderBefore,
+      ),
+      isTrue,
+    );
+
+    // 点击「追问这条」应携带完整洞察作为 openingMessage 打开 ThoughterPage
+    await tester.tap(find.text(l10n.exploreAskAboutInsight));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final thoughterFinder = find.byType(ThoughterPage);
+    expect(thoughterFinder, findsOneWidget);
+    final thoughterPage = tester.widget<ThoughterPage>(thoughterFinder);
+    expect(thoughterPage.openingMessage, fullInsight);
+    expect(
+      thoughterPage.initialQuestion,
+      l10n.exploreAskAboutInsightPrompt,
+    );
+  });
+
+  testWidgets(
+      'streaming empty-period insight isolates rebuilds and falls back to local template on error',
+      (tester) async {
+    const gatewayA = AIProviderSettings(
+      id: 'p_gateway_a',
+      name: '网关A',
+      apiUrl: 'https://gateway-a.example/v1',
+      model: 'gpt-4o-mini',
+    );
+    final settings = _AiSignatureSettingsService(
+      const MultiAISettings(
+        providers: [gatewayA],
+        currentProviderId: 'p_gateway_a',
+      ),
+    );
+    final database = _EmptyPeriodDatabaseService();
+    final insights = _RecordingInsightHistoryService(settingsService: settings);
+    final aiService = _ControllableEmptyPeriodAIService(
+      settingsService: settings,
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<SettingsService>.value(value: settings),
+          ChangeNotifierProvider<DatabaseService>.value(value: database),
+          ChangeNotifierProvider<InsightHistoryService>.value(value: insights),
+          ChangeNotifierProvider<AIService>.value(value: aiService),
+        ],
+        child: const MaterialApp(
+          locale: Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ExplorePage(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    final context = tester.element(find.byType(ExplorePage));
+    final l10n = AppLocalizations.of(context);
+    final controller = aiService.controllersByProviderId['p_gateway_a']!;
+
+    final overviewHeaderBefore = tester.widget(find.text(l10n.dataOverview));
+    final summaryLabelBefore = tester.widget(find.text(l10n.totalWordCount));
+
+    controller.add('空周期问候1，');
+    await tester.pump(const Duration(milliseconds: 125));
+    expect(find.text('空周期问候1，'), findsOneWidget);
+    expect(
+      identical(
+        tester.widget(find.text(l10n.dataOverview)),
+        overviewHeaderBefore,
+      ),
+      isTrue,
+    );
+    expect(
+      identical(
+        tester.widget(find.text(l10n.totalWordCount)),
+        summaryLabelBefore,
+      ),
+      isTrue,
+    );
+
+    // 模拟网络异常降级到本地兜底模板
+    controller.addError(Exception('network timeout'));
+    unawaited(controller.close());
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    expect(find.text('空周期问候1，'), findsNothing);
+    expect(find.text(l10n.exploreAskAboutInsight), findsOneWidget);
+    expect(
+      identical(
+        tester.widget(find.text(l10n.dataOverview)),
+        overviewHeaderBefore,
+      ),
+      isTrue,
+    );
+    expect(
+      identical(
+        tester.widget(find.text(l10n.totalWordCount)),
+        summaryLabelBefore,
+      ),
+      isTrue,
+    );
+  });
+}
+
+class _RichPeriodDatabaseService extends DatabaseService {
+  _RichPeriodDatabaseService(this._quotes) : super.forTesting();
+
+  final List<Quote> _quotes;
+
+  @override
+  Future<List<Quote>> getQuotesForPeriod(
+    DateTime start,
+    DateTime end, {
+    bool excludeHiddenNotes = true,
+    bool includeDeleted = false,
+  }) async {
+    return _quotes;
+  }
+
+  @override
+  Future<List<NoteTag>> getTags() async => const [];
+
+  @override
+  Stream<List<NoteTag>> watchTags() => Stream<List<NoteTag>>.value(const []);
 }

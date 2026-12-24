@@ -8,6 +8,22 @@ extension _ExploreDataLoading on _ExplorePageState {
   Future<void> _loadPeriodData({bool showLoading = true}) async {
     final token = ++_loadToken;
     _isFetchingQuotes = true;
+    final periodAtStart = _selectedPeriod;
+    final loadTracer = AppTracer.start(
+      'ThoughtEcho.ExplorePage.loadPeriodData',
+      operation: 'ui.load',
+      arguments: {
+        'period': periodAtStart,
+        'showLoading': showLoading,
+      },
+    );
+    var loadTracerFinished = false;
+    void finishLoadTracer(Map<String, Object?> args) {
+      if (loadTracerFinished) return;
+      loadTracerFinished = true;
+      loadTracer.finish(arguments: args);
+    }
+
     final requestedScope = _ExplorePageState._periodScopeKey(
       _selectedPeriod,
       _selectedDate,
@@ -48,9 +64,42 @@ extension _ExploreDataLoading on _ExplorePageState {
       // 根据选择的时间范围筛选笔记 (内存中再次确认筛选，处理可能存在的跨时区或边界情况)
       final filteredQuotes = _filterQuotesByPeriod(quotes);
 
-      // 已有更新的加载在跑，丢弃这次的结果，避免旧数据把新数据顶掉
-      if (token != _loadToken) return;
+      // 已有更新的加载在跑或页面已销毁，丢弃这次的结果，避免旧数据把新数据顶掉
+      if (!mounted || token != _loadToken) {
+        finishLoadTracer({
+          'period': periodAtStart,
+          'rawNoteCount': quotes.length,
+          'noteCount': filteredQuotes.length,
+          'cancelled': true,
+        });
+        return;
+      }
       _isFetchingQuotes = false;
+
+      // 单遍 O(N) 预计算全部派生统计快照
+      final statsTracer = AppTracer.start(
+        'ThoughtEcho.ExplorePage.computePeriodStats',
+        operation: 'ui.compute',
+        arguments: {
+          'period': _selectedPeriod,
+          'noteCount': filteredQuotes.length,
+        },
+      );
+      final statsSnapshot = ExplorePeriodStatsSnapshot.compute(filteredQuotes);
+      statsTracer.finish(
+        arguments: {
+          'period': _selectedPeriod,
+          'noteCount': filteredQuotes.length,
+          'activeDays': statsSnapshot.activeDays,
+          'topFavoritesCount': statsSnapshot.topFavorites.length,
+        },
+      );
+
+      final l10n = AppLocalizations.of(context);
+      final (dayPeriodDisplay, dayPeriodIcon) =
+          _resolveDayPeriodDisplay(statsSnapshot.mostDayPeriod);
+      final (weatherDisplay, weatherIcon) =
+          _resolveWeatherDisplay(l10n, statsSnapshot.mostWeather);
 
       // 更新数据版本key，触发动画
       final newDataKey =
@@ -60,15 +109,40 @@ extension _ExploreDataLoading on _ExplorePageState {
       _hasLoadedOnce = true;
       _updateState(() {
         _periodQuotes = filteredQuotes;
+        _periodStats = statsSnapshot;
+        _totalWordCount = statsSnapshot.totalWordCount;
+        _activeDays = statsSnapshot.activeDays;
+        _mostDayPeriod = statsSnapshot.mostDayPeriod;
+        _mostWeather = statsSnapshot.mostWeather;
+        _notesPreview = statsSnapshot.notesPreview;
+        _mostDayPeriodDisplay = dayPeriodDisplay;
+        _mostDayPeriodIcon = dayPeriodIcon;
+        _mostWeatherDisplay = weatherDisplay;
+        _mostWeatherIcon = weatherIcon;
+        if (statsSnapshot.topTagId == null) {
+          _mostTopTag = null;
+          _mostTopTagIcon = null;
+        }
         _isLoadingData = false;
         _dataKey = newDataKey;
         // 只在数据真正变化时才播放动画
         _shouldAnimateOverview = dataChanged;
       });
 
-      // 计算“最多”指标并触发洞察
-      await _computeExtrasAndInsight(token);
+      finishLoadTracer({
+        'period': _selectedPeriod,
+        'rawNoteCount': quotes.length,
+        'noteCount': filteredQuotes.length,
+        'activeDays': statsSnapshot.activeDays,
+      });
+
+      // 解析异步标签名并触发洞察
+      await _computeExtrasAndInsight(token, stats: statsSnapshot);
     } catch (e) {
+      finishLoadTracer({
+        'period': periodAtStart,
+        'failed': true,
+      });
       if (token != _loadToken) return;
       _isFetchingQuotes = false;
       _updateState(() {
@@ -84,46 +158,53 @@ extension _ExploreDataLoading on _ExplorePageState {
           ),
         );
       }
+    } finally {
+      finishLoadTracer({'period': periodAtStart});
     }
   }
 
-  Future<void> _computeExtrasAndInsight(int token) async {
-    if (!mounted || token != _loadToken) return;
-    final l10n = AppLocalizations.of(context);
+  (String?, IconData?) _resolveDayPeriodDisplay(String? mostPeriod) {
+    if (mostPeriod == null) return (null, null);
+    return (
+      TimeUtils.getLocalizedDayPeriodLabel(context, mostPeriod),
+      TimeUtils.getDayPeriodIconByKey(mostPeriod),
+    );
+  }
 
-    // 计算总字数、最常见时间段、最常见天气和标签，单遍遍历完成
-    var totalWords = 0;
-    final Map<String, int> periodCounts = {};
-    final Map<String, int> weatherCategoryCounts = {};
-    final Map<String, int> tagCounts = {};
-    for (final q in _periodQuotes) {
-      totalWords += q.content.length;
-
-      final p = q.dayPeriod?.trim();
-      if (p != null && p.isNotEmpty) {
-        periodCounts[p] = (periodCounts[p] ?? 0) + 1;
-      }
-
-      final w = q.weather?.trim();
-      if (w != null && w.isNotEmpty) {
-        // 先尝试通过key获取分类，如果失败则直接用原值
-        String? category = WeatherService.getFilterCategoryByWeatherKey(w);
-        if (category == null) {
-          // 如果是中文描述，尝试反查key再获取分类
-          final key = WeatherCodeMapper.getKeyByDescription(w);
-          if (key != null) {
-            category = WeatherService.getFilterCategoryByWeatherKey(key);
-          }
-        }
-        final finalCategory = category ?? w; // 如果找不到分类就用原值
-        weatherCategoryCounts[finalCategory] =
-            (weatherCategoryCounts[finalCategory] ?? 0) + 1;
-      }
-
-      for (final tagId in q.tagIds) {
-        tagCounts[tagId] = (tagCounts[tagId] ?? 0) + 1;
-      }
+  (String?, IconData?) _resolveWeatherDisplay(
+    AppLocalizations l10n,
+    String? mostWeather,
+  ) {
+    if (mostWeather == null) return (null, null);
+    // 如果是筛选分类key，直接使用分类标签
+    if (WeatherService.filterCategoryToKeys.containsKey(mostWeather)) {
+      return (
+        WeatherService.getLocalizedFilterCategoryLabel(context, mostWeather),
+        WeatherService.getFilterCategoryIcon(mostWeather),
+      );
     }
+    var weatherDisplay = WeatherCodeMapper.getLocalizedDescription(
+      l10n,
+      mostWeather,
+    );
+    var weatherIcon = WeatherCodeMapper.getIcon(mostWeather);
+    // 如果返回的是未知描述，说明mostWeather可能已经是描述
+    if (weatherDisplay == l10n.weatherUnknown) {
+      weatherDisplay = mostWeather;
+      // 反向匹配：根据中文描述找到key以获取更准确的图标
+      final key = WeatherCodeMapper.getKeyByDescription(mostWeather);
+      weatherIcon =
+          key != null ? WeatherCodeMapper.getIcon(key) : Icons.cloud_queue;
+    }
+    return (weatherDisplay, weatherIcon);
+  }
+
+  Future<void> _computeExtrasAndInsight(
+    int token, {
+    ExplorePeriodStatsSnapshot? stats,
+  }) async {
+    if (!mounted || token != _loadToken) return;
+    final snapshot = stats ?? _periodStats;
 
     // 生成数据签名（用于判断洞察能不能复用缓存）。
     //
@@ -134,11 +215,6 @@ extension _ExploreDataLoading on _ExplorePageState {
     // - 日期文案是本地化字符串，切换界面语言就白白重算一遍。改用 ISO 日期。
     // - 签名不含提示词版本和模型，所以改完提示词或换了模型，老缓存照样命中，
     //   用户根本看不到变化。两样都折进来。
-    var contentFingerprint = 0;
-    for (final quote in _periodQuotes) {
-      contentFingerprint ^= Object.hash(quote.id, quote.content);
-    }
-
     final range = ReportPeriodUtils.dateRange(_selectedPeriod, _selectedDate);
     final rangeStart = range?.start.toIso8601String().substring(0, 10);
     final rangeEnd = range?.end.toIso8601String().substring(0, 10);
@@ -153,30 +229,18 @@ extension _ExploreDataLoading on _ExplorePageState {
       _selectedPeriod,
       rangeKey,
       _periodQuotes.length,
-      totalWords,
-      contentFingerprint,
+      snapshot.totalWordCount,
+      snapshot.contentFingerprint,
       'p${AIPromptManager.reportInsightPromptVersion}',
       providerSignature,
     ].join('_');
 
-    final mostPeriod = periodCounts.entries.isNotEmpty
-        ? periodCounts.entries.reduce((a, b) => a.value >= b.value ? a : b).key
-        : null;
-
-    final mostWeather = weatherCategoryCounts.entries.isNotEmpty
-        ? weatherCategoryCounts.entries
-            .reduce((a, b) => a.value >= b.value ? a : b)
-            .key
-        : null;
-
     // 最常用标签（根据tagIds统计，然后映射为名称）
     String? topTagName;
-    String? topTagId;
-    dynamic topTagIcon;
-    try {
-      if (tagCounts.isNotEmpty) {
-        topTagId =
-            tagCounts.entries.reduce((a, b) => a.value >= b.value ? a : b).key;
+    Object? topTagIcon;
+    final topTagId = snapshot.topTagId;
+    if (topTagId != null) {
+      try {
         final db = context.read<DatabaseService>();
         final cats = await db.getTags();
         final category = cats.firstWhere(
@@ -185,75 +249,18 @@ extension _ExploreDataLoading on _ExplorePageState {
         );
         topTagName = category.name;
         topTagIcon = IconUtils.getDisplayIcon(category.iconName);
-      }
-    } catch (_) {
-      // 如解析失败，保持null
-    }
-
-    // 笔记片段预览（最多5条，每条截断80字）
-    final samples = _periodQuotes.take(5).map((q) {
-      var t = q.content.trim().replaceAll('\n', ' ');
-      if (t.length > 80) t = '${t.substring(0, 80)}…';
-      return '- $t';
-    }).join('\n');
-
-    if (!mounted || token != _loadToken) return;
-
-    // 处理时段显示：转换为本地化标签
-    String? dayPeriodDisplay;
-    IconData? dayPeriodIcon;
-    if (mostPeriod != null) {
-      dayPeriodDisplay = TimeUtils.getLocalizedDayPeriodLabel(
-        context,
-        mostPeriod,
-      );
-      dayPeriodIcon = TimeUtils.getDayPeriodIconByKey(mostPeriod);
-    }
-
-    // 处理天气显示：转换为中文
-    String? weatherDisplay;
-    IconData? weatherIcon;
-    if (mostWeather != null) {
-      // 如果是筛选分类key，直接使用分类标签
-      if (WeatherService.filterCategoryToKeys.containsKey(mostWeather)) {
-        weatherDisplay = WeatherService.getLocalizedFilterCategoryLabel(
-          context,
-          mostWeather,
-        );
-        weatherIcon = WeatherService.getFilterCategoryIcon(mostWeather);
-      } else {
-        // 否则按原逻辑处理
-        weatherDisplay = WeatherCodeMapper.getLocalizedDescription(
-          l10n,
-          mostWeather,
-        );
-        weatherIcon = WeatherCodeMapper.getIcon(mostWeather);
-
-        // 如果返回的是未知描述，说明mostWeather可能已经是描述
-        if (weatherDisplay == l10n.weatherUnknown) {
-          weatherDisplay = mostWeather;
-          // 反向匹配：根据中文描述找到key以获取更准确的图标
-          final key = WeatherCodeMapper.getKeyByDescription(mostWeather);
-          weatherIcon =
-              key != null ? WeatherCodeMapper.getIcon(key) : Icons.cloud_queue;
-        }
+      } catch (_) {
+        // 如解析失败，保持null
       }
     }
-    if (!mounted || token != _loadToken) return;
-    _updateState(() {
-      _totalWordCount = totalWords;
-      _mostDayPeriod = mostPeriod;
-      _mostWeather = mostWeather;
-      _mostTopTag = topTagName;
-      _notesPreview = samples.isEmpty ? null : samples;
 
-      // 设置显示用的文本和图标
-      _mostDayPeriodDisplay = dayPeriodDisplay;
-      _mostDayPeriodIcon = dayPeriodIcon;
-      _mostWeatherDisplay = weatherDisplay;
-      _mostWeatherIcon = weatherIcon;
-      _mostTopTagIcon = topTagIcon;
-    });
+    if (!mounted || token != _loadToken) return;
+    if (topTagName != _mostTopTag || topTagIcon != _mostTopTagIcon) {
+      _updateState(() {
+        _mostTopTag = topTagName;
+        _mostTopTagIcon = topTagIcon;
+      });
+    }
 
     if (!_computeIsPageVisible()) {
       _pendingPeriodicInsightRefresh = true;
@@ -308,7 +315,7 @@ extension _ExploreDataLoading on _ExplorePageState {
       capturedPeriodType,
       capturedDate,
     );
-    final activeDays = _getActiveDays();
+    final activeDays = _activeDays;
     final noteCount = _periodQuotes.length;
 
     _insightSub?.cancel();
@@ -322,10 +329,10 @@ extension _ExploreDataLoading on _ExplorePageState {
       final cachedInsight = insightService.getInsightBySignature(dataSignature);
       if (cachedInsight != null) {
         if (mounted && insightToken == _insightToken) {
-          _updateState(() {
-            _insightText = cachedInsight.insight;
-            _insightLoading = false;
-          });
+          _setInsightState(
+            text: cachedInsight.insight,
+            isLoading: false,
+          );
           AppLogger.d('Using cached insight for signature: $dataSignature');
         }
         return;
@@ -351,10 +358,10 @@ extension _ExploreDataLoading on _ExplorePageState {
     }
 
     if (useAI) {
-      _updateState(() {
-        _insightText = '';
-        _insightLoading = true;
-      });
+      _setInsightState(
+        text: '',
+        isLoading: true,
+      );
       final ai = context.read<AIService>();
 
       // 获取历史洞察上下文
@@ -462,10 +469,10 @@ extension _ExploreDataLoading on _ExplorePageState {
                 totalWordCount: _totalWordCount,
                 isFallback: true,
               );
-          _updateState(() {
-            _insightText = local;
-            _insightLoading = false;
-          });
+          _setInsightState(
+            text: local,
+            isLoading: false,
+          );
 
           // 本地兜底生成的洞察不写进带 signature 的历史，免得下次误当成
           // 缓存好的 AI 洞察复用。
@@ -487,10 +494,10 @@ extension _ExploreDataLoading on _ExplorePageState {
           _insightPending = '';
           final completedInsight =
               tail.isNotEmpty ? '$_insightText$tail' : _insightText;
-          _updateState(() {
-            _insightText = completedInsight;
-            _insightLoading = false;
-          });
+          _setInsightState(
+            text: completedInsight,
+            isLoading: false,
+          );
 
           // 使用生成启动时的周期快照保存历史记录，避免切换周期后把旧回答写进新周期
           if (completedInsight.isNotEmpty) {
@@ -520,10 +527,10 @@ extension _ExploreDataLoading on _ExplorePageState {
             totalWordCount: _totalWordCount,
           );
 
-      _updateState(() {
-        _insightText = local;
-        _insightLoading = false;
-      });
+      _setInsightState(
+        text: local,
+        isLoading: false,
+      );
 
       // 本地生成的洞察通常不保存到"AI历史"中，或者保存但不用于上下文参考
       // 根据用户需求，这里我们不保存本地生成的洞察到带signature的缓存中，
@@ -586,10 +593,10 @@ extension _ExploreDataLoading on _ExplorePageState {
             );
 
     if (!useAI) {
-      _updateState(() {
-        _insightText = localFallback();
-        _insightLoading = false;
-      });
+      _setInsightState(
+        text: localFallback(),
+        isLoading: false,
+      );
       return;
     }
 
@@ -598,10 +605,10 @@ extension _ExploreDataLoading on _ExplorePageState {
     _insightFlushTimer = null;
     _insightPending = '';
 
-    _updateState(() {
-      _insightText = '';
-      _insightLoading = true;
-    });
+    _setInsightState(
+      text: '',
+      isLoading: true,
+    );
 
     _insightSub = context
         .read<AIService>()
@@ -632,10 +639,10 @@ extension _ExploreDataLoading on _ExplorePageState {
         _insightFlushTimer?.cancel();
         _insightFlushTimer = null;
         _insightPending = '';
-        _updateState(() {
-          _insightText = localFallback(isFallback: true);
-          _insightLoading = false;
-        });
+        _setInsightState(
+          text: localFallback(isFallback: true),
+          isLoading: false,
+        );
         // 同 AI 洞察的兜底：清掉签名，下次刷新重新试 AI，不要被本地模板钉死。
         _insightSignature = null;
       },
@@ -648,22 +655,24 @@ extension _ExploreDataLoading on _ExplorePageState {
         _insightFlushTimer = null;
         final tail = _insightPending;
         _insightPending = '';
-        _updateState(() {
-          if (tail.isNotEmpty) _insightText += tail;
-          if (_insightText.trim().isEmpty) {
-            // 一个字都没吐出来（模型把整段当成思考、或被过滤空了）也要有话说。
-            _insightText = localFallback();
-            _insightSignature = null;
-          }
-          _insightLoading = false;
-        });
+        var completedInsight =
+            tail.isNotEmpty ? '$_insightText$tail' : _insightText;
+        if (completedInsight.trim().isEmpty) {
+          // 一个字都没吐出来（模型把整段当成思考、或被过滤空了）也要有话说。
+          completedInsight = localFallback();
+          _insightSignature = null;
+        }
+        _setInsightState(
+          text: completedInsight,
+          isLoading: false,
+        );
         // 空周期的这句话不进洞察历史：它不是对内容的洞察，留在历史里
         // 只会给下一次生成塞进一串"你这周没写"的噪声。
       },
     );
   }
 
-  /// 把节流缓冲里的流式文本刷进 UI
+  /// 把节流缓冲里的流式文本刷进洞察局部订阅状态（不触发整页重建）
   void _flushInsight(int insightToken) {
     _insightFlushTimer = null;
     if (!mounted || insightToken != _insightToken || _insightPending.isEmpty) {
@@ -671,9 +680,10 @@ extension _ExploreDataLoading on _ExplorePageState {
     }
     final pending = _insightPending;
     _insightPending = '';
-    _updateState(() {
-      _insightText += pending;
-    });
+    _setInsightState(
+      text: '$_insightText$pending',
+      isLoading: _insightLoading,
+    );
   }
 
   List<Quote> _filterQuotesByPeriod(List<Quote> quotes) {
