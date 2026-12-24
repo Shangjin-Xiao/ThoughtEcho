@@ -263,12 +263,12 @@ class _AddNoteDialogState extends State<AddNoteDialog>
   set _isUpdatingLocation(bool value) =>
       _isUpdatingLocationNotifier.value = value;
   bool _closeRequestInFlight = false; // 未保存确认框只允许在飞一个
+  static const int _longContentThreshold = 100;
+  late final ValueNotifier<bool> _isLongContentNotifier;
   final ValueNotifier<bool> _waitingForFetchNotifier =
       ValueNotifier<bool>(false);
   bool get _waitingForFetch => _waitingForFetchNotifier.value;
   set _waitingForFetch(bool value) => _waitingForFetchNotifier.value = value;
-  bool _deferredControlsVisible = true;
-  Timer? _deferredControlsTimer;
   Timer? _autoFocusTimer;
 
   // 自动附加位置/天气：initState 就按偏好确定要抓什么，抓取本身推迟到 UI 稳定后。
@@ -457,6 +457,10 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     _contentController = TextEditingController(
       text: widget.initialQuote?.content ?? widget.prefilledContent ?? '',
     );
+    _isLongContentNotifier = ValueNotifier<bool>(
+      _contentController.text.length > _longContentThreshold,
+    );
+    _contentController.addListener(_onContentLengthChanged);
 
     _authorController = TextEditingController(
       text: widget.initialQuote?.sourceAuthor ?? widget.prefilledAuthor ?? '',
@@ -518,32 +522,6 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     final metadataDelay = deferMetadata
         ? const Duration(milliseconds: 1500)
         : const Duration(milliseconds: 900);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final route = ModalRoute.of(context);
-      if (route != null && route.animation != null) {
-        final animation = route.animation!;
-        if (animation.isCompleted) {
-          _showDeferredControls();
-        } else {
-          void statusListener(AnimationStatus status) {
-            if (status == AnimationStatus.completed) {
-              animation.removeStatusListener(statusListener);
-              _showDeferredControls();
-            }
-          }
-
-          animation.addStatusListener(statusListener);
-          // 兜底定时器：如果由于某些原因没有触发 completed 状态，也在 350ms 后显示次要控件
-          _deferredControlsTimer = Timer(const Duration(milliseconds: 350), () {
-            animation.removeStatusListener(statusListener);
-            _showDeferredControls();
-          });
-        }
-      } else {
-        _showDeferredControls();
-      }
-    });
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -1052,16 +1030,162 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     _contentFocusNode.requestFocus();
   }
 
-  void _showDeferredControls() {
-    if (!mounted || _deferredControlsVisible) return;
-    _deferredControlsTimer?.cancel();
-    _recordDialogPerfStateChange('deferredControlsVisible');
-    _dialogOpenTimelineTask.instant(
-      'ThoughtEcho.AddNoteDialog.deferredControls.visible',
-    );
-    setState(() {
-      _deferredControlsVisible = true;
-    });
+  void _onContentLengthChanged() {
+    final isLong = _contentController.text.length > _longContentThreshold;
+    if (_isLongContentNotifier.value != isLong) {
+      _isLongContentNotifier.value = isLong;
+    }
+  }
+
+  Future<void> _openFullscreenEditorFromDialog() async {
+    if (!mounted || !context.mounted) return;
+    try {
+      // 获取所有标签数据
+      final databaseService = Provider.of<DatabaseService>(
+        context,
+        listen: false,
+      );
+      final allTags = await databaseService.getTags();
+
+      // 修复内存泄露：在异步操作后检查mounted状态
+      if (!mounted || !context.mounted) return;
+
+      // 创建包含当前元数据的临时Quote对象，确保全屏编辑器能继承所有元数据
+      final locationService = Provider.of<LocationService>(
+        context,
+        listen: false,
+      );
+      final weatherService = Provider.of<WeatherService>(
+        context,
+        listen: false,
+      );
+
+      // 获取位置和天气信息
+      String? currentLocation;
+      String? currentWeather;
+      String? currentTemperature;
+
+      if (_controller.includeLocation) {
+        currentLocation = _controller.originalLocation ??
+            locationService.getFormattedLocation();
+      }
+
+      if (_controller.includeWeather) {
+        currentWeather =
+            _controller.originalWeather ?? weatherService.currentWeather;
+        currentTemperature =
+            _controller.originalTemperature ?? weatherService.temperature;
+      }
+
+      // 创建包含当前所有元数据的临时Quote对象
+      // 获取经纬度（编辑时用原始值，新建时用实时获取的值）
+      final currentLat = widget.initialQuote != null
+          ? _controller.originalLatitude
+          : _controller.newLatitude ??
+              locationService.currentPosition?.latitude;
+      final currentLon = widget.initialQuote != null
+          ? _controller.originalLongitude
+          : _controller.newLongitude ??
+              locationService.currentPosition?.longitude;
+
+      if (widget.initialQuote?.id != null) {
+        final hydrated = await _awaitFullQuoteHydration();
+        if (!mounted || !context.mounted) return;
+        if (!hydrated) {
+          AppSnackBar.warning(
+            context,
+            AppLocalizations.of(context).loadingDataPleaseWait,
+          );
+          return;
+        }
+      }
+      final hydratedQuote = _fullInitialQuote ?? widget.initialQuote;
+
+      final tempQuote = Quote(
+        id: widget.initialQuote?.id, // 保持原有ID（如果是编辑模式）
+        content: _contentController.text,
+        date: widget.initialQuote?.date ?? DateTime.now().toIso8601String(),
+        sourceAuthor: _authorController.text.trim().isEmpty
+            ? null
+            : _authorController.text.trim(),
+        sourceWork: _workController.text.trim().isEmpty
+            ? null
+            : _workController.text.trim(),
+        tagIds: _selectedTagIds,
+        colorHex: _selectedColorHex,
+        location: currentLocation,
+        poiName: _controller.includeLocation
+            ? (widget.initialQuote != null
+                ? _controller.originalPoiName
+                : _controller.newPoiName)
+            : null,
+        latitude: _controller.includeLocation ? currentLat : null,
+        longitude: _controller.includeLocation ? currentLon : null,
+        weather: currentWeather,
+        temperature: currentTemperature,
+        aiAnalysis: _aiSummaryModified
+            ? _aiSummary
+            : (_aiSummary ?? hydratedQuote?.aiAnalysis),
+        sentiment: hydratedQuote?.sentiment,
+        keywords: hydratedQuote?.keywords,
+        summary: hydratedQuote?.summary,
+        categoryId: hydratedQuote?.categoryId,
+        editSource: widget.initialQuote?.editSource,
+        deltaContent: widget.initialQuote?.deltaContent,
+        dayPeriod: widget.initialQuote?.dayPeriod,
+        extAttributes: hydratedQuote?.extAttributes,
+      );
+
+      if (!mounted || !context.mounted) return;
+      final navigator = Navigator.of(context);
+      final result = await navigator.push(
+        MaterialPageRoute(
+          builder: (context) => NoteFullEditorPage(
+            initialContent: _contentController.text,
+            initialQuote: tempQuote, // 传递包含当前元数据的临时Quote对象
+            allTags: allTags,
+          ),
+        ),
+      );
+
+      if (!mounted) return;
+
+      if (result != null && result == true) {
+        // 如果笔记已在全屏编辑器中保存，关闭本对话框；
+        // 若全屏编辑器通过 pushReplacement 进入了 Thoughter 等后续页面
+        // （此时本弹窗不再是栈顶路由），直接移除本弹窗路由，避免从后续页面返回时重新露出旧表单。
+        if (mounted && context.mounted) {
+          final currentRoute = ModalRoute.of(context);
+          if (currentRoute != null && !currentRoute.isCurrent) {
+            if (currentRoute.isActive) {
+              Navigator.of(context).removeRoute(currentRoute);
+            }
+          } else {
+            // 性能优化：延迟 300ms 等待全屏编辑器的退出动画执行完毕，避免动画冲突导致视觉上的中断
+            Future.delayed(const Duration(milliseconds: 300), () {
+              if (mounted && context.mounted) {
+                final route = ModalRoute.of(context);
+                if (route != null && route.isActive) {
+                  if (route.isCurrent) {
+                    Navigator.pop(context);
+                  } else {
+                    Navigator.of(context).removeRoute(route);
+                  }
+                }
+              }
+            });
+          }
+        }
+      }
+    } catch (e) {
+      if (mounted && context.mounted) {
+        final l10n = AppLocalizations.of(context);
+        AppSnackBar.error(
+          context,
+          '${l10n.openFullEditorFailedSimple}: $e',
+        );
+      }
+    }
   }
 
   void _scheduleContentFocus(String reason) {
@@ -1781,7 +1905,6 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     _dialogOpenTimelineTimeout?.cancel();
     _dialogPerfFinalizeTimer?.cancel();
     _dialogPerfKeyboardSettleTimer?.cancel();
-    _deferredControlsTimer?.cancel();
     _autoFocusTimer?.cancel();
     _autoMetadataFallbackTimer?.cancel();
     _databaseListenerTimer?.cancel();
@@ -1795,6 +1918,8 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     _routeAnimation?.removeListener(_onRouteAnimationProgress);
     WidgetsBinding.instance.removeObserver(this);
     _contentFocusNode.removeListener(_onContentFocusChanged);
+    _contentController.removeListener(_onContentLengthChanged);
+    _isLongContentNotifier.dispose();
     _contentController.dispose();
     _authorController.dispose();
     _workController.dispose();
@@ -2221,10 +2346,13 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                       Positioned(
                         top: 0,
                         right: 0,
-                        child: ValueListenableBuilder<TextEditingValue>(
-                          valueListenable: _contentController,
-                          builder: (context, value, child) {
-                            final isLongContent = value.text.length > 100;
+                        child: ValueListenableBuilder<bool>(
+                          valueListenable: _isLongContentNotifier,
+                          child: Icon(
+                            Icons.fullscreen,
+                            color: theme.colorScheme.primary,
+                          ),
+                          builder: (context, isLongContent, iconChild) {
                             return Stack(
                               children: [
                                 // 如果是长文本，添加一个提示小红点
@@ -2233,6 +2361,9 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                                     right: 0,
                                     top: 0,
                                     child: Container(
+                                      key: const ValueKey(
+                                        'add_note_fullscreen_long_text_dot',
+                                      ),
                                       width: 10,
                                       height: 10,
                                       decoration: BoxDecoration(
@@ -2251,202 +2382,8 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                                   tooltip: isLongContent
                                       ? l10n.fullscreenEditLongTextTip
                                       : l10n.fullscreenEditTooltip,
-                                  icon: Icon(
-                                    Icons.fullscreen,
-                                    color: theme.colorScheme.primary,
-                                  ),
-                                  onPressed: () async {
-                                    if (!context.mounted) return;
-                                    try {
-                                      // 获取所有标签数据
-                                      final databaseService =
-                                          Provider.of<DatabaseService>(
-                                        context,
-                                        listen: false,
-                                      );
-                                      final allTags =
-                                          await databaseService.getTags();
-
-                                      // 修复内存泄露：在异步操作后检查mounted状态
-                                      if (!mounted) return;
-                                      if (!context.mounted) return;
-
-                                      // 创建包含当前元数据的临时Quote对象，确保全屏编辑器能继承所有元数据
-                                      final locationService =
-                                          Provider.of<LocationService>(
-                                        context,
-                                        listen: false,
-                                      );
-                                      final weatherService =
-                                          Provider.of<WeatherService>(
-                                        context,
-                                        listen: false,
-                                      );
-
-                                      // 获取位置和天气信息
-                                      String? currentLocation;
-                                      String? currentWeather;
-                                      String? currentTemperature;
-
-                                      if (_controller.includeLocation) {
-                                        currentLocation =
-                                            _controller.originalLocation ??
-                                                locationService
-                                                    .getFormattedLocation();
-                                      }
-
-                                      if (_controller.includeWeather) {
-                                        currentWeather =
-                                            _controller.originalWeather ??
-                                                weatherService.currentWeather;
-                                        currentTemperature =
-                                            _controller.originalTemperature ??
-                                                weatherService.temperature;
-                                      }
-
-                                      // 创建包含当前所有元数据的临时Quote对象
-                                      // 获取经纬度（编辑时用原始值，新建时用实时获取的值）
-                                      final currentLat =
-                                          widget.initialQuote != null
-                                              ? _controller.originalLatitude
-                                              : _controller.newLatitude ??
-                                                  locationService
-                                                      .currentPosition
-                                                      ?.latitude;
-                                      final currentLon =
-                                          widget.initialQuote != null
-                                              ? _controller.originalLongitude
-                                              : _controller.newLongitude ??
-                                                  locationService
-                                                      .currentPosition
-                                                      ?.longitude;
-
-                                      if (widget.initialQuote?.id != null) {
-                                        final hydrated =
-                                            await _awaitFullQuoteHydration();
-                                        if (!context.mounted) return;
-                                        if (!hydrated) {
-                                          AppSnackBar.warning(
-                                            context,
-                                            AppLocalizations.of(context)
-                                                .loadingDataPleaseWait,
-                                          );
-                                          return;
-                                        }
-                                      }
-                                      final hydratedQuote = _fullInitialQuote ??
-                                          widget.initialQuote;
-
-                                      final tempQuote = Quote(
-                                        id: widget.initialQuote
-                                            ?.id, // 保持原有ID（如果是编辑模式）
-                                        content: _contentController.text,
-                                        date: widget.initialQuote?.date ??
-                                            DateTime.now().toIso8601String(),
-                                        sourceAuthor: _authorController.text
-                                                .trim()
-                                                .isEmpty
-                                            ? null
-                                            : _authorController.text.trim(),
-                                        sourceWork:
-                                            _workController.text.trim().isEmpty
-                                                ? null
-                                                : _workController.text.trim(),
-                                        tagIds: _selectedTagIds,
-                                        colorHex: _selectedColorHex,
-                                        location: currentLocation,
-                                        poiName: _controller.includeLocation
-                                            ? (widget.initialQuote != null
-                                                ? _controller.originalPoiName
-                                                : _controller.newPoiName)
-                                            : null,
-                                        latitude: _controller.includeLocation
-                                            ? currentLat
-                                            : null,
-                                        longitude: _controller.includeLocation
-                                            ? currentLon
-                                            : null,
-                                        weather: currentWeather,
-                                        temperature: currentTemperature,
-                                        aiAnalysis: _aiSummaryModified
-                                            ? _aiSummary
-                                            : (_aiSummary ??
-                                                hydratedQuote?.aiAnalysis),
-                                        sentiment: hydratedQuote?.sentiment,
-                                        keywords: hydratedQuote?.keywords,
-                                        summary: hydratedQuote?.summary,
-                                        categoryId: hydratedQuote?.categoryId,
-                                        editSource:
-                                            widget.initialQuote?.editSource,
-                                        deltaContent:
-                                            widget.initialQuote?.deltaContent,
-                                        dayPeriod:
-                                            widget.initialQuote?.dayPeriod,
-                                        extAttributes:
-                                            hydratedQuote?.extAttributes,
-                                      );
-
-                                      if (!context.mounted) return;
-                                      final navigator = Navigator.of(context);
-                                      final result = await navigator.push(
-                                        MaterialPageRoute(
-                                          builder: (context) =>
-                                              NoteFullEditorPage(
-                                            initialContent:
-                                                _contentController.text,
-                                            initialQuote:
-                                                tempQuote, // 传递包含当前元数据的临时Quote对象
-                                            allTags: allTags,
-                                          ),
-                                        ),
-                                      );
-
-                                      if (!mounted) return;
-
-                                      if (result != null && result == true) {
-                                        // 如果笔记已在全屏编辑器中保存，关闭本对话框；
-                                        // 若全屏编辑器通过 pushReplacement 进入了 Thoughter 等后续页面
-                                        // （此时本弹窗不再是栈顶路由），直接移除本弹窗路由，避免从后续页面返回时重新露出旧表单。
-                                        if (mounted && context.mounted) {
-                                          final currentRoute =
-                                              ModalRoute.of(context);
-                                          if (currentRoute != null &&
-                                              !currentRoute.isCurrent) {
-                                            if (currentRoute.isActive) {
-                                              Navigator.of(context)
-                                                  .removeRoute(currentRoute);
-                                            }
-                                          } else {
-                                            // 性能优化：延迟 300ms 等待全屏编辑器的退出动画执行完毕，避免动画冲突导致视觉上的中断
-                                            Future.delayed(
-                                                const Duration(
-                                                    milliseconds: 300), () {
-                                              if (mounted && context.mounted) {
-                                                final route =
-                                                    ModalRoute.of(context);
-                                                if (route != null &&
-                                                    route.isActive) {
-                                                  if (route.isCurrent) {
-                                                    Navigator.pop(context);
-                                                  } else {
-                                                    Navigator.of(context)
-                                                        .removeRoute(route);
-                                                  }
-                                                }
-                                              }
-                                            });
-                                          }
-                                        }
-                                      }
-                                    } catch (e) {
-                                      if (mounted && context.mounted) {
-                                        AppSnackBar.error(
-                                          context,
-                                          '${l10n.openFullEditorFailedSimple}: $e',
-                                        );
-                                      }
-                                    }
-                                  },
+                                  icon: iconChild!,
+                                  onPressed: _openFullscreenEditorFromDialog,
                                 ),
                               ],
                             );
@@ -2455,266 +2392,260 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                       ),
                     ],
                   ),
-                  if (_deferredControlsVisible) ...[
-                    SizedBox(height: 16),
-                    // 拆分来源输入为作者和作品
-                    Row(
+                  SizedBox(height: 16),
+                  // 拆分来源输入为作者和作品
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _authorController,
+                          decoration: InputDecoration(
+                            hintText: AppLocalizations.of(context).authorPerson,
+                            border: const OutlineInputBorder(),
+                            prefixIcon: Icon(Icons.person),
+                          ),
+                          maxLines: 1,
+                        ),
+                      ),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _workController,
+                          decoration: InputDecoration(
+                            hintText: AppLocalizations.of(context).workName,
+                            border: const OutlineInputBorder(),
+                            prefixIcon: Icon(Icons.book),
+                          ),
+                          maxLines: 1,
+                        ),
+                      ),
+                    ],
+                  ),
+                  SizedBox(width: 8),
+                  // 显示格式化后的来源预览
+                  AnimatedBuilder(
+                    animation: Listenable.merge([
+                      _authorController,
+                      _workController,
+                    ]),
+                    builder: (context, child) {
+                      return Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          l10n.sourcePreviewFormat(_formatSource(
+                            _authorController.text,
+                            _workController.text,
+                          )),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+
+                  // 位置和天气选项
+                  SizedBox(height: 16),
+                  RepaintBoundary(
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _authorController,
-                            decoration: InputDecoration(
-                              hintText:
-                                  AppLocalizations.of(context).authorPerson,
-                              border: const OutlineInputBorder(),
-                              prefixIcon: Icon(Icons.person),
-                            ),
-                            maxLines: 1,
+                        Text(
+                          l10n.addInfo,
+                          style: Theme.of(context).textTheme.labelMedium,
+                        ),
+                        SizedBox(width: 16),
+                        // 位置信息按钮
+                        LocationChipWidget(
+                          controller: _controller,
+                          initialQuote: widget.initialQuote,
+                          isUpdatingLocation: _isUpdatingLocationNotifier,
+                          getLocationService: () => _cachedLocationService,
+                          onShowLocationDialog: () =>
+                              _showLocationDialog(context, theme),
+                          onShowNewNoteLocationDialog: () =>
+                              _showNewNoteLocationDialog(context, theme),
+                          onOpenNearbyPicker: _openNearbyLocationPicker,
+                          onEnsureMetadataServices: _ensureMetadataServices,
+                          onCancelAutoAttachPlan: () =>
+                              _cancelAutoAttachPlan(location: true),
+                        ),
+                        SizedBox(width: 8),
+                        // 天气信息按钮
+                        WeatherChipWidget(
+                          controller: _controller,
+                          initialQuote: widget.initialQuote,
+                          getWeatherService: () => _cachedWeatherService,
+                          onShowWeatherDialog: () =>
+                              _showWeatherDialog(context, theme),
+                          onShowNewNoteWeatherDialog: () =>
+                              _showNewNoteWeatherDialog(context, theme),
+                          onEnsureMetadataServices: _ensureMetadataServices,
+                          onCancelAutoAttachPlan: () =>
+                              _cancelAutoAttachPlan(weather: true),
+                        ),
+                        SizedBox(width: 8),
+                        // 颜色选择按钮
+                        Tooltip(
+                          message: _selectedColorHex != null
+                              ? l10n.cardColorSet
+                              : l10n.setCardColor,
+                          child: FilterChip(
+                            key: const ValueKey('add_note_color_chip'),
+                            showCheckmark: false,
+                            avatar: _selectedColorHex != null
+                                ? Container(
+                                    width: 18,
+                                    height: 18,
+                                    decoration: BoxDecoration(
+                                      color: Color(
+                                        int.parse(
+                                              _selectedColorHex!.substring(1),
+                                              radix: 16,
+                                            ) |
+                                            0xFF000000,
+                                      ),
+                                      borderRadius: BorderRadius.circular(9),
+                                      border: Border.all(
+                                          color: Colors.white, width: 1),
+                                    ),
+                                  )
+                                : Icon(
+                                    Icons.color_lens,
+                                    size: 18,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                            label: Text(l10n.color),
+                            selected: _selectedColorHex != null,
+                            onSelected: (value) {
+                              if (value) {
+                                _showCustomColorPicker(context);
+                              } else {
+                                setState(() {
+                                  _selectedColorHex = null;
+                                });
+                              }
+                            },
+                            selectedColor: theme.colorScheme.primaryContainer,
                           ),
                         ),
                         SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: _workController,
-                            decoration: InputDecoration(
-                              hintText: AppLocalizations.of(context).workName,
-                              border: const OutlineInputBorder(),
-                              prefixIcon: Icon(Icons.book),
-                            ),
-                            maxLines: 1,
-                          ),
-                        ),
                       ],
                     ),
-                    SizedBox(width: 8),
-                    // 显示格式化后的来源预览
-                    AnimatedBuilder(
-                      animation: Listenable.merge([
-                        _authorController,
-                        _workController,
-                      ]),
-                      builder: (context, child) {
-                        return Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            l10n.sourcePreviewFormat(_formatSource(
-                              _authorController.text,
-                              _workController.text,
-                            )),
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-
-                    // 位置和天气选项
-                    SizedBox(height: 16),
-                    RepaintBoundary(
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.start,
+                  ), // 标签选择区域
+                  SizedBox(height: 16),
+                  // ✅ 使用独立组件，避免AddNoteDialog重建时重复构建标签列表
+                  ListenableBuilder(
+                    listenable: Listenable.merge([_tagsNotifier, _controller]),
+                    builder: (context, _) {
+                      return Column(
                         crossAxisAlignment: CrossAxisAlignment.center,
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            l10n.addInfo,
-                            style: Theme.of(context).textTheme.labelMedium,
-                          ),
-                          SizedBox(width: 16),
-                          // 位置信息按钮
-                          LocationChipWidget(
-                            controller: _controller,
-                            initialQuote: widget.initialQuote,
-                            isUpdatingLocation: _isUpdatingLocationNotifier,
-                            getLocationService: () => _cachedLocationService,
-                            onShowLocationDialog: () =>
-                                _showLocationDialog(context, theme),
-                            onShowNewNoteLocationDialog: () =>
-                                _showNewNoteLocationDialog(context, theme),
-                            onOpenNearbyPicker: _openNearbyLocationPicker,
-                            onEnsureMetadataServices: _ensureMetadataServices,
-                            onCancelAutoAttachPlan: () =>
-                                _cancelAutoAttachPlan(location: true),
-                          ),
-                          SizedBox(width: 8),
-                          // 天气信息按钮
-                          WeatherChipWidget(
-                            controller: _controller,
-                            initialQuote: widget.initialQuote,
-                            getWeatherService: () => _cachedWeatherService,
-                            onShowWeatherDialog: () =>
-                                _showWeatherDialog(context, theme),
-                            onShowNewNoteWeatherDialog: () =>
-                                _showNewNoteWeatherDialog(context, theme),
-                            onEnsureMetadataServices: _ensureMetadataServices,
-                            onCancelAutoAttachPlan: () =>
-                                _cancelAutoAttachPlan(weather: true),
-                          ),
-                          SizedBox(width: 8),
-                          // 颜色选择按钮
-                          Tooltip(
-                            message: _selectedColorHex != null
-                                ? l10n.cardColorSet
-                                : l10n.setCardColor,
-                            child: FilterChip(
-                              key: const ValueKey('add_note_color_chip'),
-                              showCheckmark: false,
-                              avatar: _selectedColorHex != null
-                                  ? Container(
-                                      width: 18,
-                                      height: 18,
-                                      decoration: BoxDecoration(
-                                        color: Color(
-                                          int.parse(
-                                                _selectedColorHex!.substring(1),
-                                                radix: 16,
-                                              ) |
-                                              0xFF000000,
-                                        ),
-                                        borderRadius: BorderRadius.circular(9),
-                                        border: Border.all(
-                                            color: Colors.white, width: 1),
-                                      ),
-                                    )
-                                  : Icon(
-                                      Icons.color_lens,
-                                      size: 18,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurfaceVariant,
-                                    ),
-                              label: Text(l10n.color),
-                              selected: _selectedColorHex != null,
-                              onSelected: (value) {
-                                if (value) {
-                                  _showCustomColorPicker(context);
-                                } else {
-                                  setState(() {
-                                    _selectedColorHex = null;
-                                  });
-                                }
-                              },
-                              selectedColor: theme.colorScheme.primaryContainer,
-                            ),
-                          ),
-                          SizedBox(width: 8),
-                        ],
-                      ),
-                    ), // 标签选择区域
-                    SizedBox(height: 16),
-                    // ✅ 使用独立组件，避免AddNoteDialog重建时重复构建标签列表
-                    ListenableBuilder(
-                      listenable:
-                          Listenable.merge([_tagsNotifier, _controller]),
-                      builder: (context, _) {
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              key: _tagGuideKey,
-                              child: TagSelectionSection(
-                                tags: _availableTags,
-                                selectedTagIds: _selectedTagIds,
-                                onSelectionChanged: (newSelection) {
-                                  _tagsNotifier.updateSelection(newSelection);
-                                },
-                                isLoading: _controller.isLoadingHitokotoTags,
-                              ),
-                            ),
-                            // 显示已选标签
-                            SelectedTagsDisplay(
+                          Container(
+                            key: _tagGuideKey,
+                            child: TagSelectionSection(
+                              tags: _availableTags,
                               selectedTagIds: _selectedTagIds,
-                              allTags: _availableTags,
-                              onRemoveTag: (tagId) {
-                                _tagsNotifier.removeTag(tagId);
+                              onSelectionChanged: (newSelection) {
+                                _tagsNotifier.updateSelection(newSelection);
                               },
+                              isLoading: _controller.isLoadingHitokotoTags,
+                            ),
+                          ),
+                          // 显示已选标签
+                          SelectedTagsDisplay(
+                            selectedTagIds: _selectedTagIds,
+                            allTags: _availableTags,
+                            onRemoveTag: (tagId) {
+                              _tagsNotifier.removeTag(tagId);
+                            },
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+
+                  // AI分析结果
+                  ValueListenableBuilder<String?>(
+                    valueListenable: _aiSummaryNotifier,
+                    builder: (context, aiSummary, _) {
+                      if (aiSummary == null) {
+                        return const SizedBox.shrink();
+                      }
+                      return Container(
+                        margin: const EdgeInsets.only(top: 16),
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surface,
+                          borderRadius: BorderRadius.circular(
+                            AppShapeTokens.of(context).cardRadius,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.auto_awesome,
+                                  size: 16,
+                                  color: theme.colorScheme.primary,
+                                ),
+                                SizedBox(width: 8),
+                                Text(
+                                  l10n.aiAnalysis,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleSmall
+                                      ?.copyWith(
+                                          color: theme.colorScheme.primary),
+                                ),
+                                const Spacer(),
+                                Tooltip(
+                                  message: AppLocalizations.of(context).close,
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(
+                                      AppShapeTokens.of(context).buttonRadius,
+                                    ),
+                                    onTap: () {
+                                      _aiSummaryModified = true;
+                                      _aiSummary = null;
+                                    },
+                                    child: Icon(
+                                      Icons.close,
+                                      size: 16,
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            SizedBox(height: 8),
+                            MarkdownBody(
+                              data: aiSummary,
+                              selectable: true,
+                              styleSheet: MarkdownStyleSheet.fromTheme(
+                                theme,
+                              ).copyWith(p: theme.textTheme.bodyMedium),
                             ),
                           ],
-                        );
-                      },
-                    ),
-
-                    // AI分析结果
-                    ValueListenableBuilder<String?>(
-                      valueListenable: _aiSummaryNotifier,
-                      builder: (context, aiSummary, _) {
-                        if (aiSummary == null) {
-                          return const SizedBox.shrink();
-                        }
-                        return Container(
-                          margin: const EdgeInsets.only(top: 16),
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.surface,
-                            borderRadius: BorderRadius.circular(
-                              AppShapeTokens.of(context).cardRadius,
-                            ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Icon(
-                                    Icons.auto_awesome,
-                                    size: 16,
-                                    color: theme.colorScheme.primary,
-                                  ),
-                                  SizedBox(width: 8),
-                                  Text(
-                                    l10n.aiAnalysis,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleSmall
-                                        ?.copyWith(
-                                            color: theme.colorScheme.primary),
-                                  ),
-                                  const Spacer(),
-                                  Tooltip(
-                                    message: AppLocalizations.of(context).close,
-                                    child: InkWell(
-                                      borderRadius: BorderRadius.circular(
-                                        AppShapeTokens.of(context).buttonRadius,
-                                      ),
-                                      onTap: () {
-                                        _aiSummaryModified = true;
-                                        _aiSummary = null;
-                                      },
-                                      child: Icon(
-                                        Icons.close,
-                                        size: 16,
-                                        color:
-                                            theme.colorScheme.onSurfaceVariant,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              SizedBox(height: 8),
-                              MarkdownBody(
-                                data: aiSummary,
-                                selectable: true,
-                                styleSheet: MarkdownStyleSheet.fromTheme(
-                                  theme,
-                                ).copyWith(p: theme.textTheme.bodyMedium),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                  ],
+                        ),
+                      );
+                    },
+                  ),
                   SizedBox(height: 16),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
                       // AI助手按钮
-                      if (_deferredControlsVisible)
-                        AddNoteAIMenu(
-                          onOpenAiAssistant: _openAiAssistant,
-                        ),
+                      AddNoteAIMenu(
+                        onOpenAiAssistant: _openAiAssistant,
+                      ),
                       const Spacer(),
                       ValueListenableBuilder<bool>(
                         valueListenable: _isUpdatingLocationNotifier,

@@ -111,6 +111,23 @@ class HomePageController extends ChangeNotifier {
     }
   }
 
+  /// 由标签流（watchTags）推送最新标签，复用等价实例并在无实质变化时跳过通知。
+  void syncTags(List<NoteTag> incomingTags) {
+    if (_disposed) return;
+    _tagLoadGeneration++;
+    final reconciled = _reconcileTags(_tags, incomingTags);
+    final tagsChanged = !identical(reconciled, _tags);
+    if (tagsChanged) {
+      _tags = reconciled;
+      _tagsView = UnmodifiableListView<NoteTag>(_tags);
+    }
+    final loadingChanged = _isLoadingTags;
+    _isLoadingTags = false;
+    if (loadingChanged || tagsChanged) {
+      notifyListeners();
+    }
+  }
+
   /// 按 ID 复用展示内容未变的既有标签实例；顺序与展示内容完全一致时原样返回 [existing]。
   static List<NoteTag> _reconcileTags(
     List<NoteTag> existing,

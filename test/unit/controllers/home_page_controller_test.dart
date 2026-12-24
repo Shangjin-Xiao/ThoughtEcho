@@ -180,5 +180,40 @@ void main() {
       expect(identical(controller.tags[0], renamedTagA), isTrue);
       expect(identical(controller.tags[1], initialTagB), isTrue);
     });
+
+    test('syncTags 同步最新标签、复用等价实例并阻止陈旧 loadTags 覆盖', () async {
+      final controller = HomePageController(initialPage: 0);
+      final staleLoad = Completer<List<NoteTag>>();
+      final initialTag = NoteTag(id: 'tag-1', name: '灵感', iconName: 'star');
+
+      final pendingLoad = controller.loadTags(() => staleLoad.future);
+      expect(controller.isLoadingTags, isTrue);
+
+      // 流先推送最新标签
+      controller.syncTags([initialTag]);
+      expect(controller.isLoadingTags, isFalse);
+      expect(controller.tags.map((t) => t.name), ['灵感']);
+
+      // 陈旧的异步查库随后返回，不得覆盖流推送的最新结果
+      staleLoad.complete([NoteTag(id: 'tag-old', name: '旧标签')]);
+      await pendingLoad;
+      expect(controller.tags.map((t) => t.id), ['tag-1']);
+
+      // 再次推送等价标签不应触发空转通知
+      var notifications = 0;
+      controller.addListener(() => notifications++);
+      controller.syncTags([
+        NoteTag(id: 'tag-1', name: '灵感', iconName: 'star'),
+      ]);
+      expect(notifications, 0);
+
+      // 新增/重命名/删除标签时仅通知一次并更新缓存
+      controller.syncTags([
+        NoteTag(id: 'tag-1', name: '随笔', iconName: 'star'),
+        NoteTag(id: 'tag-2', name: '阅读', iconName: 'book'),
+      ]);
+      expect(notifications, 1);
+      expect(controller.tags.map((t) => t.name), ['随笔', '阅读']);
+    });
   });
 }

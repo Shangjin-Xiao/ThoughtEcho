@@ -14,6 +14,7 @@ import '../services/clipboard_service.dart';
 import '../services/connectivity_service.dart';
 import '../services/excerpt_intent_service.dart';
 import '../controllers/search_controller.dart'; // 导入搜索控制器
+import '../models/note_tag.dart';
 import '../models/quote_model.dart';
 import '../widgets/daily_quote_view.dart';
 import '../widgets/note_list_view.dart';
@@ -173,6 +174,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // 网络恢复监听
   ConnectivityService? _connectivityService;
+  StreamSubscription<List<NoteTag>>? _tagsSubscription;
   bool _pendingInitialDailyPromptLoad = false;
   Timer? _initialGuideTimer;
   Timer? _resumeClipboardTimer;
@@ -286,6 +288,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       // 注册 SmartPushService 通知定位监听（暖启动路径）
       if (mounted) {
+        _subscribeToTags();
         _smartPushService = Provider.of<SmartPushService>(
           context,
           listen: false,
@@ -361,6 +364,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _initialGuideTimer?.cancel();
     _resumeClipboardTimer?.cancel();
+    _tagsSubscription?.cancel();
     _connectivityService?.removeListener(_onConnectivityChanged);
     _smartPushService?.removeListener(_onSmartPushServiceChanged);
     _guideCoordinator.dispose();
@@ -663,6 +667,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   // 改进标签加载逻辑
+  void _subscribeToTags() {
+    try {
+      _tagsSubscription?.cancel();
+      _tagsSubscription = context.read<DatabaseService>().watchTags().listen(
+        (tags) {
+          if (!mounted) return;
+          _pageController.syncTags(tags);
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          logError(
+            '监听标签流失败',
+            error: error,
+            stackTrace: stackTrace,
+            source: 'HomePage',
+          );
+        },
+      );
+    } catch (e) {
+      logDebug('订阅标签流失败，回退至手动加载: $e', source: 'HomePage');
+    }
+  }
+
   Future<void> _loadTags() async {
     try {
       logDebug('加载标签数据...');

@@ -55,29 +55,31 @@ class HomeNoteEditorActions {
     final messenger = ScaffoldMessenger.of(context);
     final l10n = AppLocalizations.of(context);
 
-    // 这次查询必须等：标签只在启动和切到笔记页时刷新，设置页里新增/改名/删除标签后
-    // 直接回来点新增笔记，缓存就是旧的。省这一次查询换来的开窗提前量没有实测支撑。
-    await loadTags();
-    if (!isMounted() || !context.mounted) return;
-
-    if (isLoadingTags() || readTags().isEmpty) {
-      logDebug('标签数据未准备好，重新加载标签数据...');
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(l10n.loadingDataPleaseWait),
-          duration: const Duration(seconds: 1),
-        ),
-      );
+    // 标签缓存已由 HomePage 订阅 watchTags() 保持同步；仅在缓存为空（如冷启动尚未加载完）
+    // 时回退至同步加载与提示，避免常规新增笔记开窗前串行查库阻塞首帧。
+    if (readTags().isEmpty) {
       await loadTags();
       if (!isMounted() || !context.mounted) return;
-      if (readTags().isEmpty) {
+
+      if (isLoadingTags() || readTags().isEmpty) {
+        logDebug('标签数据未准备好，重新加载标签数据...');
         messenger.showSnackBar(
           SnackBar(
-            content: Text(l10n.noTagsAvailable),
-            duration: const Duration(seconds: 2),
+            content: Text(l10n.loadingDataPleaseWait),
+            duration: const Duration(seconds: 1),
           ),
         );
-        return;
+        await loadTags();
+        if (!isMounted() || !context.mounted) return;
+        if (readTags().isEmpty) {
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(l10n.noTagsAvailable),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+          return;
+        }
       }
     }
 
@@ -92,8 +94,6 @@ class HomeNoteEditorActions {
       return;
     }
 
-    await Future<void>.delayed(Duration.zero);
-    if (!isMounted() || !context.mounted) return;
     await AddNoteDialog.show<void>(
       context: context,
       prefilledContent: prefilledContent,
