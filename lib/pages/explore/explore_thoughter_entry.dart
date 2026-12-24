@@ -42,53 +42,58 @@ extension _ExploreThoughterEntry on _ExplorePageState {
   /// `_initServicesAndLoad` 里会直接 `_handleSubmitted`，所以传进去就等于替
   /// 用户问出第一句，不需要改助手页。
   Widget _buildThoughterQuickAsks() {
-    final l10n = AppLocalizations.of(context);
-    final insight = _insightText.trim();
-    // 生成中只有半截洞察，带进对话会让 Thoughter 看到一句没说完的话。
-    // 流由本页持有，跳走不会中断，回来就是完整的。
-    final hasInsight = insight.isNotEmpty && !_insightLoading;
+    return ValueListenableBuilder<String?>(
+      valueListenable: _completedInsightNotifier,
+      builder: (context, completedInsight, _) {
+        final l10n = AppLocalizations.of(context);
+        final insight = completedInsight ?? '';
+        // 生成中 _completedInsightNotifier 保持 null，流式期间零重建；
+        // 流式收敛后仅触发一次刷新并带入完整洞察。
+        final hasInsight = insight.isNotEmpty;
 
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        // 没有洞察文本时「追问这条」无从谈起，不显示
-        if (hasInsight)
-          _buildQuickAskChip(
-            icon: Icons.subdirectory_arrow_right,
-            label: l10n.exploreAskAboutInsight,
-            emphasized: true,
-            // 洞察走 openingMessage：它是进上下文的开场白。
-            // 不能指望 exploreGuideSummary——那条是 includedInContext: false，
-            // 只显示给用户，模型收不到，agent 会不知道「这条」是什么。
-            onTap: () => _openThoughter(
-              openingMessage: insight,
-              initialQuestion: l10n.exploreAskAboutInsightPrompt,
+        return Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            // 没有洞察文本时「追问这条」无从谈起，不显示
+            if (hasInsight)
+              _buildQuickAskChip(
+                icon: Icons.subdirectory_arrow_right,
+                label: l10n.exploreAskAboutInsight,
+                emphasized: true,
+                // 洞察走 openingMessage：它是进上下文的开场白。
+                // 不能指望 exploreGuideSummary——那条是 includedInContext: false，
+                // 只显示给用户，模型收不到，agent 会不知道「这条」是什么。
+                onTap: () => _openThoughter(
+                  openingMessage: insight,
+                  initialQuestion: l10n.exploreAskAboutInsightPrompt,
+                ),
+              ),
+            // 另外两个入口同样带上已生成的洞察：不传 openingMessage 时助手页会走
+            // _generateAndShowDynamicInsight，用 buildLocalReportInsight 现拼一段
+            // 统计文案——用户刚在这一页读到 AI 写的那段，进去却换成系统拼接的，
+            // 前后对不上。手上有 AI 洞察就一律用它开场。
+            _buildQuickAskChip(
+              icon: Icons.summarize_outlined,
+              label: l10n.exploreSummarizeRange(_getPeriodLabel(l10n)),
+              emphasized: !hasInsight,
+              onTap: () => _openThoughter(
+                openingMessage: hasInsight ? insight : null,
+                initialQuestion:
+                    l10n.exploreSummarizeRangePrompt(_getPeriodLabel(l10n)),
+              ),
             ),
-          ),
-        // 另外两个入口同样带上已生成的洞察：不传 openingMessage 时助手页会走
-        // _generateAndShowDynamicInsight，用 buildLocalReportInsight 现拼一段
-        // 统计文案——用户刚在这一页读到 AI 写的那段，进去却换成系统拼接的，
-        // 前后对不上。手上有 AI 洞察就一律用它开场。
-        _buildQuickAskChip(
-          icon: Icons.summarize_outlined,
-          label: l10n.exploreSummarizeRange(_getPeriodLabel(l10n)),
-          emphasized: !hasInsight,
-          onTap: () => _openThoughter(
-            openingMessage: hasInsight ? insight : null,
-            initialQuestion:
-                l10n.exploreSummarizeRangePrompt(_getPeriodLabel(l10n)),
-          ),
-        ),
-        _buildQuickAskChip(
-          icon: Icons.chat_bubble_outline,
-          label: l10n.exploreFreeChat,
-          onTap: () => _openThoughter(
-            openingMessage: hasInsight ? insight : null,
-          ),
-        ),
-        // 实验性标记跟着入口走，不再单独占一张卡片的位置
-      ],
+            _buildQuickAskChip(
+              icon: Icons.chat_bubble_outline,
+              label: l10n.exploreFreeChat,
+              onTap: () => _openThoughter(
+                openingMessage: hasInsight ? insight : null,
+              ),
+            ),
+            // 实验性标记跟着入口走，不再单独占一张卡片的位置
+          ],
+        );
+      },
     );
   }
 

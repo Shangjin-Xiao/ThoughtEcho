@@ -9,11 +9,8 @@ extension _ExploreOverview on _ExplorePageState {
     }
 
     final totalNotes = _periodQuotes.length;
-    final totalWords = _periodQuotes.fold<int>(
-      0,
-      (sum, quote) => sum + quote.content.length,
-    );
-    final avgWords = totalNotes > 0 ? (totalWords / totalNotes).round() : 0;
+    final totalWords = _periodStats.totalWordCount;
+    final avgWords = _periodStats.avgWords;
 
     // 必须在 build 期间读取；下面的“最近笔记”预览是在动画回调里构建的，
     // 那里不允许 context.select。没有笔记时不订阅，省掉无谓的重建。
@@ -41,7 +38,7 @@ extension _ExploreOverview on _ExplorePageState {
               totalNotes: totalNotes,
               totalWords: totalWords,
               avgWords: avgWords,
-              activeDays: _getActiveDays(),
+              activeDays: _activeDays,
             ),
             // 空周期不摆三个「暂无」chip：下面的空状态已经说过一次了。
             // 摘要带保留——四个 0 是紧凑的事实，也让切换周期时布局不跳。
@@ -160,13 +157,15 @@ extension _ExploreOverview on _ExplorePageState {
           ],
         ),
         const SizedBox(height: 12),
-        ..._periodQuotes.take(3).map(
-              (quote) => _buildQuotePreview(
-                quote,
-                showExactTime: showExactTime,
-                showNoteEditTime: showNoteEditTime,
-              ),
-            ),
+        ..._periodStats.recentNotes.map(
+          (item) => _buildQuotePreview(
+            item.quote,
+            createdAt: item.createdAt,
+            lastModifiedAt: item.lastModifiedAt,
+            showExactTime: showExactTime,
+            showNoteEditTime: showNoteEditTime,
+          ),
+        ),
       ],
     );
   }
@@ -175,11 +174,7 @@ extension _ExploreOverview on _ExplorePageState {
   Widget _buildPeriodTopFavoritesSection() {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
-    // 过滤出有心形点击的笔记，并按次数排序
-    final List<Quote> favorited = _periodQuotes
-        .where((q) => q.favoriteCount > 0)
-        .toList()
-      ..sort((a, b) => b.favoriteCount.compareTo(a.favoriteCount));
+    final List<Quote> favorited = _periodStats.topFavorites;
 
     if (favorited.isEmpty) {
       // 若本周期没有心形点击，显示一个轻量提示
@@ -219,7 +214,7 @@ extension _ExploreOverview on _ExplorePageState {
           ],
         ),
         const SizedBox(height: 12),
-        ...favorited.take(3).map(_buildFavoritePreviewChip),
+        ...favorited.map(_buildFavoritePreviewChip),
       ],
     );
   }
@@ -297,108 +292,126 @@ extension _ExploreOverview on _ExplorePageState {
 
   // 洞察小灯泡组件 - 真正的流式显示（AI生成一个字就立即显示）
   Widget _buildInsightBulbBar() {
-    final l10n = AppLocalizations.of(context);
-    // 判断是否正在等待首个响应（加载中但还没有文本）
-    final isWaitingFirstResponse = _insightLoading && _insightText.isEmpty;
+    return RepaintBoundary(
+      child: ValueListenableBuilder<_ExploreInsightState>(
+        valueListenable: _insightNotifier,
+        builder: (context, insightState, _) {
+          final l10n = AppLocalizations.of(context);
+          final insightText = insightState.text;
+          // 判断是否正在等待首个响应（加载中但还没有文本）
+          final isWaitingFirstResponse =
+              insightState.isLoading && insightText.isEmpty;
 
-    // 洞察是这一屏的主角：不用阴影抬升，改用比摘要带更高一档的容器色，
-    // 让整页保持同一套扁平的层次语言。
-    return Card(
-      elevation: 0,
-      color: Theme.of(context).colorScheme.surfaceContainerHigh,
-      shape: RoundedRectangleBorder(
-        borderRadius:
-            BorderRadius.circular(AppShapeTokens.of(context).cardRadius),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // 生成中由下面的进度条表达，图标保持稳定。
-            // 原来那个 0.8→1.0 的 amber 动画只跑一次就停了，本想做的"呼吸"
-            // 效果并没有实现，反而多出一层动画。
-            Icon(
-              Icons.lightbulb,
-              color: Theme.of(context).colorScheme.primary,
+          // 洞察是这一屏的主角：不用阴影抬升，改用比摘要带更高一档的容器色，
+          // 让整页保持同一套扁平的层次语言。
+          return Card(
+            elevation: 0,
+            color: Theme.of(context).colorScheme.surfaceContainerHigh,
+            shape: RoundedRectangleBorder(
+              borderRadius:
+                  BorderRadius.circular(AppShapeTokens.of(context).cardRadius),
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // 等待首个响应时显示加载提示
-                  if (isWaitingFirstResponse) ...[
-                    Text(
-                      l10n.generatingInsightsForRange(_getPeriodLabel(l10n)),
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color:
-                                Theme.of(context).colorScheme.onSurfaceVariant,
-                          ),
-                    ),
-                    const SizedBox(height: 8),
-                    LinearProgressIndicator(
-                      backgroundColor: Theme.of(
-                        context,
-                      ).colorScheme.surfaceContainerHighest,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        Theme.of(context).colorScheme.primary,
-                      ),
-                    ),
-                  ]
-                  // 有文本时直接显示（流式接收中或已完成）
-                  else if (_insightText.isNotEmpty)
-                    // 直接显示实时文本，不使用打字机动画，流式接收时也不显示加载指示器
-                    // 行高走令牌（纸墨 1.75 / 素笺 1.6），不要在这里写死，
-                    // 否则手工风格下这段字和别处的正文对不上。
-                    Text(
-                      _insightText,
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    )
-                  // 没有洞察内容且加载完成时显示空状态
-                  else
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        // 卡片本身已经是 surfaceContainerHigh，这里必须再深一档，
-                        // 否则内外同色、层次消失
-                        color: Theme.of(
-                          context,
-                        ).colorScheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.auto_awesome,
-                            size: 16,
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 6),
+                  // 生成中由下面的进度条表达，图标保持稳定。
+                  // 原来那个 0.8→1.0 的 amber 动画只跑一次就停了，本想做的"呼吸"
+                  // 效果并没有实现，反而多出一层动画。
+                  Icon(
+                    Icons.lightbulb,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // 等待首个响应时显示加载提示
+                        if (isWaitingFirstResponse) ...[
                           Text(
-                            l10n.noInsights,
-                            style:
-                                Theme.of(context).textTheme.bodySmall?.copyWith(
-                                      color: Theme.of(
-                                        context,
-                                      ).colorScheme.onSurfaceVariant,
-                                      height: 1.4,
-                                    ),
+                            l10n.generatingInsightsForRange(
+                              _getPeriodLabel(l10n),
+                            ),
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
                           ),
-                        ],
-                      ),
+                          const SizedBox(height: 8),
+                          LinearProgressIndicator(
+                            backgroundColor: Theme.of(
+                              context,
+                            ).colorScheme.surfaceContainerHighest,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              Theme.of(context).colorScheme.primary,
+                            ),
+                          ),
+                        ]
+                        // 有文本时直接显示（流式接收中或已完成）
+                        else if (insightText.isNotEmpty)
+                          // 直接显示实时文本，不使用打字机动画，流式接收时也不显示加载指示器
+                          // 行高走令牌（纸墨 1.75 / 素笺 1.6），不要在这里写死，
+                          // 否则手工风格下这段字和别处的正文对不上。
+                          Text(
+                            insightText,
+                            style: Theme.of(context).textTheme.bodyMedium,
+                          )
+                        // 没有洞察内容且加载完成时显示空状态
+                        else
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              // 卡片本身已经是 surfaceContainerHigh，这里必须再深一档，
+                              // 否则内外同色、层次消失
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(
+                                AppShapeTokens.of(context).buttonRadius,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.auto_awesome,
+                                  size: 16,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  l10n.noInsights,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.onSurfaceVariant,
+                                      ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
                     ),
+                  ),
                 ],
               ),
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }

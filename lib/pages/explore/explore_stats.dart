@@ -1,5 +1,167 @@
 part of '../explore_page.dart';
 
+/// 最近笔记预览的预解析日期快照，避免 build 阶段重复调用 DateTime.parse。
+class ExploreRecentNoteSnapshot {
+  const ExploreRecentNoteSnapshot({
+    required this.quote,
+    required this.createdAt,
+    this.lastModifiedAt,
+  });
+
+  final Quote quote;
+  final DateTime createdAt;
+  final DateTime? lastModifiedAt;
+}
+
+/// 探索页单周期派生统计快照：在周期数据加载后通过单遍 O(N) 扫描预计算，
+/// 供 build 阶段 O(1) 读取，避免高频重建时重复遍历与排序。
+class ExplorePeriodStatsSnapshot {
+  const ExplorePeriodStatsSnapshot({
+    this.totalWordCount = 0,
+    this.avgWords = 0,
+    this.activeDays = 0,
+    this.topFavorites = const <Quote>[],
+    this.recentNotes = const <ExploreRecentNoteSnapshot>[],
+    this.contentFingerprint = 0,
+    this.mostDayPeriod,
+    this.mostWeather,
+    this.topTagId,
+    this.notesPreview,
+  });
+
+  static const ExplorePeriodStatsSnapshot empty = ExplorePeriodStatsSnapshot();
+
+  final int totalWordCount;
+  final int avgWords;
+  final int activeDays;
+  final List<Quote> topFavorites;
+  final List<ExploreRecentNoteSnapshot> recentNotes;
+  final int contentFingerprint;
+  final String? mostDayPeriod;
+  final String? mostWeather;
+  final String? topTagId;
+  final String? notesPreview;
+
+  /// 单遍 O(N) 计算全部周期派生统计字段。
+  ///
+  /// - `activeDays` 通过 `DateTime.parse(q.date)` 保持与原本地日期归并口径一致；
+  /// - `topFavorites` 仅筛选 `favoriteCount > 0`，按降序保留前 3 条并在同分时保持原列表相对顺序；
+  /// - `recentNotes` 复用已解析的 `DateTime` 并预解析 `lastModified`。
+  static ExplorePeriodStatsSnapshot compute(List<Quote> quotes) {
+    if (quotes.isEmpty) return empty;
+
+    var totalWords = 0;
+    var contentFingerprint = 0;
+    final activeDayKeys = <int>{};
+    final topFavorites = <Quote>[];
+    final recentNotes = <ExploreRecentNoteSnapshot>[];
+    final periodCounts = <String, int>{};
+    final weatherCategoryCounts = <String, int>{};
+    final tagCounts = <String, int>{};
+    final previewLines = <String>[];
+
+    for (var i = 0; i < quotes.length; i++) {
+      final q = quotes[i];
+      totalWords += q.content.length;
+      contentFingerprint ^= Object.hash(q.id, q.content);
+
+      final parsedDate = DateTime.parse(q.date);
+      activeDayKeys.add(
+        parsedDate.year * 10000 + parsedDate.month * 100 + parsedDate.day,
+      );
+
+      if (i < 3) {
+        recentNotes.add(
+          ExploreRecentNoteSnapshot(
+            quote: q,
+            createdAt: parsedDate,
+            lastModifiedAt: q.lastModified != null
+                ? DateTime.tryParse(q.lastModified!)
+                : null,
+          ),
+        );
+      }
+
+      if (i < 5) {
+        var t = q.content.trim().replaceAll('\n', ' ');
+        if (t.length > 80) t = '${t.substring(0, 80)}…';
+        previewLines.add('- $t');
+      }
+
+      final favCount = q.favoriteCount;
+      if (favCount > 0) {
+        if (topFavorites.isEmpty) {
+          topFavorites.add(q);
+        } else {
+          var inserted = false;
+          for (var j = 0; j < topFavorites.length; j++) {
+            if (favCount > topFavorites[j].favoriteCount) {
+              topFavorites.insert(j, q);
+              inserted = true;
+              break;
+            }
+          }
+          if (!inserted && topFavorites.length < 3) {
+            topFavorites.add(q);
+          } else if (topFavorites.length > 3) {
+            topFavorites.removeLast();
+          }
+        }
+      }
+
+      final p = q.dayPeriod?.trim();
+      if (p != null && p.isNotEmpty) {
+        periodCounts[p] = (periodCounts[p] ?? 0) + 1;
+      }
+
+      final w = q.weather?.trim();
+      if (w != null && w.isNotEmpty) {
+        // 先尝试通过key获取分类，如果失败则直接用原值
+        String? category = WeatherService.getFilterCategoryByWeatherKey(w);
+        if (category == null) {
+          // 如果是中文描述，尝试反查key再获取分类
+          final key = WeatherCodeMapper.getKeyByDescription(w);
+          if (key != null) {
+            category = WeatherService.getFilterCategoryByWeatherKey(key);
+          }
+        }
+        final finalCategory = category ?? w; // 如果找不到分类就用原值
+        weatherCategoryCounts[finalCategory] =
+            (weatherCategoryCounts[finalCategory] ?? 0) + 1;
+      }
+
+      for (final tagId in q.tagIds) {
+        tagCounts[tagId] = (tagCounts[tagId] ?? 0) + 1;
+      }
+    }
+
+    final mostDayPeriod = periodCounts.entries.isNotEmpty
+        ? periodCounts.entries.reduce((a, b) => a.value >= b.value ? a : b).key
+        : null;
+    final mostWeather = weatherCategoryCounts.entries.isNotEmpty
+        ? weatherCategoryCounts.entries
+            .reduce((a, b) => a.value >= b.value ? a : b)
+            .key
+        : null;
+    final topTagId = tagCounts.entries.isNotEmpty
+        ? tagCounts.entries.reduce((a, b) => a.value >= b.value ? a : b).key
+        : null;
+
+    return ExplorePeriodStatsSnapshot(
+      totalWordCount: totalWords,
+      avgWords: (totalWords / quotes.length).round(),
+      activeDays: activeDayKeys.length,
+      topFavorites: List<Quote>.unmodifiable(topFavorites),
+      recentNotes: List<ExploreRecentNoteSnapshot>.unmodifiable(recentNotes),
+      contentFingerprint: contentFingerprint,
+      mostDayPeriod: mostDayPeriod,
+      mostWeather: mostWeather,
+      topTagId: topTagId,
+      notesPreview: previewLines.isEmpty ? null : previewLines.join('\n'),
+    );
+  }
+}
+
 extension _ExploreStats on _ExplorePageState {
   /// 数据摘要带：把四个计数指标压成一条，不再各占一张卡片。
   ///
@@ -298,28 +460,26 @@ extension _ExploreStats on _ExplorePageState {
   /// 避免本方法被放进动画回调时再去 context.select。
   Widget _buildQuotePreview(
     Quote quote, {
+    required DateTime createdAt,
+    required DateTime? lastModifiedAt,
     required bool showExactTime,
     required bool showNoteEditTime,
   }) {
     final l10n = AppLocalizations.of(context);
-    final date = DateTime.parse(quote.date);
     final formattedDate = TimeUtils.formatQuoteDateLocalized(
       context,
-      date,
+      createdAt,
       dayPeriod: quote.dayPeriod,
       showExactTime: showExactTime,
     );
-    final DateTime? lastModified = quote.lastModified != null
-        ? DateTime.tryParse(quote.lastModified!)
-        : null;
     final bool shouldShowEditedAt = showNoteEditTime &&
-        lastModified != null &&
-        !lastModified.isAtSameMomentAs(date);
+        lastModifiedAt != null &&
+        !lastModifiedAt.isAtSameMomentAs(createdAt);
     final String? formattedEditedAt = shouldShowEditedAt
         ? l10n.editedAtLabel(
             TimeUtils.formatQuoteDateLocalized(
               context,
-              lastModified,
+              lastModifiedAt,
               showExactTime: showExactTime,
             ),
           )
