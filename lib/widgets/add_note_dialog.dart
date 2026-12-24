@@ -2436,8 +2436,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                             _authorController.text,
                             _workController.text,
                           )),
-                          style: TextStyle(
-                            fontSize: 12,
+                          style: theme.textTheme.bodySmall?.copyWith(
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
                         ),
@@ -2507,9 +2506,11 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                                             ) |
                                             0xFF000000,
                                       ),
-                                      borderRadius: BorderRadius.circular(9),
+                                      shape: BoxShape.circle,
                                       border: Border.all(
-                                          color: Colors.white, width: 1),
+                                        color: theme.colorScheme.surface,
+                                        width: 1,
+                                      ),
                                     ),
                                   )
                                 : Icon(

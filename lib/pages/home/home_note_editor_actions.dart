@@ -60,26 +60,26 @@ class HomeNoteEditorActions {
     if (readTags().isEmpty) {
       await loadTags();
       if (!isMounted() || !context.mounted) return;
+    }
 
-      if (isLoadingTags() || readTags().isEmpty) {
-        logDebug('标签数据未准备好，重新加载标签数据...');
+    if (readTags().isEmpty) {
+      logDebug('标签数据未准备好，重新加载标签数据...');
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(l10n.loadingDataPleaseWait),
+          duration: const Duration(seconds: 1),
+        ),
+      );
+      await loadTags();
+      if (!isMounted() || !context.mounted) return;
+      if (readTags().isEmpty) {
         messenger.showSnackBar(
           SnackBar(
-            content: Text(l10n.loadingDataPleaseWait),
-            duration: const Duration(seconds: 1),
+            content: Text(l10n.noTagsAvailable),
+            duration: const Duration(seconds: 2),
           ),
         );
-        await loadTags();
-        if (!isMounted() || !context.mounted) return;
-        if (readTags().isEmpty) {
-          messenger.showSnackBar(
-            SnackBar(
-              content: Text(l10n.noTagsAvailable),
-              duration: const Duration(seconds: 2),
-            ),
-          );
-          return;
-        }
+        return;
       }
     }
 
