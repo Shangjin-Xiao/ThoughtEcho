@@ -16,6 +16,7 @@ import 'package:thoughtecho/models/local_ai_settings.dart';
 import 'package:thoughtecho/models/multi_ai_settings.dart';
 import 'package:thoughtecho/models/note_tag.dart';
 import 'package:thoughtecho/models/quote_model.dart';
+import 'package:thoughtecho/models/smart_push_settings.dart';
 import 'package:thoughtecho/pages/explore_page.dart';
 import 'package:thoughtecho/pages/home/daily_prompt_panel.dart';
 import 'package:thoughtecho/pages/home_page.dart';
@@ -99,6 +100,18 @@ class MockDatabaseService extends ChangeNotifier implements DatabaseService {
     String offlineQuoteSource = 'tagOnly',
   }) async =>
       null;
+  @override
+  Future<List<Quote>> getQuotesForSmartPush({
+    int limit = 5000,
+    String orderBy = 'date DESC',
+    bool includeDeleted = false,
+  }) async =>
+      const <Quote>[];
+  @override
+  Future<Quote?> getQuoteById(String id, {bool includeDeleted = false}) async =>
+      null;
+  @override
+  Future<bool> isQuoteHidden(String id) async => false;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -198,6 +211,28 @@ class MockSettingsService extends ChangeNotifier implements SettingsService {
   // 设置页的庆典横幅要读参与记录来发勋章，没有记录就是一枚都没有。
   @override
   List<AnniversaryParticipation> get anniversaryParticipation => const [];
+  bool _homeMemoryCardEnabled = true;
+  bool _homeDailyQuoteCardEnabled = true;
+  @override
+  bool get homeMemoryCardEnabled => _homeMemoryCardEnabled;
+  @override
+  bool get homeDailyQuoteCardEnabled => _homeDailyQuoteCardEnabled;
+  @override
+  Future<bool> setHomeMemoryCardEnabled(bool enabled) async {
+    if (!enabled && !_homeDailyQuoteCardEnabled) return false;
+    _homeMemoryCardEnabled = enabled;
+    notifyListeners();
+    return true;
+  }
+
+  @override
+  Future<bool> setHomeDailyQuoteCardEnabled(bool enabled) async {
+    if (!enabled && !_homeMemoryCardEnabled) return false;
+    _homeDailyQuoteCardEnabled = enabled;
+    notifyListeners();
+    return true;
+  }
+
   @override
   List<int> get anniversaryShownYears => const [];
   @override
@@ -345,7 +380,13 @@ class MockExcerptIntentService implements ExcerptIntentService {
 
 class MockSmartPushService extends ChangeNotifier implements SmartPushService {
   @override
+  SmartPushSettings get settings => SmartPushSettings.defaultSettings();
+  @override
   String? consumePendingTargetNoteId() => null;
+  @override
+  String? consumePendingHomeMemoryNoteId() => null;
+  @override
+  bool consumePendingHomeDailyQuoteFocus() => false;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

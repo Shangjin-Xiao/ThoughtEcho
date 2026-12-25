@@ -284,6 +284,7 @@ Future<void> main() async {
           databaseService: databaseService,
           locationService: locationService,
           mmkvService: mmkvService,
+          weatherService: weatherService,
         );
 
         // 不再这里强制设置级别，让UnifiedLogService从用户配置中加载

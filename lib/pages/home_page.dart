@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
+import '../controllers/home_card_deck_controller.dart';
 import '../controllers/home_page_controller.dart';
 import '../services/database_service.dart';
+import '../services/home_memory_selector.dart';
 import '../services/location_service.dart';
 import '../services/weather_service.dart';
 import '../services/ai_service.dart';
@@ -14,9 +16,16 @@ import '../services/clipboard_service.dart';
 import '../services/connectivity_service.dart';
 import '../services/excerpt_intent_service.dart';
 import '../controllers/search_controller.dart'; // 导入搜索控制器
+import '../models/home_card_slot.dart';
 import '../models/note_tag.dart';
 import '../models/quote_model.dart';
+import '../widgets/app_empty_view.dart';
+import '../widgets/app_loading_view.dart';
+import '../widgets/app_snackbar.dart';
 import '../widgets/daily_quote_view.dart';
+import '../widgets/home/home_card_deck.dart';
+import '../widgets/home/home_memory_card.dart';
+import '../widgets/home/home_memory_reader.dart';
 import '../widgets/note_list_view.dart';
 import 'explore_page.dart';
 import 'release_notes_page.dart';
@@ -32,6 +41,7 @@ import '../services/smart_push_service.dart';
 import '../widgets/anniversary_animation_overlay.dart';
 import '../utils/anniversary_display_utils.dart';
 import '../utils/draft_restore_utils.dart';
+import '../utils/quote_text_extractor.dart';
 import 'home/home_card_actions.dart';
 import 'home/home_capture_actions.dart';
 import 'home/daily_prompt_panel.dart';
@@ -147,6 +157,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       GlobalKey<NoteListViewState>();
   final GlobalKey<DailyQuoteViewState> _dailyQuoteViewKey =
       GlobalKey<DailyQuoteViewState>();
+  final GlobalKey<HomeCardDeckState> _homeCardDeckKey =
+      GlobalKey<HomeCardDeckState>();
+  final ValueNotifier<HomeMemoryCandidate?> _activeMemoryNotifier =
+      ValueNotifier<HomeMemoryCandidate?>(null);
+  final ValueNotifier<String?> _invalidatedMemoryIdNotifier =
+      ValueNotifier<String?>(null);
 
   // 功能引导：每日一言的 Key
   final GlobalKey _dailyQuoteGuideKey = GlobalKey();
@@ -161,8 +177,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final GlobalKey _settingsTabGuideKey = GlobalKey(); // 功能引导：设置标签 Key（用于回收站引导）
   final GlobalKey<SettingsPageState> _settingsPageKey =
       GlobalKey<SettingsPageState>();
-  // 通知定位：监听 SmartPushService.pendingTargetNoteId
+  // 通知定位与首页回忆卡片同步依赖的服务引用
   SmartPushService? _smartPushService;
+  DatabaseService? _databaseService;
+  SettingsService? _settingsService;
+  LocationService? _locationService;
+  WeatherService? _weatherService;
+  late final HomeCardDeckController _deckController;
+  String? _lastDispatchedDeckLocation;
+  String? _lastDispatchedDeckWeather;
+  Map<String, double>? _cachedContentTypeScores;
+  bool _deckInitialized = false;
 
   late HomeCardActions _cardActions;
   late final HomeCaptureActions _captureActions;
@@ -197,6 +222,36 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    final databaseService = context.read<DatabaseService>();
+    final settingsService = context.read<SettingsService>();
+    final smartPushService = context.read<SmartPushService>();
+    final locationService = context.read<LocationService>();
+    final weatherService = context.read<WeatherService>();
+    _databaseService = databaseService;
+    _settingsService = settingsService;
+    _smartPushService = smartPushService;
+    _locationService = locationService;
+    _weatherService = weatherService;
+
+    _deckController = HomeCardDeckController(
+      selector: HomeMemorySelector(databaseService: databaseService),
+      isMemoryCardEnabled: () => settingsService.homeMemoryCardEnabled,
+      isDailyQuoteCardEnabled: () => settingsService.homeDailyQuoteCardEnabled,
+      filterSettingsProvider: () => smartPushService.settings,
+      contentTypeScoresProvider: () => _cachedContentTypeScores,
+      initialDatabaseMutationEpoch:
+          DatabaseService.tryGetDataMutationEpoch(databaseService) ?? 0,
+      onMemoryInvalidated: (removedId) {
+        _invalidatedMemoryIdNotifier.value = removedId;
+      },
+    )..addListener(_onDeckControllerChanged);
+    _activeMemoryNotifier.value = _deckController.activeMemory;
+
+    databaseService.addListener(_onDatabaseServiceChanged);
+    settingsService.addListener(_onSettingsServiceChanged);
+    locationService.addListener(_onEnvironmentServiceChanged);
+    weatherService.addListener(_onEnvironmentServiceChanged);
+
     final hasInitialTargetNote =
         widget.initialTargetNoteId?.isNotEmpty ?? false;
     final effectiveInitialPage =
@@ -231,6 +286,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       noteFoldKey: _noteFoldGuideKey,
       settingsTabKey: _settingsTabGuideKey,
       settingsPageKey: _settingsPageKey,
+      isDailyQuoteSlotActive: () =>
+          _deckController.activeSlotId == HomeCardSlotId.dailyQuote,
     );
     _refreshCoordinator = HomeRefreshCoordinator(
       context: context,
@@ -249,6 +306,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _pendingInitialDailyPromptLoad = false;
         await promptState.refreshPrompt(initialLoad: initialLoad);
       },
+      isMemorySlotActive: () =>
+          _deckController.activeSlotId == HomeCardSlotId.memory,
+      cycleNextMemory: () async {
+        await _deckController.cycleNextMemory();
+      },
+      initializeHomeDeck: _initializeHomeDeck,
+      onEnvironmentUpdated: _syncEnvironmentToDeck,
     );
     _targetNavigation = HomeTargetNavigation(
       initialTargetNoteId: widget.initialTargetNoteId,
@@ -289,6 +353,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // 注册 SmartPushService 通知定位监听（暖启动路径）
       if (mounted) {
         _subscribeToTags();
+        unawaited(_loadContentTypeScores());
         _smartPushService = Provider.of<SmartPushService>(
           context,
           listen: false,
@@ -365,8 +430,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _initialGuideTimer?.cancel();
     _resumeClipboardTimer?.cancel();
     _tagsSubscription?.cancel();
+    _databaseService?.removeListener(_onDatabaseServiceChanged);
+    _settingsService?.removeListener(_onSettingsServiceChanged);
+    _locationService?.removeListener(_onEnvironmentServiceChanged);
+    _weatherService?.removeListener(_onEnvironmentServiceChanged);
     _connectivityService?.removeListener(_onConnectivityChanged);
     _smartPushService?.removeListener(_onSmartPushServiceChanged);
+    _deckController
+      ..removeListener(_onDeckControllerChanged)
+      ..dispose();
+    _activeMemoryNotifier.dispose();
+    _invalidatedMemoryIdNotifier.dispose();
     _guideCoordinator.dispose();
     _targetNavigation.dispose();
     _noteSelectionModeNotifier.dispose();
@@ -375,6 +449,96 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ..removeListener(_onPageStateChanged)
       ..dispose();
     super.dispose();
+  }
+
+  void _onDeckControllerChanged() {
+    final activeMemory = _deckController.activeMemory;
+    if (_activeMemoryNotifier.value != activeMemory) {
+      _activeMemoryNotifier.value = activeMemory;
+    }
+  }
+
+  void _onDatabaseServiceChanged() {
+    final db = _databaseService;
+    if (!mounted || db == null) return;
+    final epoch = DatabaseService.tryGetDataMutationEpoch(db);
+    if (epoch == null) return;
+    unawaited(_deckController.syncWithDatabaseMutation(epoch));
+  }
+
+  void _onSettingsServiceChanged() {
+    if (!mounted) return;
+    _deckController.onSettingsChanged();
+    if (_pageController.currentIndex == 0 &&
+        _deckController.activeSlotId == HomeCardSlotId.dailyQuote) {
+      _guideCoordinator.onDailyQuoteSlotActivated();
+    }
+  }
+
+  String? _currentNormalizedLocation() {
+    final locSvc = _locationService;
+    if (locSvc == null) return null;
+    final raw = locSvc.getFormattedLocation().trim();
+    if (raw.isEmpty || LocationService.isNonDisplayMarker(raw)) {
+      return null;
+    }
+    return raw;
+  }
+
+  String? _currentNormalizedWeather() {
+    final weaSvc = _weatherService;
+    if (weaSvc == null) return null;
+    final raw = weaSvc.currentWeather?.trim();
+    if (raw == null || raw.isEmpty || raw == 'error' || raw == 'unknown') {
+      return null;
+    }
+    return raw;
+  }
+
+  Future<void> _initializeHomeDeck() async {
+    if (!mounted) return;
+    final location = _currentNormalizedLocation();
+    final weather = _currentNormalizedWeather();
+    _lastDispatchedDeckLocation = location;
+    _lastDispatchedDeckWeather = weather;
+    _deckInitialized = true;
+    await _deckController.initialize(
+      currentLocation: location,
+      currentWeather: weather,
+    );
+  }
+
+  Future<void> _syncEnvironmentToDeck() async {
+    if (!mounted || !_deckInitialized) return;
+    final location = _currentNormalizedLocation();
+    final weather = _currentNormalizedWeather();
+    if (location == _lastDispatchedDeckLocation &&
+        weather == _lastDispatchedDeckWeather) {
+      return;
+    }
+    _lastDispatchedDeckLocation = location;
+    _lastDispatchedDeckWeather = weather;
+    await _deckController.onEnvironmentUpdated(
+      currentLocation: location,
+      currentWeather: weather,
+    );
+  }
+
+  void _onEnvironmentServiceChanged() {
+    if (!mounted || !_deckInitialized) return;
+    unawaited(_syncEnvironmentToDeck());
+  }
+
+  Future<void> _loadContentTypeScores() async {
+    final service = _smartPushService;
+    if (service == null) return;
+    try {
+      final scores = await service.analytics.getContentTypeScores();
+      if (!mounted) return;
+      _cachedContentTypeScores = scores;
+    } catch (e) {
+      logDebug('读取智能推送内容偏好分数跳过: ${e.runtimeType}', source: 'HomePage');
+    }
   }
 
   void _onPageStateChanged() {
@@ -395,10 +559,146 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 响应 SmartPushService 的通知定位请求（暖启动路径，无页面重建）
   void _onSmartPushServiceChanged() {
     if (!mounted || _smartPushService == null) return;
+
+    final homeMemoryNoteId =
+        _smartPushService!.consumePendingHomeMemoryNoteId();
+    if (homeMemoryNoteId != null && homeMemoryNoteId.isNotEmpty) {
+      logDebug(
+        '收到通知首页往日回忆展示请求: $homeMemoryNoteId',
+        source: 'HomePage',
+      );
+      unawaited(_showNotificationHomeMemory(homeMemoryNoteId));
+      return;
+    }
+
+    if (_smartPushService!.consumePendingHomeDailyQuoteFocus()) {
+      logDebug('收到每日一言通知聚焦首页请求', source: 'HomePage');
+      _focusNotificationDailyQuote();
+      return;
+    }
+
     final noteId = _smartPushService!.consumePendingTargetNoteId();
     if (noteId == null || noteId.isEmpty) return;
     logDebug('收到通知定位请求（原地导航）: $noteId', source: 'HomePage');
     unawaited(_targetNavigation.acceptNotificationTarget(noteId));
+  }
+
+  Future<void> _showNotificationHomeMemory(String noteId) async {
+    final shown = await _deckController.showPinnedNotificationNote(noteId);
+    if (!mounted || !shown) return;
+    if (_noteSelectionModeNotifier.value) {
+      _noteListViewKey.currentState?.exitSelectionMode();
+    }
+    _pageController.selectPage(0);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _homeCardDeckKey.currentState?.animateToSlot(HomeCardSlotId.memory);
+    });
+  }
+
+  void _focusNotificationDailyQuote() {
+    if (_noteSelectionModeNotifier.value) {
+      _noteListViewKey.currentState?.exitSelectionMode();
+    }
+    _pageController.selectPage(0);
+    final shouldAnimate = !_deckController.isNotificationLocked &&
+        _deckController.activeSlotId != HomeCardSlotId.dailyQuote &&
+        _deckController.visibleSlots
+            .any((slot) => slot.id == HomeCardSlotId.dailyQuote);
+    if (shouldAnimate) {
+      _homeCardDeckKey.currentState?.animateToSlot(HomeCardSlotId.dailyQuote);
+    }
+    _deckController.focusDailyQuoteFromNotification();
+    if (_deckController.activeSlotId == HomeCardSlotId.dailyQuote) {
+      _guideCoordinator.onDailyQuoteSlotActivated();
+    }
+  }
+
+  void _handleDeckActiveSlotChanged(HomeCardSlotId slotId) {
+    if (!mounted) return;
+    if (slotId == HomeCardSlotId.dailyQuote) {
+      _guideCoordinator.onDailyQuoteSlotActivated();
+    }
+  }
+
+  Future<void> _copyMemoryQuote(Quote quote) async {
+    final l10n = AppLocalizations.of(context);
+    final text = QuoteTextExtractor.formatForCopy(quote);
+    if (text.isEmpty) return;
+
+    ClipboardService? clipboardService;
+    try {
+      clipboardService = context.read<ClipboardService>();
+    } catch (_) {
+      // 隔离测试环境未注入 ClipboardService 时降级跳过
+    }
+
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } catch (e) {
+      logDebug('复制往日回忆到剪贴板失败: ${e.runtimeType}', source: 'HomePage');
+      if (!mounted) return;
+      AppSnackBar.error(context, l10n.operationFailedSimple);
+      return;
+    }
+
+    clipboardService?.recordInternalCopy(text);
+    HapticFeedback.selectionClick();
+    AptabaseHelper.trackEvent('feature_used', {'action': 'home_memory_copy'});
+    if (!mounted) return;
+    AppSnackBar.success(context, l10n.copiedToClipboard);
+  }
+
+  void _openHomeMemoryReader(
+    HomeMemoryCandidate candidate, {
+    required Rect? sourceRect,
+    required bool showFavoriteButton,
+  }) {
+    AptabaseHelper.trackPageView('home_memory_reader');
+    if (candidate.quote.id != null &&
+        _invalidatedMemoryIdNotifier.value == candidate.quote.id) {
+      _invalidatedMemoryIdNotifier.value = null;
+    }
+    Quote latestQuote() {
+      final live = _activeMemoryNotifier.value;
+      if (live != null &&
+          candidate.quote.id != null &&
+          live.quote.id == candidate.quote.id) {
+        return live.quote;
+      }
+      return candidate.quote;
+    }
+
+    unawaited(
+      showHomeMemoryReader(
+        context: context,
+        candidate: candidate,
+        sourceRect: sourceRect,
+        liveCandidateListenable: _activeMemoryNotifier,
+        invalidatedNoteIdListenable: _invalidatedMemoryIdNotifier,
+        showFavoriteButton: showFavoriteButton,
+        onFavoriteTap: () => _handleFavoriteClick(latestQuote()),
+        onFavoriteLongPress: () => _handleLongPressFavorite(latestQuote()),
+        onEdit: () => _showEditQuoteDialog(latestQuote()),
+        onCopy: () => unawaited(_copyMemoryQuote(latestQuote())),
+        onLocateInNotes: () {
+          final id = latestQuote().id;
+          if (Navigator.of(context).canPop()) {
+            Navigator.of(context).pop();
+          }
+          if (id != null && id.isNotEmpty) {
+            _smartPushService?.requestNoteLocation(id);
+          }
+        },
+        onAskThoughter: () {
+          AptabaseHelper.trackEvent(
+            'feature_used',
+            {'action': 'home_memory_ask_thoughter'},
+          );
+          _showAIQuestionDialog(latestQuote());
+        },
+      ),
+    );
   }
 
   /// 网络状态变化回调：恢复联网时自动刷新位置和天气
@@ -994,30 +1294,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             // 一条，留白全跑到页面上，首页反而更空。撑满的版本把留白
                             // 收在卡片内部，一言居中，观感更稳。
                             Expanded(
-                              child: Container(
-                                key: _dailyQuoteGuideKey, // 功能引导 key
+                              child: ConstrainedBox(
                                 constraints: BoxConstraints(
                                   minHeight: screenHeight *
                                       (isVerySmallScreen
                                           ? 0.55
                                           : 0.50), // 极小屏幕调整比例
                                 ),
-                                child: RepaintBoundary(
-                                  child: DailyQuoteView(
-                                    key: _dailyQuoteViewKey,
-                                    onAddQuote: (
-                                      content,
-                                      author,
-                                      work,
-                                      hitokotoData,
-                                    ) =>
-                                        _showAddQuoteDialog(
-                                      prefilledContent: content,
-                                      prefilledAuthor: author,
-                                      prefilledWork: work,
-                                      hitokotoData: hitokotoData,
-                                    ),
-                                  ),
+                                child: Selector<SettingsService, bool>(
+                                  selector: (context, settings) =>
+                                      settings.showFavoriteButton,
+                                  builder: (context, showFavoriteButton, _) {
+                                    return HomeCardDeck(
+                                      key: _homeCardDeckKey,
+                                      controller: _deckController,
+                                      onActiveSlotChanged:
+                                          _handleDeckActiveSlotChanged,
+                                      slotBuilder: (context, slot, isActive) =>
+                                          _buildHomeCardSlot(
+                                        context,
+                                        slot: slot,
+                                        isActive: isActive,
+                                        showFavoriteButton: showFavoriteButton,
+                                      ),
+                                    );
+                                  },
                                 ),
                               ),
                             ),
@@ -1228,6 +1529,87 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildHomeCardSlot(
+    BuildContext context, {
+    required HomeCardSlotDescriptor slot,
+    required bool isActive,
+    required bool showFavoriteButton,
+  }) {
+    switch (slot.id) {
+      case HomeCardSlotId.memory:
+        final candidate = _deckController.activeMemory;
+        if (candidate == null) {
+          return _buildMemoryPlaceholderCard(
+            context,
+            isLoading: _deckController.isLoadingMemory,
+          );
+        }
+        return HomeMemoryCard(
+          candidate: candidate,
+          isActive: isActive,
+          showFavoriteButton: showFavoriteButton,
+          onTapCard: (sourceRect) => _openHomeMemoryReader(
+            candidate,
+            sourceRect: sourceRect,
+            showFavoriteButton: showFavoriteButton,
+          ),
+          onFavoriteTap: () => _handleFavoriteClick(candidate.quote),
+          onFavoriteLongPress: () => _handleLongPressFavorite(candidate.quote),
+        );
+      case HomeCardSlotId.dailyQuote:
+        return Container(
+          key: _dailyQuoteGuideKey,
+          child: RepaintBoundary(
+            child: DailyQuoteView(
+              key: _dailyQuoteViewKey,
+              embeddedInDeck: true,
+              onAddQuote: (
+                content,
+                author,
+                work,
+                hitokotoData,
+              ) =>
+                  _showAddQuoteDialog(
+                prefilledContent: content,
+                prefilledAuthor: author,
+                prefilledWork: work,
+                hitokotoData: hitokotoData,
+              ),
+            ),
+          ),
+        );
+    }
+  }
+
+  Widget _buildMemoryPlaceholderCard(
+    BuildContext context, {
+    required bool isLoading,
+  }) {
+    final theme = Theme.of(context);
+    final shapeTokens = AppShapeTokens.of(context);
+    final surfaceTokens = AppSurfaceTokens.of(context);
+    final l10n = AppLocalizations.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: surfaceTokens.card,
+        borderRadius: BorderRadius.circular(shapeTokens.cardRadius),
+        boxShadow: shapeTokens.restShadow,
+        border: Border.all(
+          color: shapeTokens.borderWidth > 0
+              ? theme.colorScheme.outlineVariant
+              : theme.colorScheme.outline.withValues(alpha: 0.10),
+          width: shapeTokens.borderWidth > 0 ? shapeTokens.borderWidth : 1,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: isLoading
+            ? const AppLoadingView()
+            : AppEmptyView(text: l10n.noNotesFound),
       ),
     );
   }

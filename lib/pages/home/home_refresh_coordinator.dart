@@ -20,12 +20,20 @@ class HomeRefreshCoordinator {
     required this.isMounted,
     required this.refreshQuote,
     required this.refreshPrompt,
+    this.isMemorySlotActive,
+    this.cycleNextMemory,
+    this.initializeHomeDeck,
+    this.onEnvironmentUpdated,
   });
 
   final BuildContext context;
   final bool Function() isMounted;
   final Future<void> Function() refreshQuote;
   final HomePromptRefresh refreshPrompt;
+  final bool Function()? isMemorySlotActive;
+  final Future<void> Function()? cycleNextMemory;
+  final Future<void> Function()? initializeHomeDeck;
+  final Future<void> Function()? onEnvironmentUpdated;
 
   static const Duration _initWeatherTimeout = Duration(seconds: 10);
   static const Duration _initEnvironmentPromptBudget =
@@ -38,6 +46,12 @@ class HomeRefreshCoordinator {
 
   Future<void> refresh() async {
     try {
+      if ((isMemorySlotActive?.call() ?? false) && cycleNextMemory != null) {
+        logDebug('当前激活槽位为往日回忆，执行轻量切换下一条回忆...');
+        await cycleNextMemory!();
+        return;
+      }
+
       logDebug('开始刷新：并发更新环境上下文与每日一言...');
       Future<void>? quoteFuture;
       Future<void> triggerQuote() {
@@ -76,6 +90,13 @@ class HomeRefreshCoordinator {
         triggerQuote(),
         refreshPrompt(initialLoad: false),
       ]);
+      if (_active && onEnvironmentUpdated != null) {
+        unawaited(
+          onEnvironmentUpdated!().catchError((Object error) {
+            logDebug('刷新后同步环境上下文至首页卡片组失败: $error');
+          }),
+        );
+      }
       logDebug('刷新完成');
     } catch (error) {
       logDebug('刷新失败: $error');
@@ -89,9 +110,24 @@ class HomeRefreshCoordinator {
 
   Future<void> initialize() async {
     try {
-      logDebug('开始初始化位置和天气服务...');
+      logDebug('开始初始化首页卡片组与位置天气服务...');
+      // 本地回忆快通道与定位天气并行启动，零 GPS 等待阻塞。
+      if (initializeHomeDeck != null) {
+        unawaited(
+          initializeHomeDeck!().catchError((Object error) {
+            logDebug('初始化首页卡片组失败: $error');
+          }),
+        );
+      }
       await _initializeEnvironment();
       if (!_active) return;
+      if (onEnvironmentUpdated != null) {
+        unawaited(
+          onEnvironmentUpdated!().catchError((Object error) {
+            logDebug('环境初始化后同步首页卡片组失败: $error');
+          }),
+        );
+      }
       logDebug('位置和天气服务初始化完成，开始获取每日提示...');
       await refreshPrompt(initialLoad: true);
     } catch (error) {

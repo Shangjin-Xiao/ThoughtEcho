@@ -18,7 +18,14 @@ class DailyQuoteView extends StatefulWidget {
   // 修改接口，增加hitokotoData参数，以便传递完整的一言数据
   final Function(String, String?, String?, Map<String, dynamic>) onAddQuote;
 
-  const DailyQuoteView({super.key, required this.onAddQuote});
+  /// 当嵌入在 `HomeCardDeck` 内时为 true：外边距由卡片组统一管理，避免双层留白。
+  final bool embeddedInDeck;
+
+  const DailyQuoteView({
+    super.key,
+    required this.onAddQuote,
+    this.embeddedInDeck = false,
+  });
 
   @override
   DailyQuoteViewState createState() => DailyQuoteViewState();
@@ -324,12 +331,14 @@ class DailyQuoteViewState extends State<DailyQuoteView> {
       // 垂直方向同样收紧：这块区域本来就是 `Expanded` 撑满的，留白该收在卡片
       // **内部**（`SlidingCard` 的 cardPadding），而不是让卡片先缩小一圈、
       // 再在外面留一圈空。
-      margin: EdgeInsets.fromLTRB(
-        screenWidth > 600 ? 16.0 : (isVerySmallScreen ? 8.0 : 12.0),
-        isVerySmallScreen ? 4.0 : 8.0,
-        screenWidth > 600 ? 16.0 : (isVerySmallScreen ? 8.0 : 12.0),
-        isVerySmallScreen ? 4.0 : 8.0,
-      ),
+      margin: widget.embeddedInDeck
+          ? EdgeInsets.zero
+          : EdgeInsets.fromLTRB(
+              screenWidth > 600 ? 16.0 : (isVerySmallScreen ? 8.0 : 12.0),
+              isVerySmallScreen ? 4.0 : 8.0,
+              screenWidth > 600 ? 16.0 : (isVerySmallScreen ? 8.0 : 12.0),
+              isVerySmallScreen ? 4.0 : 8.0,
+            ),
       child: SlidingCard(
         // 单击整个卡片区域复制内容
         onTap: () {

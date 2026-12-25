@@ -133,6 +133,15 @@ class _PreferencesDetailPageState extends State<PreferencesDetailPage> {
 
             const SizedBox(height: 24),
 
+            // 首页卡片（可扩展列表，后续新增卡片直接追加条目）
+            _buildHomeCardsSection(
+              context,
+              settings: settings,
+              l10n: l10n,
+            ),
+
+            const SizedBox(height: 24),
+
             // 常用偏好
             _buildSectionHeader(
               context,
@@ -484,6 +493,117 @@ class _PreferencesDetailPageState extends State<PreferencesDetailPage> {
       if (context.mounted) {
         AppSnackBar.error(context, l10n.biometricAuthFailed);
       }
+    }
+  }
+
+  Widget _buildHomeCardsSection(
+    BuildContext context, {
+    required SettingsService settings,
+    required AppLocalizations l10n,
+  }) {
+    final theme = Theme.of(context);
+    final shapeTokens = AppShapeTokens.of(context);
+    final colorScheme = theme.colorScheme;
+
+    final cardEntries = <({
+      String title,
+      String subtitle,
+      IconData icon,
+      bool value,
+      Future<bool> Function(bool enabled) onToggle,
+    })>[
+      (
+        title: l10n.homeMemoryCardTitle,
+        subtitle: l10n.homeMemoryCardDesc,
+        icon: Icons.history_edu_outlined,
+        value: settings.homeMemoryCardEnabled,
+        onToggle: settings.setHomeMemoryCardEnabled,
+      ),
+      (
+        title: l10n.homeDailyQuoteCardTitle,
+        subtitle: l10n.homeDailyQuoteCardDesc,
+        icon: Icons.format_quote_outlined,
+        value: settings.homeDailyQuoteCardEnabled,
+        onToggle: settings.setHomeDailyQuoteCardEnabled,
+      ),
+    ];
+
+    final children = <Widget>[];
+    for (var i = 0; i < cardEntries.length; i++) {
+      final entry = cardEntries[i];
+      if (i > 0) {
+        children.add(_buildDivider());
+      }
+      children.add(
+        SwitchListTile(
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+          secondary: Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: entry.value
+                  ? colorScheme.primaryContainer
+                  : colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(shapeTokens.buttonRadius),
+            ),
+            child: Icon(
+              entry.icon,
+              color: entry.value
+                  ? colorScheme.onPrimaryContainer
+                  : colorScheme.onSurfaceVariant,
+              size: 20,
+            ),
+          ),
+          title: Text(
+            entry.title,
+            style: theme.textTheme.titleSmall,
+          ),
+          subtitle: Text(
+            entry.subtitle,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colorScheme.onSurfaceVariant,
+            ),
+          ),
+          value: entry.value,
+          onChanged: (enabled) => _handleHomeCardToggle(
+            context,
+            enabled: enabled,
+            onToggle: entry.onToggle,
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildSectionHeader(
+          context,
+          l10n.homeCardsSectionTitle,
+          Icons.view_carousel_outlined,
+        ),
+        const SizedBox(height: 4),
+        Text(
+          l10n.homeCardsSectionSubtitle,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 12),
+        _buildPreferenceCard(context, children: children),
+      ],
+    );
+  }
+
+  Future<void> _handleHomeCardToggle(
+    BuildContext context, {
+    required bool enabled,
+    required Future<bool> Function(bool enabled) onToggle,
+  }) async {
+    final l10n = AppLocalizations.of(context);
+    final updated = await onToggle(enabled);
+    if (!updated && context.mounted) {
+      AppSnackBar.warning(context, l10n.homeCardsAtLeastOneRequired);
     }
   }
 

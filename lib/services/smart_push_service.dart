@@ -143,10 +143,9 @@ class SmartPushService extends ChangeNotifier {
   /// 获取分析器实例
   SmartPushAnalytics get analytics => _analytics;
 
-  /// 通知点击后待定位的笔记 ID（一次性消费）
+  /// 待在记录页（Tab 1）滚动定位的笔记 ID（一次性消费）
   ///
-  /// 当 App 已在前台时，[_navigateToNoteList] 不再 push 新页面，
-  /// 而是通过此字段 + [notifyListeners] 通知 [HomePage] 原地定位。
+  /// 由 [requestNoteLocation] 写入，并通过 [notifyListeners] 通知 [HomePage] 原地定位。
   String? _pendingTargetNoteId;
   String? get pendingTargetNoteId => _pendingTargetNoteId;
 
@@ -169,6 +168,37 @@ class SmartPushService extends ChangeNotifier {
       // 不调用 notifyListeners，避免 HomeState 因 null 再次响应
     }
     return id;
+  }
+
+  /// 智能推送通知点击后待在首页（Tab 0）往日回忆卡片展示的笔记 ID（一次性消费）
+  String? _pendingHomeMemoryNoteId;
+  String? get pendingHomeMemoryNoteId => _pendingHomeMemoryNoteId;
+
+  /// 请求在首页（Tab 0）往日回忆卡片展示指定笔记。
+  void requestHomeMemoryDisplay(String noteId) {
+    if (noteId.isEmpty) return;
+    _pendingHomeMemoryNoteId = noteId;
+    notifyListenersFromParts();
+  }
+
+  /// 消费并清除待在首页展示的往日回忆笔记 ID。
+  String? consumePendingHomeMemoryNoteId() {
+    final id = _pendingHomeMemoryNoteId;
+    if (id != null) {
+      _pendingHomeMemoryNoteId = null;
+    }
+    return id;
+  }
+
+  /// 每日一言通知点击后请求首页（Tab 0）聚焦每日一言卡片（一次性消费）
+  bool _pendingHomeDailyQuoteFocus = false;
+  bool get pendingHomeDailyQuoteFocus => _pendingHomeDailyQuoteFocus;
+
+  /// 消费并清除首页每日一言卡片聚焦请求。
+  bool consumePendingHomeDailyQuoteFocus() {
+    final pending = _pendingHomeDailyQuoteFocus;
+    _pendingHomeDailyQuoteFocus = false;
+    return pending;
   }
 
   bool _isInitialized = false;

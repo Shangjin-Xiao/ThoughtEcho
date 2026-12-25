@@ -5299,5 +5299,55 @@
   "thoughterOnboardingDreamingTitle": "Auto-Organize Memory",
   "thoughterOnboardingDreamingBody": "Automatically refines and distills your long-term profile at appropriate moments to keep memory concise and relevant.",
   "thoughterOnboardingDreamingNote": "This feature is still experimental and runs when Long-Term Memory is enabled. Toggle it anytime as you prefer.",
-  "thoughterOnboardingDreamingRequiresMemory": "Requires Long-Term Memory to be enabled first."
+  "thoughterOnboardingDreamingRequiresMemory": "Requires Long-Term Memory to be enabled first.",
+  "homeCardsSectionTitle": "Home Cards",
+  "homeCardsSectionSubtitle": "Choose which cards appear in the home swipe deck",
+  "homeMemoryCardTitle": "Past Memories",
+  "homeMemoryCardDesc": "Revisit On This Day, past places, and memories right on Home",
+  "homeDailyQuoteCardTitle": "Daily Quote",
+  "homeDailyQuoteCardDesc": "Show a daily quote from online providers or local notes",
+  "homeCardsAtLeastOneRequired": "At least one home card must remain enabled",
+  "homeMemoryEyebrowYearAgo": "On This Day",
+  "homeMemoryEyebrowYearsAgo": "{years} Years Ago Today",
+  "@homeMemoryEyebrowYearsAgo": {
+    "placeholders": {
+      "years": {
+        "type": "int"
+      }
+    }
+  },
+  "homeMemoryEyebrowMonthAgo": "Monthly Throwback",
+  "homeMemoryEyebrowWeekAgo": "A Week Ago",
+  "homeMemoryEyebrowRevisitPlace": "Revisit Place",
+  "homeMemoryEyebrowSameWeather": "Same Weather",
+  "homeMemoryEyebrowSameTime": "This Time Before",
+  "homeMemoryEyebrowRandom": "Past Note",
+  "homeMemoryEyebrowPushed": "Memory Push",
+  "homeMemoryTapToReadMore": "Tap to read full note",
+  "homeMemoryMediaCount": "+{count} more",
+  "@homeMemoryMediaCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "homeMemoryRevisitCue": "Revisit · {place} · View",
+  "@homeMemoryRevisitCue": {
+    "placeholders": {
+      "place": {
+        "type": "String"
+      }
+    }
+  },
+  "homeMemoryRevisitCueGeneric": "Revisit Place · Memory found · View",
+  "homeMemoryActionLocate": "View in Notes",
+  "homeMemoryActionAskThoughter": "Ask Thoughter",
+  "homeMemoryActionCopy": "Copy",
+  "homeMemoryActionEdit": "Edit",
+  "homeMemoryActionNext": "Next Memory",
+  "homeMemoryDismissCue": "Dismiss cue",
+  "homeCardPrevSemantics": "Previous card",
+  "homeCardNextSemantics": "Next card",
+  "homeMemoryFavoriteSemantics": "Favorite memory"
 }

@@ -24,6 +24,7 @@ class HomeGuideCoordinator {
     required this.noteFoldKey,
     required this.settingsTabKey,
     required this.settingsPageKey,
+    this.isDailyQuoteSlotActive,
   });
 
   final BuildContext context;
@@ -37,6 +38,7 @@ class HomeGuideCoordinator {
   final GlobalKey noteFoldKey;
   final GlobalKey settingsTabKey;
   final GlobalKey<SettingsPageState> settingsPageKey;
+  final bool Function()? isDailyQuoteSlotActive;
 
   bool _homePending = false;
   bool _notePending = false;
@@ -50,6 +52,7 @@ class HomeGuideCoordinator {
   final GuideQuota _quota = GuideQuota();
 
   bool get _active => !_disposed && isMounted() && context.mounted;
+  bool get _isDailyQuoteActive => isDailyQuoteSlotActive?.call() ?? true;
 
   void triggerForCurrentPage() {
     final page = currentPage();
@@ -63,6 +66,11 @@ class HomeGuideCoordinator {
       case 3:
         _scheduleSettingsGuide();
     }
+  }
+
+  void onDailyQuoteSlotActivated() {
+    if (!_active || currentPage() != 0 || !_isDailyQuoteActive) return;
+    _scheduleHomeGuide();
   }
 
   void onNoteTargetsReady({required VoidCallback onConsumeTarget}) {
@@ -103,12 +111,13 @@ class HomeGuideCoordinator {
   void _scheduleHomeGuide() {
     if (!_quota.isAvailable ||
         _homePending ||
+        !_isDailyQuoteActive ||
         FeatureGuideHelper.hasShown(context, 'homepage_daily_quote')) {
       return;
     }
     _homePending = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!_active || currentPage() != 0) {
+      if (!_active || currentPage() != 0 || !_isDailyQuoteActive) {
         _homePending = false;
         return;
       }
@@ -116,7 +125,7 @@ class HomeGuideCoordinator {
         context: context,
         guideId: 'homepage_daily_quote',
         targetKey: dailyQuoteKey,
-        shouldShow: () => _active && currentPage() == 0,
+        shouldShow: () => _active && currentPage() == 0 && _isDailyQuoteActive,
       );
       if (shown) _quota.consume();
       _homePending = false;

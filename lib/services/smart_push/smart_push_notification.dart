@@ -351,16 +351,16 @@ extension SmartPushNotification on SmartPushService {
     final routeTarget = parsed.routeTarget;
     final notificationId = parsed.notificationId;
 
-    // 处理打开特定笔记的逻辑
+    // 处理打开特定笔记的逻辑（路由至首页 Tab 0 往日回忆卡片，不占用 Tab 1 pendingTargetNoteId）
     if (noteId != null && noteId.isNotEmpty) {
       ClipboardService.suppressNextCheckForNotificationNavigation();
       try {
-        await _navigateToNoteList(noteId, routeTarget: routeTarget);
+        await _navigateToHomeMemory(noteId, routeTarget: routeTarget);
       } catch (e) {
         AppLogger.e('通知导航失败', error: e);
       }
     } else if (contentType == 'dailyQuote') {
-      // 每日一言：仅标记首页展示，不直接弹出添加弹窗
+      // 每日一言：标记首页展示并请求切回 Tab 0 聚焦每日一言卡片
       try {
         await _navigateToDailyQuote(
           notificationId: notificationId,
@@ -372,8 +372,8 @@ extension SmartPushNotification on SmartPushService {
     }
   }
 
-  /// 导航到记录页并定位到特定笔记
-  Future<void> _navigateToNoteList(
+  /// 导航回首页并请求在 Tab 0 往日回忆卡片展示特定笔记。
+  Future<void> _navigateToHomeMemory(
     String noteId, {
     String? routeTarget,
   }) async {
@@ -384,9 +384,9 @@ extension SmartPushNotification on SmartPushService {
         return;
       }
 
-      // 检查笔记是否被隐藏（隐藏笔记在列表视图中不可见，无法滚动定位）
+      // 检查笔记是否被隐藏（隐藏笔记不应在首页回忆卡片中展示）
       if (await _databaseService.isQuoteHidden(noteId)) {
-        AppLogger.d('通知导航已取消：笔记已隐藏，无法在列表中定位 $noteId');
+        AppLogger.d('通知导航已取消：笔记已隐藏，无法在首页回忆展示 $noteId');
         return;
       }
 
@@ -399,25 +399,26 @@ extension SmartPushNotification on SmartPushService {
         retryCount++;
       }
 
-      if (navigatorKey.currentState == null) {
+      final navigatorState = navigatorKey.currentState;
+      if (navigatorState == null) {
         AppLogger.w('通知导航失败：navigatorKey.currentState 在多次重试后仍为空');
         return;
       }
 
-      // ── 暖启动（App 已在前台）：通过 pendingTargetNoteId 通知现有 HomePage
-      // 原地切 tab + 定位，避免 pushAndRemoveUntil 销毁重建造成白屏闪烁。
-      // ── 冷启动路径：navigator 刚就绪，路由栈仍是 MaterialApp 的初始路由，
-      // 此时 canPop() == false 且路由栈仅有一个根 HomePage，
-      // 直接设置 pendingTargetNoteId 即可，HomePage 的 initState 会响应。
-      _pendingTargetNoteId = noteId;
-      notifyListenersFromParts();
-      AppLogger.i('已通过 pendingTargetNoteId 触发笔记定位: $noteId ($routeTarget)');
+      if (navigatorState.canPop()) {
+        navigatorState.popUntil((route) => route.isFirst);
+      }
+
+      requestHomeMemoryDisplay(noteId);
+      AppLogger.i(
+        '已通过 pendingHomeMemoryNoteId 触发首页往日回忆展示: $noteId ($routeTarget)',
+      );
     } catch (e) {
       AppLogger.e('执行通知导航逻辑出错', error: e);
     }
   }
 
-  /// 标记每日一言通知点击后的首页展示内容（一次性消费）。
+  /// 标记每日一言通知点击后的首页展示内容（一次性消费）并请求聚焦 Tab 0 每日一言卡片。
   Future<void> _navigateToDailyQuote({
     int? notificationId,
     int? scheduledEpochMs,
@@ -476,6 +477,11 @@ extension SmartPushNotification on SmartPushService {
         SmartPushService._pendingHomeDailyQuoteKey,
         json.encode(hitokotoData),
       );
+      final navigatorState = navigatorKey.currentState;
+      if (navigatorState != null && navigatorState.canPop()) {
+        navigatorState.popUntil((route) => route.isFirst);
+      }
+      _pendingHomeDailyQuoteFocus = true;
       notifyListenersFromParts();
       AppLogger.i('已标记每日一言通知内容用于首页展示');
     } catch (e) {

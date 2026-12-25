@@ -726,6 +726,40 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
+  // 首页卡片开关（至少保留一张开启）
+  bool get homeMemoryCardEnabled => _appSettings.homeMemoryCardEnabled;
+  bool get homeDailyQuoteCardEnabled => _appSettings.homeDailyQuoteCardEnabled;
+
+  Future<bool> setHomeMemoryCardEnabled(bool enabled) async {
+    if (!enabled && !_appSettings.homeDailyQuoteCardEnabled) {
+      return false;
+    }
+    _appSettings = _appSettings.copyWith(homeMemoryCardEnabled: enabled);
+    await _mmkv.setString(_appSettingsKey, json.encode(_appSettings.toJson()));
+    AptabaseHelper.trackEvent('feature_used', {
+      'action': 'toggle_setting',
+      'setting': 'home_memory_card',
+      'enabled': enabled,
+    });
+    notifyListeners();
+    return true;
+  }
+
+  Future<bool> setHomeDailyQuoteCardEnabled(bool enabled) async {
+    if (!enabled && !_appSettings.homeMemoryCardEnabled) {
+      return false;
+    }
+    _appSettings = _appSettings.copyWith(homeDailyQuoteCardEnabled: enabled);
+    await _mmkv.setString(_appSettingsKey, json.encode(_appSettings.toJson()));
+    AptabaseHelper.trackEvent('feature_used', {
+      'action': 'toggle_setting',
+      'setting': 'home_daily_quote_card',
+      'enabled': enabled,
+    });
+    notifyListeners();
+    return true;
+  }
+
   Future<void> _notifyDailyQuoteSourceChanged() async {
     try {
       await _mmkv.remove('smart_push_last_daily_quote');

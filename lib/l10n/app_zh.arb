@@ -5284,5 +5284,55 @@
   "thoughterOnboardingDreamingTitle": "自动整理记忆",
   "thoughterOnboardingDreamingBody": "在合适的时机自动归纳与提炼你的长期画像，让记忆保持精炼、减少冗余。",
   "thoughterOnboardingDreamingNote": "该功能仍处于实验阶段，在长期记忆开启时生效，可按需随时开关。",
-  "thoughterOnboardingDreamingRequiresMemory": "需先开启长期记忆后才会生效。"
+  "thoughterOnboardingDreamingRequiresMemory": "需先开启长期记忆后才会生效。",
+  "homeCardsSectionTitle": "首页卡片",
+  "homeCardsSectionSubtitle": "管理首页顶部可滑动切换的卡片",
+  "homeMemoryCardTitle": "往日回忆",
+  "homeMemoryCardDesc": "复用智能推送逻辑，在首页重温去年今日、故地重游等过往记录",
+  "homeDailyQuoteCardTitle": "每日一言",
+  "homeDailyQuoteCardDesc": "展示来自在线或本地的每日一句灵感语录",
+  "homeCardsAtLeastOneRequired": "首页至少需要保留一张卡片开启",
+  "homeMemoryEyebrowYearAgo": "去年今日",
+  "homeMemoryEyebrowYearsAgo": "{years}年前的今天",
+  "@homeMemoryEyebrowYearsAgo": {
+    "placeholders": {
+      "years": {
+        "type": "int"
+      }
+    }
+  },
+  "homeMemoryEyebrowMonthAgo": "往月今日",
+  "homeMemoryEyebrowWeekAgo": "上周今日",
+  "homeMemoryEyebrowRevisitPlace": "故地重游",
+  "homeMemoryEyebrowSameWeather": "同样天气",
+  "homeMemoryEyebrowSameTime": "往日此时",
+  "homeMemoryEyebrowRandom": "往日随记",
+  "homeMemoryEyebrowPushed": "回忆推送",
+  "homeMemoryTapToReadMore": "轻触阅读全文",
+  "homeMemoryMediaCount": "+{count} 媒体",
+  "@homeMemoryMediaCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "homeMemoryRevisitCue": "故地重游 · {place} · 去看看",
+  "@homeMemoryRevisitCue": {
+    "placeholders": {
+      "place": {
+        "type": "String"
+      }
+    }
+  },
+  "homeMemoryRevisitCueGeneric": "故地重游 · 发现往日记录 · 去看看",
+  "homeMemoryActionLocate": "定位到笔记",
+  "homeMemoryActionAskThoughter": "问 Thoughter",
+  "homeMemoryActionCopy": "复制",
+  "homeMemoryActionEdit": "编辑",
+  "homeMemoryActionNext": "换一条",
+  "homeMemoryDismissCue": "关闭提示",
+  "homeCardPrevSemantics": "上一张卡片",
+  "homeCardNextSemantics": "下一张卡片",
+  "homeMemoryFavoriteSemantics": "珍藏回忆"
 }

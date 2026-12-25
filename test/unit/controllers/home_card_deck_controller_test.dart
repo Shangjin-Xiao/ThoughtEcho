@@ -1,0 +1,812 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:thoughtecho/controllers/home_card_deck_controller.dart';
+import 'package:thoughtecho/models/home_card_slot.dart';
+import 'package:thoughtecho/models/quote_model.dart';
+import 'package:thoughtecho/services/home_memory_selector.dart';
+import 'package:thoughtecho/utils/aptabase_helper.dart';
+
+class _FakeMemoryStore {
+  final Map<String, Quote> fullQuotes = <String, Quote>{};
+  final Set<String> hiddenIds = <String>{};
+  int getByIdCalls = 0;
+
+  void put(Quote quote, {bool hidden = false}) {
+    final id = quote.id!;
+    fullQuotes[id] = quote;
+    if (hidden) {
+      hiddenIds.add(id);
+    } else {
+      hiddenIds.remove(id);
+    }
+  }
+
+  /// 模拟 `getQuotesForSmartPush` 轻量查询：排除隐藏和已删除，且不带 `deltaContent`。
+  Future<List<Quote>> loadLightweight({int limit = 5000}) async {
+    return fullQuotes.values
+        .where((q) => !q.isDeleted && !hiddenIds.contains(q.id))
+        .map(
+          (q) => Quote(
+            id: q.id,
+            content: q.content,
+            date: q.date,
+            tagIds: q.tagIds,
+            location: q.location,
+            poiName: q.poiName,
+            weather: q.weather,
+            favoriteCount: q.favoriteCount,
+            isDeleted: q.isDeleted,
+            lastModified: q.lastModified,
+            deltaContent: null,
+          ),
+        )
+        .take(limit)
+        .toList();
+  }
+
+  Future<Quote?> loadById(String id) async {
+    getByIdCalls++;
+    final q = fullQuotes[id];
+    if (q == null || q.isDeleted) return null;
+    return q;
+  }
+
+  Future<bool> isHidden(String id) async => hiddenIds.contains(id);
+}
+
+Quote _quote({
+  required String id,
+  required DateTime date,
+  String content = '这是一条用于测试首页卡片组控制器的中等长度笔记内容。',
+  String? location,
+  String? poiName,
+  String? weather,
+  int favoriteCount = 0,
+  bool isDeleted = false,
+  String? deltaContent,
+}) {
+  return Quote(
+    id: id,
+    content: content,
+    date: date.toIso8601String(),
+    location: location,
+    poiName: poiName,
+    weather: weather,
+    favoriteCount: favoriteCount,
+    isDeleted: isDeleted,
+    deltaContent: deltaContent ?? '[{"insert":"$content\\n"}]',
+  );
+}
+
+void main() {
+  final now = DateTime(2026, 6, 15, 14, 30);
+
+  tearDown(() {
+    AptabaseHelper.onTrackEventForTesting = null;
+  });
+
+  HomeCardDeckController buildController(
+    _FakeMemoryStore store, {
+    bool Function()? isMemoryEnabled,
+    bool Function()? isDailyQuoteEnabled,
+    int initialEpoch = 0,
+  }) {
+    final selector = HomeMemorySelector(
+      loadQuotes: store.loadLightweight,
+      loadQuoteById: store.loadById,
+      isQuoteHidden: store.isHidden,
+      nowProvider: () => now,
+      random: Random(42),
+    );
+    return HomeCardDeckController(
+      selector: selector,
+      isMemoryCardEnabled: isMemoryEnabled ?? () => true,
+      isDailyQuoteCardEnabled: isDailyQuoteEnabled ?? () => true,
+      nowProvider: () => now,
+      initialDatabaseMutationEpoch: initialEpoch,
+    );
+  }
+
+  group('Initialization, slot priority, and nudge peek', () {
+    test(
+      'promotes yearAgoToday memory to index 0, hydrates deltaContent, and sets shouldPlayNudgePeek once',
+      () async {
+        final store = _FakeMemoryStore()
+          ..put(
+            _quote(
+              id: 'year-1',
+              date: DateTime(2025, 6, 15, 10, 0),
+              deltaContent: '[{"insert":"去年今日完整富文本\\n"}]',
+            ),
+          );
+
+        final controller = buildController(store);
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+
+        expect(controller.isLoadingMemory, isFalse);
+        expect(controller.visibleSlots.map((s) => s.id).toList(), [
+          HomeCardSlotId.memory,
+          HomeCardSlotId.dailyQuote,
+        ]);
+        expect(controller.activeSlotId, HomeCardSlotId.memory);
+        expect(controller.activeIndex, 0);
+        expect(controller.activeMemory?.quote.id, 'year-1');
+        expect(
+          controller.activeMemory?.quote.deltaContent,
+          '[{"insert":"去年今日完整富文本\\n"}]',
+        );
+        expect(controller.shouldPlayNudgePeek, isTrue);
+
+        controller.markNudgePeekPlayed();
+        expect(controller.shouldPlayNudgePeek, isFalse);
+
+        // 同一会话内再次初始化不再重复触发轻推提示
+        await controller.initialize();
+        expect(controller.shouldPlayNudgePeek, isFalse);
+      },
+    );
+
+    test(
+      'keeps dailyQuote at index 0 when top memory is weekAgoToday (55 < 64)',
+      () async {
+        final store = _FakeMemoryStore()
+          ..put(
+            _quote(
+              id: 'week-1',
+              date: DateTime(2026, 6, 8, 10, 0),
+            ),
+          );
+
+        final controller = buildController(store);
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+
+        expect(controller.visibleSlots.map((s) => s.id).toList(), [
+          HomeCardSlotId.dailyQuote,
+          HomeCardSlotId.memory,
+        ]);
+        expect(controller.activeSlotId, HomeCardSlotId.dailyQuote);
+        expect(controller.activeIndex, 0);
+        expect(controller.shouldPlayNudgePeek, isFalse);
+      },
+    );
+
+    test(
+      'omits memory slot on zero notes when dailyQuote is enabled, keeps memory slot when dailyQuote is disabled',
+      () async {
+        final emptyStore = _FakeMemoryStore();
+        var dailyQuoteEnabled = true;
+        final controller = buildController(
+          emptyStore,
+          isDailyQuoteEnabled: () => dailyQuoteEnabled,
+        );
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        expect(controller.activeMemory, isNull);
+        expect(controller.visibleSlots.map((s) => s.id).toList(), [
+          HomeCardSlotId.dailyQuote,
+        ]);
+        expect(controller.activeSlotId, HomeCardSlotId.dailyQuote);
+
+        dailyQuoteEnabled = false;
+        controller.onSettingsChanged();
+        expect(controller.visibleSlots.map((s) => s.id).toList(), [
+          HomeCardSlotId.memory,
+        ]);
+        expect(controller.activeSlotId, HomeCardSlotId.memory);
+        expect(controller.activeMemory, isNull);
+      },
+    );
+  });
+
+  group('Async environment updates and location cue', () {
+    _FakeMemoryStore buildStoreWithRareLocation() {
+      final store = _FakeMemoryStore();
+      for (var i = 0; i < 20; i++) {
+        store.put(
+          _quote(
+            id: 'base-$i',
+            date: DateTime(2026, 3 + (i ~/ 10), 1 + (i % 10), 9, 0),
+            location: '示例省,示例市,常驻区',
+          ),
+        );
+      }
+      store.put(
+        _quote(
+          id: 'week-1',
+          date: DateTime(2026, 6, 8, 9, 0),
+          location: '示例省,示例市,常驻区',
+        ),
+      );
+      store.put(
+        _quote(
+          id: 'rare-loc-1',
+          date: now.subtract(const Duration(days: 45)),
+          location: '示例省,示例市,远行区',
+          poiName: 'MockPOI',
+          deltaContent: '[{"insert":"故地重游完整富文本\\n"}]',
+        ),
+      );
+      return store;
+    }
+
+    test(
+      'surfaces non-preemptive pendingLocationCue when reading dailyQuote, and acceptLocationCue switches + tracks event',
+      () async {
+        final trackedEvents = <(String, Map<String, Object>?)>[];
+        AptabaseHelper.onTrackEventForTesting = (event, props) {
+          trackedEvents.add((event, props));
+        };
+
+        final store = buildStoreWithRareLocation();
+        final controller = buildController(store);
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        expect(controller.activeSlotId, HomeCardSlotId.dailyQuote);
+        expect(controller.activeMemory?.quote.id, 'week-1');
+
+        await controller.onEnvironmentUpdated(
+          currentLocation: '示例省,示例市,远行区',
+        );
+
+        // 不强行切走正在阅读的每日一言，而是产出待确认提示条
+        expect(controller.activeSlotId, HomeCardSlotId.dailyQuote);
+        expect(controller.activeMemory?.quote.id, 'week-1');
+        expect(controller.pendingLocationCue, isNotNull);
+        expect(controller.pendingLocationCue!.candidate.quote.id, 'rare-loc-1');
+        expect(
+          controller.pendingLocationCue!.candidate.quote.deltaContent,
+          '[{"insert":"故地重游完整富文本\\n"}]',
+        );
+        expect(controller.pendingLocationCue!.placeLabel, 'MockPOI');
+
+        controller.acceptLocationCue();
+
+        expect(controller.pendingLocationCue, isNull);
+        expect(controller.activeSlotId, HomeCardSlotId.memory);
+        expect(controller.activeMemory?.quote.id, 'rare-loc-1');
+        expect(controller.visibleSlots.first.id, HomeCardSlotId.memory);
+        expect(trackedEvents, hasLength(1));
+        expect(trackedEvents.single.$1, 'feature_used');
+        expect(
+          trackedEvents.single.$2,
+          equals(<String, Object>{'action': 'home_memory_revisit_cue_tap'}),
+        );
+      },
+    );
+
+    test('dismissLocationCue clears cue without changing active slot',
+        () async {
+      final store = buildStoreWithRareLocation();
+      final controller = buildController(store);
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      await controller.onEnvironmentUpdated(currentLocation: '示例省,示例市,远行区');
+      expect(controller.pendingLocationCue, isNotNull);
+
+      controller.dismissLocationCue();
+      expect(controller.pendingLocationCue, isNull);
+      expect(controller.activeSlotId, HomeCardSlotId.dailyQuote);
+    });
+
+    test(
+      'swaps activeMemory in place when already on memory slot and user has not manually cycled',
+      () async {
+        final store = buildStoreWithRareLocation();
+        final controller = buildController(store);
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        controller.selectSlot(HomeCardSlotId.memory);
+        expect(controller.activeSlotId, HomeCardSlotId.memory);
+        expect(controller.activeMemory?.quote.id, 'week-1');
+
+        await controller.onEnvironmentUpdated(
+          currentLocation: '示例省,示例市,远行区',
+        );
+
+        expect(controller.pendingLocationCue, isNull);
+        expect(controller.activeSlotId, HomeCardSlotId.memory);
+        expect(controller.activeMemory?.quote.id, 'rare-loc-1');
+        expect(
+          controller.activeMemory?.quote.deltaContent,
+          '[{"insert":"故地重游完整富文本\\n"}]',
+        );
+      },
+    );
+
+    test(
+      'does not overwrite activeMemory after user manually cycled memories',
+      () async {
+        final store = buildStoreWithRareLocation();
+        final controller = buildController(store);
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        controller.selectSlot(HomeCardSlotId.memory);
+        final cycled = await controller.cycleNextMemory();
+        expect(cycled, isTrue);
+        final manuallyChosenId = controller.activeMemory?.quote.id;
+
+        await controller.onEnvironmentUpdated(
+          currentLocation: '示例省,示例市,远行区',
+        );
+
+        expect(controller.activeMemory?.quote.id, manuallyChosenId);
+        expect(controller.pendingLocationCue, isNull);
+      },
+    );
+  });
+
+  group('Notification pinning, temporary override, and daily quote focus', () {
+    test(
+      'pins notification note with isTemporaryOverride when memory card setting is disabled, and clears override on daily quote focus',
+      () async {
+        final store = _FakeMemoryStore()
+          ..put(
+            _quote(
+              id: 'pushed-note',
+              date: now.subtract(const Duration(days: 10)),
+              deltaContent: '[{"insert":"推送直达的完整内容\\n"}]',
+            ),
+          );
+
+        final controller = buildController(
+          store,
+          isMemoryEnabled: () => false,
+          isDailyQuoteEnabled: () => true,
+        );
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        expect(controller.visibleSlots.map((s) => s.id).toList(), [
+          HomeCardSlotId.dailyQuote,
+        ]);
+
+        final ok = await controller.showPinnedNotificationNote('pushed-note');
+        expect(ok, isTrue);
+        expect(controller.isNotificationLocked, isTrue);
+        expect(controller.activeSlotId, HomeCardSlotId.memory);
+        expect(controller.activeMemory?.quote.id, 'pushed-note');
+        expect(
+          controller.activeMemory?.reason,
+          HomeMemoryReason.notificationPush,
+        );
+        expect(controller.visibleSlots.first.id, HomeCardSlotId.memory);
+        expect(controller.visibleSlots.first.isTemporaryOverride, isTrue);
+
+        // 点击每日一言通知后清除临时覆盖并切回每日一言
+        controller.focusDailyQuoteFromNotification();
+        expect(controller.isNotificationLocked, isFalse);
+        expect(controller.visibleSlots.map((s) => s.id).toList(), [
+          HomeCardSlotId.dailyQuote,
+        ]);
+        expect(controller.activeSlotId, HomeCardSlotId.dailyQuote);
+      },
+    );
+
+    test(
+      'returns false without blanking state when pinned note is missing, deleted, or hidden',
+      () async {
+        final store = _FakeMemoryStore()
+          ..put(
+            _quote(
+              id: 'existing-year',
+              date: DateTime(2025, 6, 15, 9, 0),
+            ),
+          )
+          ..put(
+            _quote(
+              id: 'hidden-note',
+              date: DateTime(2025, 6, 15, 10, 0),
+            ),
+            hidden: true,
+          );
+
+        final controller = buildController(store);
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        expect(controller.activeMemory?.quote.id, 'existing-year');
+
+        expect(await controller.showPinnedNotificationNote('missing'), isFalse);
+        expect(
+          await controller.showPinnedNotificationNote('hidden-note'),
+          isFalse,
+        );
+
+        expect(controller.isNotificationLocked, isFalse);
+        expect(controller.activeMemory?.quote.id, 'existing-year');
+        expect(controller.activeSlotId, HomeCardSlotId.memory);
+      },
+    );
+  });
+
+  group('Circular navigation and memory cycling', () {
+    test('cycles slots circularly forward and backward', () async {
+      final store = _FakeMemoryStore()
+        ..put(_quote(id: 'year-1', date: DateTime(2025, 6, 15, 9, 0)));
+
+      final controller = buildController(store);
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      expect(controller.activeSlotId, HomeCardSlotId.memory);
+
+      controller.cycleNext();
+      expect(controller.activeSlotId, HomeCardSlotId.dailyQuote);
+
+      controller.cycleNext();
+      expect(controller.activeSlotId, HomeCardSlotId.memory);
+
+      controller.cyclePrevious();
+      expect(controller.activeSlotId, HomeCardSlotId.dailyQuote);
+
+      controller.cyclePrevious();
+      expect(controller.activeSlotId, HomeCardSlotId.memory);
+    });
+
+    test('cycleNextMemory wraps around candidates and clears notification lock',
+        () async {
+      final store = _FakeMemoryStore()
+        ..put(_quote(id: 'm1', date: DateTime(2025, 6, 15, 9, 0)))
+        ..put(_quote(id: 'm2', date: DateTime(2026, 5, 15, 9, 0)));
+
+      final controller = buildController(store);
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      expect(controller.hasMoreMemories, isTrue);
+      expect(controller.activeMemory?.quote.id, 'm1');
+
+      await controller.showPinnedNotificationNote('m1');
+      expect(controller.isNotificationLocked, isTrue);
+
+      final firstAdvance = await controller.cycleNextMemory();
+      expect(firstAdvance, isTrue);
+      expect(controller.isNotificationLocked, isFalse);
+      expect(controller.activeMemory?.quote.id, 'm2');
+
+      final secondAdvance = await controller.cycleNextMemory();
+      expect(secondAdvance, isTrue);
+      expect(controller.activeMemory?.quote.id, 'm1');
+    });
+  });
+
+  group('Database mutation sync and lifecycle safety', () {
+    test(
+      'skips unchanged epoch, syncs favoriteCount live, and advances when active note is deleted or hidden',
+      () async {
+        final store = _FakeMemoryStore()
+          ..put(
+            _quote(
+              id: 'm1',
+              date: DateTime(2025, 6, 15, 9, 0),
+              favoriteCount: 0,
+            ),
+          )
+          ..put(
+            _quote(
+              id: 'm2',
+              date: DateTime(2026, 5, 15, 9, 0),
+              favoriteCount: 2,
+            ),
+          );
+
+        final controller = buildController(store, initialEpoch: 5);
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        final callsAfterInit = store.getByIdCalls;
+
+        // 相同纪元直接跳过，不触发额外查询
+        await controller.syncWithDatabaseMutation(5);
+        expect(store.getByIdCalls, callsAfterInit);
+
+        // 珍藏数增加后，新纪元实时同步到当前回忆
+        store.put(
+          _quote(
+            id: 'm1',
+            date: DateTime(2025, 6, 15, 9, 0),
+            favoriteCount: 3,
+          ),
+        );
+        await controller.syncWithDatabaseMutation(6);
+        expect(controller.activeMemory?.quote.favoriteCount, 3);
+
+        // 当前回忆被删除后，顺延切换到下一条候选 m2
+        store.put(
+          _quote(
+            id: 'm1',
+            date: DateTime(2025, 6, 15, 9, 0),
+            isDeleted: true,
+          ),
+        );
+        await controller.syncWithDatabaseMutation(7);
+        expect(controller.activeMemory?.quote.id, 'm2');
+
+        // 剩余唯一回忆被隐藏后，自动收起回忆槽位并回退到每日一言
+        store.put(
+          _quote(
+            id: 'm2',
+            date: DateTime(2026, 5, 15, 9, 0),
+          ),
+          hidden: true,
+        );
+        await controller.syncWithDatabaseMutation(8);
+        expect(controller.activeMemory, isNull);
+        expect(controller.visibleSlots.map((s) => s.id).toList(), [
+          HomeCardSlotId.dailyQuote,
+        ]);
+        expect(controller.activeSlotId, HomeCardSlotId.dailyQuote);
+      },
+    );
+
+    test(
+      'handles slow initialize finishing after showPinnedNotificationNote and after dispose safely',
+      () async {
+        final loadCompleter = Completer<List<Quote>>();
+        final pinnedQuote = _quote(
+          id: 'pin-fast',
+          date: now.subtract(const Duration(days: 5)),
+        );
+        final slowQuote = _quote(
+          id: 'slow-year',
+          date: DateTime(2025, 6, 15, 9, 0),
+        );
+
+        final selector = HomeMemorySelector(
+          loadQuotes: ({int limit = 5000}) => loadCompleter.future,
+          loadQuoteById: (id) async =>
+              id == 'pin-fast' ? pinnedQuote : slowQuote,
+          isQuoteHidden: (_) async => false,
+          nowProvider: () => now,
+        );
+
+        final controller = HomeCardDeckController(
+          selector: selector,
+          isMemoryCardEnabled: () => true,
+          isDailyQuoteCardEnabled: () => true,
+          nowProvider: () => now,
+        );
+
+        final initFuture = controller.initialize();
+        final pinnedOk =
+            await controller.showPinnedNotificationNote('pin-fast');
+        expect(pinnedOk, isTrue);
+
+        loadCompleter.complete([slowQuote]);
+        await initFuture;
+
+        // 慢初始化不得覆盖已置顶的通知笔记
+        expect(controller.activeMemory?.quote.id, 'pin-fast');
+        expect(controller.isNotificationLocked, isTrue);
+
+        controller.dispose();
+        // dispose 后调用不会抛错
+        await controller.syncWithDatabaseMutation(99);
+        controller.onSettingsChanged();
+      },
+    );
+
+    test(
+      'failed showPinnedNotificationNote during initialize does not stall loading or cancel initialize',
+      () async {
+        final loadCompleter = Completer<List<Quote>>();
+        final slowQuote = _quote(
+          id: 'slow-year',
+          date: DateTime(2025, 6, 15, 9, 0),
+        );
+
+        final selector = HomeMemorySelector(
+          loadQuotes: ({int limit = 5000}) => loadCompleter.future,
+          loadQuoteById: (id) async => id == 'slow-year' ? slowQuote : null,
+          isQuoteHidden: (_) async => false,
+          nowProvider: () => now,
+        );
+
+        final controller = HomeCardDeckController(
+          selector: selector,
+          isMemoryCardEnabled: () => true,
+          isDailyQuoteCardEnabled: () => true,
+          nowProvider: () => now,
+        );
+        addTearDown(controller.dispose);
+
+        final initFuture = controller.initialize();
+        expect(controller.isLoadingMemory, isTrue);
+
+        final pinnedOk =
+            await controller.showPinnedNotificationNote('missing-note');
+        expect(pinnedOk, isFalse);
+
+        loadCompleter.complete([slowQuote]);
+        await initFuture;
+
+        expect(controller.isLoadingMemory, isFalse);
+        expect(controller.activeMemory?.quote.id, 'slow-year');
+        expect(controller.isNotificationLocked, isFalse);
+      },
+    );
+
+    test(
+      'slow initialize still populates candidate pool for cycleNextMemory after notification pin',
+      () async {
+        final loadCompleter = Completer<List<Quote>>();
+        final pinnedQuote = _quote(
+          id: 'pin-1',
+          date: now.subtract(const Duration(days: 5)),
+        );
+        final candidateQuote = _quote(
+          id: 'cand-2',
+          date: DateTime(2025, 6, 15, 9, 0),
+        );
+
+        final selector = HomeMemorySelector(
+          loadQuotes: ({int limit = 5000}) => loadCompleter.future,
+          loadQuoteById: (id) async =>
+              id == 'pin-1' ? pinnedQuote : candidateQuote,
+          isQuoteHidden: (_) async => false,
+          nowProvider: () => now,
+        );
+
+        final controller = HomeCardDeckController(
+          selector: selector,
+          isMemoryCardEnabled: () => true,
+          isDailyQuoteCardEnabled: () => true,
+          nowProvider: () => now,
+        );
+        addTearDown(controller.dispose);
+
+        final initFuture = controller.initialize();
+        expect(await controller.showPinnedNotificationNote('pin-1'), isTrue);
+
+        loadCompleter.complete([candidateQuote]);
+        await initFuture;
+
+        expect(controller.activeMemory?.quote.id, 'pin-1');
+        expect(controller.isNotificationLocked, isTrue);
+        expect(controller.hasMoreMemories, isTrue);
+
+        expect(await controller.cycleNextMemory(), isTrue);
+        expect(controller.activeMemory?.quote.id, 'cand-2');
+        expect(controller.isNotificationLocked, isFalse);
+      },
+    );
+
+    test(
+      'in-flight cycleNextMemory cannot overwrite newer showPinnedNotificationNote',
+      () async {
+        final cycleHydrateCompleter = Completer<Quote?>();
+        final m1 = _quote(id: 'm1', date: DateTime(2025, 6, 15, 9, 0));
+        final m2 = _quote(id: 'm2', date: DateTime(2026, 5, 15, 9, 0));
+        final pinned = _quote(id: 'pin-override', date: DateTime(2024, 6, 15));
+
+        var interceptM2 = false;
+        final selector = HomeMemorySelector(
+          loadQuotes: ({int limit = 5000}) async => [m1, m2],
+          loadQuoteById: (id) async {
+            if (id == 'm2' && interceptM2) return cycleHydrateCompleter.future;
+            if (id == 'm1') return m1;
+            if (id == 'm2') return m2;
+            if (id == 'pin-override') return pinned;
+            return null;
+          },
+          isQuoteHidden: (_) async => false,
+          nowProvider: () => now,
+        );
+
+        final controller = HomeCardDeckController(
+          selector: selector,
+          isMemoryCardEnabled: () => true,
+          isDailyQuoteCardEnabled: () => true,
+          nowProvider: () => now,
+        );
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        expect(controller.activeMemory?.quote.id, 'm1');
+
+        interceptM2 = true;
+        final cycleFuture = controller.cycleNextMemory();
+        expect(
+          await controller.showPinnedNotificationNote('pin-override'),
+          isTrue,
+        );
+
+        cycleHydrateCompleter.complete(m2);
+        expect(await cycleFuture, isFalse);
+        expect(controller.activeMemory?.quote.id, 'pin-override');
+        expect(controller.isNotificationLocked, isTrue);
+      },
+    );
+
+    test(
+      'enabling memory card via onSettingsChanged automatically loads memories',
+      () async {
+        final store = _FakeMemoryStore()
+          ..put(_quote(id: 'year-1', date: DateTime(2025, 6, 15, 9, 0)));
+        var memoryEnabled = false;
+
+        final controller = buildController(
+          store,
+          isMemoryEnabled: () => memoryEnabled,
+          isDailyQuoteEnabled: () => true,
+        );
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        expect(controller.activeMemory, isNull);
+        expect(controller.visibleSlots.map((s) => s.id).toList(), [
+          HomeCardSlotId.dailyQuote,
+        ]);
+
+        memoryEnabled = true;
+        controller.onSettingsChanged();
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(controller.activeMemory?.quote.id, 'year-1');
+        expect(controller.visibleSlots.map((s) => s.id).toList(), [
+          HomeCardSlotId.memory,
+          HomeCardSlotId.dailyQuote,
+        ]);
+      },
+    );
+
+    test(
+      'recovers from zero notes on database mutation and emits onMemoryInvalidated on deletion',
+      () async {
+        final store = _FakeMemoryStore();
+        final invalidated = <String>[];
+        final selector = HomeMemorySelector(
+          loadQuotes: store.loadLightweight,
+          loadQuoteById: store.loadById,
+          isQuoteHidden: store.isHidden,
+          nowProvider: () => now,
+          random: Random(42),
+        );
+        final controller = HomeCardDeckController(
+          selector: selector,
+          isMemoryCardEnabled: () => true,
+          isDailyQuoteCardEnabled: () => false,
+          nowProvider: () => now,
+          initialDatabaseMutationEpoch: 1,
+          onMemoryInvalidated: invalidated.add,
+        );
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        expect(controller.activeMemory, isNull);
+        expect(controller.visibleSlots.map((s) => s.id).toList(), [
+          HomeCardSlotId.memory,
+        ]);
+
+        // 恢复备份/新增过往笔记后，数据库写入纪元推进即可自动填充回忆卡
+        store.put(_quote(id: 'restored-1', date: DateTime(2025, 6, 15, 9, 0)));
+        await controller.syncWithDatabaseMutation(2);
+        expect(controller.activeMemory?.quote.id, 'restored-1');
+
+        // 删除当前回忆时发出失效回调，供阅读页自动关闭
+        store.put(
+          _quote(
+            id: 'restored-1',
+            date: DateTime(2025, 6, 15, 9, 0),
+            isDeleted: true,
+          ),
+        );
+        await controller.syncWithDatabaseMutation(3);
+        expect(invalidated, ['restored-1']);
+        expect(controller.activeMemory, isNull);
+      },
+    );
+  });
+}
