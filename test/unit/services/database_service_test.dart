@@ -119,5 +119,88 @@ void main() {
         DatabaseService.clearTestDatabase();
       }
     });
+
+    test('refreshAllData publishes latest categories to watchTags subscribers',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('db_service_refresh_tags_');
+      final originalDbPath = await databaseFactory.getDatabasesPath();
+      addTearDown(() async {
+        DatabaseService.clearTestDatabase();
+        await databaseFactory.setDatabasesPath(originalDbPath);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      await databaseFactory.setDatabasesPath(tempDir.path);
+      DatabaseService.clearTestDatabase();
+
+      final service = DatabaseService.forTesting();
+      try {
+        // 未初始化时调用 refreshAllData 不应抛错或误建连。
+        expect(() => service.refreshAllData(), returnsNormally);
+
+        await service.init();
+        expect(service.isInitialized, isTrue);
+
+        final emissions = <List<NoteTag>>[];
+        final sub = service.watchTags().listen(emissions.add);
+        addTearDown(sub.cancel);
+
+        // 等待 watchTags() 首次推送。
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(emissions, isNotEmpty);
+        final initialCount = emissions.length;
+
+        // 模拟外部同步/恢复直接写入 categories 后仅调用 refreshAllData()。
+        await service.database.insert('categories', <String, Object?>{
+          'id': 'synced-tag-1',
+          'name': '同步标签',
+          'is_default': 0,
+        });
+
+        service.refreshAllData();
+
+        final deadline = DateTime.now().add(const Duration(seconds: 3));
+        while (emissions.length <= initialCount &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+
+        expect(emissions.length, greaterThan(initialCount));
+        expect(
+          emissions.last.any((tag) => tag.id == 'synced-tag-1'),
+          isTrue,
+        );
+
+        // 验证删除同样会同步推送，避免弹窗保留已删除标签缓存。
+        final countBeforeDelete = emissions.length;
+        await service.database.delete(
+          'categories',
+          where: 'id = ?',
+          whereArgs: ['synced-tag-1'],
+        );
+        service.refreshAllData();
+
+        final deleteDeadline = DateTime.now().add(const Duration(seconds: 3));
+        while (emissions.length <= countBeforeDelete &&
+            DateTime.now().isBefore(deleteDeadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+
+        expect(emissions.length, greaterThan(countBeforeDelete));
+        expect(
+          emissions.last.any((tag) => tag.id == 'synced-tag-1'),
+          isFalse,
+        );
+      } finally {
+        service.dispose();
+        // dispose 后再次调用 refreshAllData 不应抛错。
+        expect(() => service.refreshAllData(), returnsNormally);
+        await DatabaseService.closeDatabase();
+        DatabaseService.clearTestDatabase();
+      }
+    });
   });
 }

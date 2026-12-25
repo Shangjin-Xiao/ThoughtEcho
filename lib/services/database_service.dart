@@ -1255,6 +1255,12 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
     _clearAllCache();
     notifyListeners();
     _refreshQuotesStream();
+    if (!_isDisposed &&
+        !_tagsController.isClosed &&
+        _database != null &&
+        _database!.isOpen) {
+      unawaited(_updateTagsStream());
+    }
   }
 
   /// 优化：添加dispose方法，确保资源正确释放
