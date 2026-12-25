@@ -160,92 +160,92 @@ void main() {
   });
 
   testWidgets(
-    'panning and zooming in empty viewport keeps FlutterMap mounted, '
-    'preserves global hint/FAB, and never requeries database',
-    (tester) async {
-      final databaseService = _TestDatabaseService();
-      databaseService.mapPoints.addAll(const [
-        QuoteMapPoint(
-          id: 'note-1',
-          date: '2026-03-29T00:00:00.000Z',
-          latitude: 30.0,
-          longitude: 120.0,
-        ),
-        QuoteMapPoint(
-          id: 'note-2',
-          date: '2026-03-30T00:00:00.000Z',
-          latitude: 30.02,
-          longitude: 120.02,
-        ),
-      ]);
+      'panning and zooming in empty viewport keeps FlutterMap mounted, '
+      'preserves global hint/FAB, and never requeries database', (
+    tester,
+  ) async {
+    final databaseService = _TestDatabaseService();
+    databaseService.mapPoints.addAll(const [
+      QuoteMapPoint(
+        id: 'note-1',
+        date: '2026-03-29T00:00:00.000Z',
+        latitude: 30.0,
+        longitude: 120.0,
+      ),
+      QuoteMapPoint(
+        id: 'note-2',
+        date: '2026-03-30T00:00:00.000Z',
+        latitude: 30.02,
+        longitude: 120.02,
+      ),
+    ]);
 
-      await tester.pumpWidget(
-        _buildMapMemoryApp(databaseService: databaseService),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpWidget(
+      _buildMapMemoryApp(databaseService: databaseService),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
 
-      expect(databaseService.getQuotesWithCoordinatesCallCount, 1);
-      expect(databaseService.sawBoundsArgument, isFalse);
-      expect(find.byType(AppLoadingView), findsNothing);
-      expect(find.text(l10n.mapMemoryPlaceCount(2)), findsOneWidget);
-      expect(find.text(l10n.mapMemoryEmptyHint), findsNothing);
-      expect(find.byType(FloatingActionButton), findsOneWidget);
+    expect(databaseService.getQuotesWithCoordinatesCallCount, 1);
+    expect(databaseService.sawBoundsArgument, isFalse);
+    expect(find.byType(AppLoadingView), findsNothing);
+    expect(find.text(l10n.mapMemoryPlaceCount(2)), findsOneWidget);
+    expect(find.text(l10n.mapMemoryEmptyHint), findsNothing);
+    expect(find.byType(FloatingActionButton), findsOneWidget);
 
-      final mapElementBefore = tester.element(find.byType(FlutterMap));
-      final mapWidget = tester.widget<FlutterMap>(find.byType(FlutterMap));
-      final controller = mapWidget.mapController!;
+    final mapElementBefore = tester.element(find.byType(FlutterMap));
+    final mapWidget = tester.widget<FlutterMap>(find.byType(FlutterMap));
+    final controller = mapWidget.mapController!;
 
-      // Move to an empty area far away from all points (0, 0).
-      controller.move(const LatLng(0.0, 0.0), 12.0);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+    // Move to an empty area far away from all points (0, 0).
+    controller.move(const LatLng(0.0, 0.0), 12.0);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
-      // Perform multiple pan gestures in the empty viewport.
-      final mapFinder = find.byType(FlutterMap);
-      await tester.drag(mapFinder, const Offset(120, 80));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+    // Perform multiple pan gestures in the empty viewport.
+    final mapFinder = find.byType(FlutterMap);
+    await tester.drag(mapFinder, const Offset(120, 80));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
-      await tester.drag(mapFinder, const Offset(-90, 60));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+    await tester.drag(mapFinder, const Offset(-90, 60));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
-      // Zoom in the empty viewport.
-      controller.move(controller.camera.center, 10.0);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+    // Zoom in the empty viewport.
+    controller.move(controller.camera.center, 10.0);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
-      final centerAfterEmptyPan = controller.camera.center;
+    final centerAfterEmptyPan = controller.camera.center;
 
-      // No additional DB queries, no AppLoadingView flash, same FlutterMap mounted.
-      expect(databaseService.getQuotesWithCoordinatesCallCount, 1);
-      expect(databaseService.sawBoundsArgument, isFalse);
-      expect(find.byType(AppLoadingView), findsNothing);
-      expect(
-        identical(mapElementBefore, tester.element(find.byType(FlutterMap))),
-        isTrue,
-      );
+    // No additional DB queries, no AppLoadingView flash, same FlutterMap mounted.
+    expect(databaseService.getQuotesWithCoordinatesCallCount, 1);
+    expect(databaseService.sawBoundsArgument, isFalse);
+    expect(find.byType(AppLoadingView), findsNothing);
+    expect(
+      identical(mapElementBefore, tester.element(find.byType(FlutterMap))),
+      isTrue,
+    );
 
-      // Camera remained near the empty region (did not snap back to 30, 120).
-      expect(centerAfterEmptyPan.latitude.abs(), lessThan(5.0));
-      expect(centerAfterEmptyPan.longitude.abs(), lessThan(5.0));
+    // Camera remained near the empty region (did not snap back to 30, 120).
+    expect(centerAfterEmptyPan.latitude.abs(), lessThan(5.0));
+    expect(centerAfterEmptyPan.longitude.abs(), lessThan(5.0));
 
-      // Global hint and reset-view FAB remain visible and accurate.
-      expect(find.text(l10n.mapMemoryPlaceCount(2)), findsOneWidget);
-      expect(find.text(l10n.mapMemoryEmptyHint), findsNothing);
-      expect(find.byType(FloatingActionButton), findsOneWidget);
+    // Global hint and reset-view FAB remain visible and accurate.
+    expect(find.text(l10n.mapMemoryPlaceCount(2)), findsOneWidget);
+    expect(find.text(l10n.mapMemoryEmptyHint), findsNothing);
+    expect(find.byType(FloatingActionButton), findsOneWidget);
 
-      // Tap FAB to fit all points without querying the database.
-      await tester.tap(find.byType(FloatingActionButton));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+    // Tap FAB to fit all points without querying the database.
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
-      expect(databaseService.getQuotesWithCoordinatesCallCount, 1);
-      expect(controller.camera.center.latitude, closeTo(30.01, 0.5));
-      expect(controller.camera.center.longitude, closeTo(120.01, 0.5));
-    },
-  );
+    expect(databaseService.getQuotesWithCoordinatesCallCount, 1);
+    expect(controller.camera.center.latitude, closeTo(30.01, 0.5));
+    expect(controller.camera.center.longitude, closeTo(120.01, 0.5));
+  });
 
   testWidgets(
     'switching theme keeps cached Marker list instance stable while updating pin colors',
@@ -372,6 +372,50 @@ void main() {
       expect(databaseService.getQuotesWithCoordinatesCallCount, 2);
       expect(find.text(l10n.mapMemoryEmptyHint), findsOneWidget);
       expect(find.byType(FloatingActionButton), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'identical points in a viewport smaller than the fit padding keep a finite zoom',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 140);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final databaseService = _TestDatabaseService();
+      databaseService.mapPoints.addAll(const [
+        QuoteMapPoint(
+          id: 'note-1',
+          date: '2026-03-29T00:00:00.000Z',
+          latitude: 30.0,
+          longitude: 120.0,
+        ),
+        QuoteMapPoint(
+          id: 'note-2',
+          date: '2026-03-30T00:00:00.000Z',
+          latitude: 30.0,
+          longitude: 120.0,
+        ),
+      ]);
+
+      await tester.pumpWidget(
+        _buildMapMemoryApp(databaseService: databaseService),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      final controller =
+          tester.widget<FlutterMap>(find.byType(FlutterMap)).mapController!;
+      expect(controller.camera.zoom.isFinite, isTrue);
+
+      await tester.tap(find.byType(FloatingActionButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(controller.camera.zoom.isFinite, isTrue);
+      expect(controller.camera.center.latitude, closeTo(30.0, 0.01));
+      expect(controller.camera.center.longitude, closeTo(120.0, 0.01));
+      expect(tester.takeException(), isNull);
     },
   );
 
