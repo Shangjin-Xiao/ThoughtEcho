@@ -20,8 +20,10 @@ void main() {
       // **必须遍历全表**（since + earliestVersion），不能遍历 currentRelease：
       // 后者本身就按 `version == latestVersion` 过滤，遍历到的每一条都恰好等于
       // latestVersion，断言恒真；真漏抬的那一条压根不在集合里。
-      final entries =
-          ReleaseHighlights.since(l10n, ReleaseHighlights.earliestVersion);
+      final entries = ReleaseHighlights.since(
+        l10n,
+        ReleaseHighlights.earliestVersion,
+      );
 
       expect(entries, isNotEmpty);
       for (final entry in entries) {
@@ -34,8 +36,10 @@ void main() {
     });
 
     test('每条内容都有导语，非脚注条目都有标题', () {
-      for (final entry
-          in ReleaseHighlights.since(l10n, ReleaseHighlights.earliestVersion)) {
+      for (final entry in ReleaseHighlights.since(
+        l10n,
+        ReleaseHighlights.earliestVersion,
+      )) {
         expect(entry.lede, isNotEmpty);
         if (!entry.isFootnote) {
           expect(entry.title, isNotNull);
@@ -45,30 +49,38 @@ void main() {
     });
 
     test('崩溃诊断说明挂在 3.7.0 上，并且是脚注', () {
-      final entries =
-          ReleaseHighlights.since(l10n, ReleaseHighlights.earliestVersion);
+      final entries = ReleaseHighlights.since(
+        l10n,
+        ReleaseHighlights.earliestVersion,
+      );
       final footnotes = entries.where((e) => e.isFootnote).toList();
 
       expect(footnotes, hasLength(2));
-      final diagnostics =
-          footnotes.singleWhere((e) => e.lede == l10n.releaseDiagnosticsNotice);
+      final diagnostics = footnotes.singleWhere(
+        (e) => e.lede == l10n.releaseDiagnosticsNotice,
+      );
       expect(diagnostics.version, ReleaseHighlights.sentryDisclosureVersion);
       expect(ReleaseHighlights.sentryDisclosureVersion, '3.7.0');
     });
 
     test('隐私政策更新说明挂在 4.1.0 上，并且是脚注', () {
-      final entries =
-          ReleaseHighlights.since(l10n, ReleaseHighlights.earliestVersion);
+      final entries = ReleaseHighlights.since(
+        l10n,
+        ReleaseHighlights.earliestVersion,
+      );
       final footnotes = entries.where((e) => e.isFootnote).toList();
 
-      final privacy =
-          footnotes.singleWhere((e) => e.lede == l10n.releasePrivacyNotice);
+      final privacy = footnotes.singleWhere(
+        (e) => e.lede == l10n.releasePrivacyNotice,
+      );
       expect(privacy.version, '4.1.0');
     });
 
     test('主题那条带一个行内切换器，且全表只有一个', () {
-      final entries =
-          ReleaseHighlights.since(l10n, ReleaseHighlights.earliestVersion);
+      final entries = ReleaseHighlights.since(
+        l10n,
+        ReleaseHighlights.earliestVersion,
+      );
       final withAction = entries
           .where((e) => e.action == ReleaseHighlightAction.themeStyle)
           .toList();
@@ -118,18 +130,49 @@ void main() {
         entries.any((e) => e.lede == l10n.releaseDiagnosticsNotice),
         isFalse,
       );
-      expect(
-        entries.any((e) => e.lede == l10n.releasePrivacyNotice),
-        isTrue,
-      );
+      expect(entries.any((e) => e.lede == l10n.releasePrivacyNotice), isTrue);
     });
 
     test('currentRelease 不做区间过滤，看过也照样列出来', () {
       final current = ReleaseHighlights.currentRelease(l10n);
 
-      expect(current, isNotEmpty);
+      expect(ReleaseHighlights.latestVersion, '4.2.0');
+      expect(current, hasLength(3));
       expect(
         current.every((e) => e.version == ReleaseHighlights.latestVersion),
+        isTrue,
+      );
+      expect(current.map((e) => e.title).toList(), [
+        l10n.releaseV420ThoughterTitle,
+        l10n.releaseV420MultiselectTitle,
+        l10n.releaseV420AiRoutingTitle,
+      ]);
+      expect(current.first.points, hasLength(2));
+    });
+
+    test('4.0.0 跨版本升级到 4.2.0 时按新版本在前且保留重要性顺序', () {
+      final entries = ReleaseHighlights.since(l10n, '4.0.0');
+      final features = entries.where((e) => !e.isFootnote).toList();
+      final footnotes = entries.where((e) => e.isFootnote).toList();
+
+      expect(features.map((e) => (e.version, e.title)).toList(), [
+        ('4.2.0', l10n.releaseV420ThoughterTitle),
+        ('4.2.0', l10n.releaseV420MultiselectTitle),
+        ('4.2.0', l10n.releaseV420AiRoutingTitle),
+        ('4.1.0', l10n.releaseFootprintsTitle),
+        ('4.1.0', l10n.releaseDreamingTitle),
+      ]);
+      expect(footnotes.map((e) => e.lede).toList(), [
+        l10n.releasePrivacyNotice,
+      ]);
+    });
+
+    test('4.1.0 升到 4.2.0 只看到 4.2.0 的 3 张主卡', () {
+      final entries = ReleaseHighlights.since(l10n, '4.1.0');
+
+      expect(entries, hasLength(3));
+      expect(
+        entries.every((e) => e.version == '4.2.0' && !e.isFootnote),
         isTrue,
       );
     });

@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
 import 'dart:async';
+
 import 'package:collection/collection.dart';
 import 'package:provider/provider.dart';
+
 import '../models/quote_model.dart';
 import '../models/ai_provider_settings.dart';
 import '../models/ai_task.dart';
@@ -43,10 +46,7 @@ part 'explore/explore_thoughter_entry.dart';
 part 'explore/explore_map_entry.dart';
 
 class _ExploreInsightState {
-  const _ExploreInsightState({
-    this.text = '',
-    this.isLoading = false,
-  });
+  const _ExploreInsightState({this.text = '', this.isLoading = false});
 
   final String text;
   final bool isLoading;
@@ -68,9 +68,13 @@ class ExplorePage extends StatefulWidget {
   const ExplorePage({
     super.key,
     this.isActive = true,
+    this.mapMemoryGuideKey,
+    this.onGuideTargetsReady,
   });
 
   final bool isActive;
+  final GlobalKey? mapMemoryGuideKey;
+  final VoidCallback? onGuideTargetsReady;
 
   @override
   State<ExplorePage> createState() => _ExplorePageState();
@@ -110,10 +114,7 @@ class _ExplorePageState extends State<ExplorePage> {
   String get _insightText => _insightNotifier.value.text;
   bool get _insightLoading => _insightNotifier.value.isLoading;
 
-  void _setInsightState({
-    required String text,
-    required bool isLoading,
-  }) {
+  void _setInsightState({required String text, required bool isLoading}) {
     if (!mounted) return;
     final next = _ExploreInsightState(text: text, isLoading: isLoading);
     if (_insightNotifier.value != next) {
@@ -218,16 +219,18 @@ class _ExplorePageState extends State<ExplorePage> {
   }
 
   String _periodicInsightProviderSignature(SettingsService settings) {
-    final provider =
-        settings.multiAISettings.resolveProviderForTask(AITask.periodicInsight);
+    final provider = settings.multiAISettings.resolveProviderForTask(
+      AITask.periodicInsight,
+    );
     if (provider == null) return '-';
     final normalizedEndpoint = _normalizePeriodicInsightEndpoint(provider);
     return '${provider.id}:${provider.model}@$normalizedEndpoint';
   }
 
   String _buildPeriodicInsightConfigKey(SettingsService settings) {
-    final provider =
-        settings.multiAISettings.resolveProviderForTask(AITask.periodicInsight);
+    final provider = settings.multiAISettings.resolveProviderForTask(
+      AITask.periodicInsight,
+    );
     final enabledFlag = provider == null ? '-' : '${provider.isEnabled}';
     return '${settings.reportInsightsUseAI}_${enabledFlag}_${_periodicInsightProviderSignature(settings)}';
   }

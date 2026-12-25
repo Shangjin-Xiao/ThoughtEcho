@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../gen_l10n/app_localizations.dart';
 
 /// 引导提示的预设位置偏好
@@ -53,6 +54,22 @@ class FeatureGuide {
     'note_page_filter': FeatureGuideConfig(),
     'note_page_favorite': FeatureGuideConfig(),
     'note_page_expand': FeatureGuideConfig(),
+    'note_page_multiselect': FeatureGuideConfig(),
+
+    // 探索页
+    'explore_map_memory': FeatureGuideConfig(
+      placement: FeatureGuidePlacement.above,
+      offset: Offset(0, -8),
+    ),
+
+    // AI 设置页
+    'ai_settings_task_routing': FeatureGuideConfig(
+      placement: FeatureGuidePlacement.below,
+      offset: Offset(0, 6),
+    ),
+
+    // 媒体预览
+    'media_preview_gestures': FeatureGuideConfig(),
 
     // 全屏编辑器
     'editor_metadata': FeatureGuideConfig(),
@@ -107,6 +124,14 @@ class FeatureGuide {
         return l10n.guideNotePageFavoriteTitle;
       case 'note_page_expand':
         return l10n.guideNotePageExpandTitle;
+      case 'note_page_multiselect':
+        return l10n.guideNotePageMultiselectTitle;
+      case 'explore_map_memory':
+        return l10n.guideExploreMapMemoryTitle;
+      case 'ai_settings_task_routing':
+        return l10n.guideAiSettingsTaskRoutingTitle;
+      case 'media_preview_gestures':
+        return l10n.guideMediaPreviewGesturesTitle;
       case 'editor_metadata':
         return l10n.guideEditorMetadataTitle;
       case 'editor_toolbar_usage':
@@ -144,6 +169,14 @@ class FeatureGuide {
         return l10n.guideNotePageFavoriteDesc;
       case 'note_page_expand':
         return l10n.guideNotePageExpandDesc;
+      case 'note_page_multiselect':
+        return l10n.guideNotePageMultiselectDesc;
+      case 'explore_map_memory':
+        return l10n.guideExploreMapMemoryDesc;
+      case 'ai_settings_task_routing':
+        return l10n.guideAiSettingsTaskRoutingDesc;
+      case 'media_preview_gestures':
+        return l10n.guideMediaPreviewGesturesDesc;
       case 'editor_metadata':
         return l10n.guideEditorMetadataDesc;
       case 'editor_toolbar_usage':

@@ -22,6 +22,8 @@ class HomeGuideCoordinator {
     required this.noteFavoriteKey,
     required this.noteMoreKey,
     required this.noteFoldKey,
+    this.noteMultiselectKey,
+    this.exploreMapKey,
     required this.settingsTabKey,
     required this.settingsPageKey,
   });
@@ -35,14 +37,18 @@ class HomeGuideCoordinator {
   final GlobalKey noteFavoriteKey;
   final GlobalKey noteMoreKey;
   final GlobalKey noteFoldKey;
+  final GlobalKey? noteMultiselectKey;
+  final GlobalKey? exploreMapKey;
   final GlobalKey settingsTabKey;
   final GlobalKey<SettingsPageState> settingsPageKey;
 
   bool _homePending = false;
   bool _notePending = false;
+  bool _explorePending = false;
   bool _settingsPending = false;
   bool _trashPending = false;
   Timer? _noteDelay;
+  Timer? _exploreDelay;
   Timer? _trashDelay;
   bool _disposed = false;
 
@@ -60,6 +66,8 @@ class HomeGuideCoordinator {
         _scheduleHomeGuide();
       case 1:
         _scheduleNoteGuide();
+      case 2:
+        _scheduleExploreGuide();
       case 3:
         _scheduleSettingsGuide();
     }
@@ -69,6 +77,11 @@ class HomeGuideCoordinator {
     if (!_active || currentPage() != 1) return;
     onConsumeTarget();
     _scheduleNoteGuide(delay: const Duration(milliseconds: 150));
+  }
+
+  void onExploreTargetsReady() {
+    if (!_active || currentPage() != 2) return;
+    _scheduleExploreGuide(delay: const Duration(milliseconds: 150));
   }
 
   void unfocusNoteSearch() {
@@ -149,7 +162,8 @@ class HomeGuideCoordinator {
   bool _allNoteGuidesShown() {
     return FeatureGuideHelper.hasShown(context, 'note_page_filter') &&
         FeatureGuideHelper.hasShown(context, 'note_page_favorite') &&
-        FeatureGuideHelper.hasShown(context, 'note_page_expand');
+        FeatureGuideHelper.hasShown(context, 'note_page_expand') &&
+        FeatureGuideHelper.hasShown(context, 'note_page_multiselect');
   }
 
   Future<void> _showNoteGuides() async {
@@ -173,6 +187,10 @@ class HomeGuideCoordinator {
         noteListState.hasQuotes) {
       guides.add(('note_item_more_share', noteMoreKey));
     }
+    if (!FeatureGuideHelper.hasShown(context, 'note_page_multiselect') &&
+        noteListState.canShowMultiselectGuide) {
+      guides.add(('note_page_multiselect', noteMultiselectKey));
+    }
     // 智能推送排在这一页自己的引导之后：它是「去别处看看」的发现提示，
     // 优先级低于用户此刻正看着的这个列表怎么用。
     if (await _shouldSuggestSmartPush()) {
@@ -186,7 +204,10 @@ class HomeGuideCoordinator {
     final shown = await FeatureGuideHelper.showFirstAvailable(
       context: context,
       guides: guides,
-      shouldShow: () => _active && currentPage() == 1,
+      shouldShow: () =>
+          _active &&
+          currentPage() == 1 &&
+          !(noteListKey.currentState?.isSelectionMode ?? false),
     );
     if (shown) _quota.consume();
   }
@@ -217,6 +238,40 @@ class HomeGuideCoordinator {
     }
   }
 
+  void _scheduleExploreGuide({Duration delay = Duration.zero}) {
+    if (!_quota.isAvailable ||
+        _explorePending ||
+        exploreMapKey == null ||
+        FeatureGuideHelper.hasShown(context, 'explore_map_memory')) {
+      return;
+    }
+    _explorePending = true;
+
+    void schedule() {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!_active || currentPage() != 2) {
+          _explorePending = false;
+          return;
+        }
+        final shown = await FeatureGuideHelper.show(
+          context: context,
+          guideId: 'explore_map_memory',
+          targetKey: exploreMapKey,
+          shouldShow: () => _active && currentPage() == 2,
+        );
+        if (shown) _quota.consume();
+        _explorePending = false;
+      });
+    }
+
+    _exploreDelay?.cancel();
+    if (delay == Duration.zero) {
+      schedule();
+    } else {
+      _exploreDelay = Timer(delay, schedule);
+    }
+  }
+
   void _scheduleSettingsGuide() {
     if (!_quota.isAvailable || _settingsPending) return;
     final allShown =
@@ -242,6 +297,7 @@ class HomeGuideCoordinator {
   void dispose() {
     _disposed = true;
     _noteDelay?.cancel();
+    _exploreDelay?.cancel();
     _trashDelay?.cancel();
   }
 }

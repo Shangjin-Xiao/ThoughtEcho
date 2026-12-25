@@ -608,40 +608,74 @@ class _FeatureGuidePopoverState extends State<FeatureGuidePopover>
       );
     }
 
+    // Stack 以 Padding 包裹的卡片决定最终尺寸，再让 Positioned 中的箭头
+    // 拿到真实宽高做边界夹紧，避免 IntrinsicWidth/Height 内嵌 LayoutBuilder 抛断言。
     switch (arrowDirection) {
       case null:
         return popoverContent;
       case PopoverArrowDirection.top:
-        return IntrinsicWidth(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [buildHorizontalArrow(true), popoverContent],
-          ),
+        return Stack(
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: arrowSize),
+              child: popoverContent,
+            ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: arrowSize,
+              child: buildHorizontalArrow(true),
+            ),
+          ],
         );
       case PopoverArrowDirection.bottom:
-        return IntrinsicWidth(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [popoverContent, buildHorizontalArrow(false)],
-          ),
+        return Stack(
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(bottom: arrowSize),
+              child: popoverContent,
+            ),
+            Positioned(
+              bottom: 0,
+              left: 0,
+              right: 0,
+              height: arrowSize,
+              child: buildHorizontalArrow(false),
+            ),
+          ],
         );
       case PopoverArrowDirection.left:
-        return IntrinsicHeight(
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [buildVerticalArrow(true), popoverContent],
-          ),
+        return Stack(
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(left: arrowSize),
+              child: popoverContent,
+            ),
+            Positioned(
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: arrowSize,
+              child: buildVerticalArrow(true),
+            ),
+          ],
         );
       case PopoverArrowDirection.right:
-        return IntrinsicHeight(
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [popoverContent, buildVerticalArrow(false)],
-          ),
+        return Stack(
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(right: arrowSize),
+              child: popoverContent,
+            ),
+            Positioned(
+              right: 0,
+              top: 0,
+              bottom: 0,
+              width: arrowSize,
+              child: buildVerticalArrow(false),
+            ),
+          ],
         );
     }
   }
