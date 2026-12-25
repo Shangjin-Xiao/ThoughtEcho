@@ -378,7 +378,7 @@ void main() {
   testWidgets(
     'identical points in a viewport smaller than the fit padding keep a finite zoom',
     (tester) async {
-      tester.view.physicalSize = const Size(300, 150);
+      tester.view.physicalSize = const Size(900, 140);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
