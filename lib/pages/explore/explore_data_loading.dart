@@ -1,6 +1,14 @@
 part of '../explore_page.dart';
 
 extension _ExploreDataLoading on _ExplorePageState {
+  void _notifyGuideTargetsReady() {
+    if (widget.onGuideTargetsReady == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !widget.isActive) return;
+      widget.onGuideTargetsReady?.call();
+    });
+  }
+
   /// 加载周期数据
   ///
   /// [showLoading] 为 false 时做静默刷新：保留当前内容，不把整页换成转圈，
@@ -131,12 +139,7 @@ extension _ExploreDataLoading on _ExplorePageState {
         _shouldAnimateOverview = dataChanged;
       });
 
-      if (widget.onGuideTargetsReady != null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || !widget.isActive) return;
-          widget.onGuideTargetsReady?.call();
-        });
-      }
+      _notifyGuideTargetsReady();
 
       finishLoadTracer({
         'period': _selectedPeriod,
@@ -154,6 +157,7 @@ extension _ExploreDataLoading on _ExplorePageState {
       _updateState(() {
         _isLoadingData = false;
       });
+      _notifyGuideTargetsReady();
       AppLogger.e('Failed to load period data', error: e);
       if (mounted) {
         final l10n = AppLocalizations.of(context);

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -249,7 +250,9 @@ class HomeGuideCoordinator {
 
     void schedule() {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
-        if (!_active || currentPage() != 2) {
+        if (!_active ||
+            currentPage() != 2 ||
+            !_isTargetVisibleInViewport(exploreMapKey)) {
           _explorePending = false;
           return;
         }
@@ -257,7 +260,10 @@ class HomeGuideCoordinator {
           context: context,
           guideId: 'explore_map_memory',
           targetKey: exploreMapKey,
-          shouldShow: () => _active && currentPage() == 2,
+          shouldShow: () =>
+              _active &&
+              currentPage() == 2 &&
+              _isTargetVisibleInViewport(exploreMapKey),
         );
         if (shown) _quota.consume();
         _explorePending = false;
@@ -270,6 +276,41 @@ class HomeGuideCoordinator {
     } else {
       _exploreDelay = Timer(delay, schedule);
     }
+  }
+
+  bool _isTargetVisibleInViewport(GlobalKey? key) {
+    final targetContext = key?.currentContext;
+    if (targetContext == null) return false;
+    final targetRender = targetContext.findRenderObject();
+    if (targetRender is! RenderBox ||
+        !targetRender.attached ||
+        !targetRender.hasSize) {
+      return false;
+    }
+
+    final targetRect =
+        targetRender.localToGlobal(Offset.zero) & targetRender.size;
+    if (targetRect.isEmpty) return false;
+
+    final scrollableBox =
+        Scrollable.maybeOf(targetContext)?.context.findRenderObject();
+    final Rect viewportRect;
+    if (scrollableBox is RenderBox &&
+        scrollableBox.attached &&
+        scrollableBox.hasSize) {
+      viewportRect =
+          scrollableBox.localToGlobal(Offset.zero) & scrollableBox.size;
+    } else {
+      final mediaSize = MediaQuery.maybeSizeOf(context);
+      if (mediaSize == null || mediaSize.isEmpty) return false;
+      viewportRect = Offset.zero & mediaSize;
+    }
+
+    final intersection = viewportRect.intersect(targetRect);
+    if (intersection.isEmpty) return false;
+    final minVisibleHeight =
+        math.min(targetRect.height, viewportRect.height) * 0.5;
+    return intersection.height >= minVisibleHeight;
   }
 
   void _scheduleSettingsGuide() {

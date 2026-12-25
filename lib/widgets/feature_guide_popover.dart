@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
 import '../models/feature_guide.dart';
 import '../theme/theme_style.dart';
 import '../utils/app_logger.dart';
@@ -147,8 +148,9 @@ class _FeatureGuidePopoverState extends State<FeatureGuidePopover>
     }
 
     if (widget.guide.targetKey != null) {
-      final renderBox =
-          _findTargetRenderBox(widget.guide.targetKey!.currentContext);
+      final renderBox = _findTargetRenderBox(
+        widget.guide.targetKey!.currentContext,
+      );
       final visible =
           renderBox != null && renderBox.attached && renderBox.hasSize;
       if (!visible) {
@@ -494,8 +496,9 @@ class _FeatureGuidePopoverState extends State<FeatureGuidePopover>
     final shape = AppShapeTokens.of(context);
     final cardColor = theme.cardColor;
     // 和气泡本体同一档投影强度，箭头才不会看起来是「贴上去的」。
-    final arrowShadowColor =
-        theme.shadowColor.withValues(alpha: shape.shadowOpacity * 3);
+    final arrowShadowColor = theme.shadowColor.withValues(
+      alpha: shape.shadowOpacity * 3,
+    );
 
     final popoverContent = Container(
       constraints: const BoxConstraints(maxWidth: 220, minWidth: 180),
@@ -567,17 +570,20 @@ class _FeatureGuidePopoverState extends State<FeatureGuidePopover>
               constraints.maxWidth.isFinite ? constraints.maxWidth : 220.0;
           final offset =
               arrowOffset.clamp(arrowSize, width - arrowSize).toDouble();
-          return Padding(
-            padding: EdgeInsets.only(left: offset - arrowSize),
-            child: CustomPaint(
-              painter: _ArrowPainter(
-                color: cardColor,
-                shadowColor: arrowShadowColor,
-                direction: isTop
-                    ? PopoverArrowDirection.top
-                    : PopoverArrowDirection.bottom,
+          return Align(
+            alignment: Alignment.topLeft,
+            child: Padding(
+              padding: EdgeInsets.only(left: offset - arrowSize),
+              child: CustomPaint(
+                painter: _ArrowPainter(
+                  color: cardColor,
+                  shadowColor: arrowShadowColor,
+                  direction: isTop
+                      ? PopoverArrowDirection.top
+                      : PopoverArrowDirection.bottom,
+                ),
+                size: const Size(arrowSize * 2, arrowSize),
               ),
-              size: const Size(arrowSize * 2, arrowSize),
             ),
           );
         },
@@ -591,17 +597,20 @@ class _FeatureGuidePopoverState extends State<FeatureGuidePopover>
               constraints.maxHeight.isFinite ? constraints.maxHeight : 120.0;
           final offset =
               arrowOffset.clamp(arrowSize, height - arrowSize).toDouble();
-          return Padding(
-            padding: EdgeInsets.only(top: offset - arrowSize),
-            child: CustomPaint(
-              painter: _ArrowPainter(
-                color: cardColor,
-                shadowColor: arrowShadowColor,
-                direction: isLeft
-                    ? PopoverArrowDirection.left
-                    : PopoverArrowDirection.right,
+          return Align(
+            alignment: Alignment.topLeft,
+            child: Padding(
+              padding: EdgeInsets.only(top: offset - arrowSize),
+              child: CustomPaint(
+                painter: _ArrowPainter(
+                  color: cardColor,
+                  shadowColor: arrowShadowColor,
+                  direction: isLeft
+                      ? PopoverArrowDirection.left
+                      : PopoverArrowDirection.right,
+                ),
+                size: const Size(arrowSize, arrowSize * 2),
               ),
-              size: const Size(arrowSize, arrowSize * 2),
             ),
           );
         },
