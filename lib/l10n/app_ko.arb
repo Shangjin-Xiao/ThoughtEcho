@@ -5075,5 +5075,6 @@
   "releaseV420MultiselectTitle": "통합 다중 선택 및 일괄 작업",
   "releaseV420MultiselectLede": "어느 노트든 길게 눌러 다중 선택 모드에 들어가고 태그 편집, 복사, 내보내기, 삭제를 한 번에 수행할 수 있어요.",
   "releaseV420AiRoutingTitle": "작업별 AI 모델 배정",
-  "releaseV420AiRoutingLede": "AI 설정에서 기본 배정과 기능별 선택을 전환해 작업에 맞게 주력·경량 모델을 지정할 수 있어요."
+  "releaseV420AiRoutingLede": "AI 설정에서 기본 배정과 기능별 선택을 전환해 작업에 맞게 주력·경량 모델을 지정할 수 있어요.",
+  "plainTextEditClearsRichFormatWarning": "여기서 본문을 수정하면 기존 서식과 임베드 콘텐츠가 초기화됩니다. 서식을 유지하려면 전체 화면 편집기에서 수정하세요."
 }

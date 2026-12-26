@@ -240,5 +240,6 @@
   "releaseV420MultiselectTitle": "Selección múltiple y acciones por lote",
   "releaseV420MultiselectLede": "Mantén pulsada cualquier nota para activar la selección unificada y editar etiquetas, copiar, exportar o eliminar en grupo.",
   "releaseV420AiRoutingTitle": "Modelos de IA por tarea",
-  "releaseV420AiRoutingLede": "En Ajustes de IA puedes alternar entre reparto básico o por función para combinar modelos principales y ligeros."
+  "releaseV420AiRoutingLede": "En Ajustes de IA puedes alternar entre reparto básico o por función para combinar modelos principales y ligeros.",
+  "plainTextEditClearsRichFormatWarning": "Editar el texto aquí borrará el formato enriquecido y los elementos incrustados. Cambia al editor de pantalla completa para conservarlos."
 }

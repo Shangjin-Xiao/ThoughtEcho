@@ -90,6 +90,12 @@ class NoteFullEditorPage extends StatefulWidget {
   final bool isRestoredDraft; // 新增：标记是否为恢复的草稿
   final String? restoredDraftId; // 新增：恢复草稿的原始ID
   final bool isFromDailyQuote; // 新增：标记是否来自每日一言
+  /// 新建笔记从快捷弹窗切入全屏编辑器时复用的预分配 ID。
+  ///
+  /// 与 `initialQuote.id`（表示数据库既有笔记、需走水合与 `updateQuote`）语义隔离：
+  /// 仅在新建保存（`addQuote`）时复用该 ID，防止快捷弹窗先触发慢写/超时重试后再切全屏产生重复笔记。
+  final String? draftNewNoteId;
+
   /// 保存成功后的回调，携带落库的笔记（用于调用方回写采纳状态）
   final void Function(Quote quote)? onSaved;
 
@@ -178,6 +184,7 @@ class NoteFullEditorPage extends StatefulWidget {
     this.isRestoredDraft = false, // 默认为 false
     this.restoredDraftId, // 恢复草稿的原始ID
     this.isFromDailyQuote = false, // 默认为 false
+    this.draftNewNoteId,
     this.onSaved,
   });
 
@@ -197,6 +204,10 @@ class _NoteFullEditorPageState extends State<NoteFullEditorPage> {
     }
     final quoteId = widget.initialQuote?.id;
     if (quoteId != null && quoteId.isNotEmpty) return quoteId;
+    final draftNewNoteId = widget.draftNewNoteId;
+    if (draftNewNoteId != null && draftNewNoteId.isNotEmpty) {
+      return 'new_note_$draftNewNoteId';
+    }
     return 'new_note_${const Uuid().v4()}';
   }
 

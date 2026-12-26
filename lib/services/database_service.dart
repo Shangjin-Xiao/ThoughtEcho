@@ -682,6 +682,13 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
   // 当前分页流加载代次。筛选条件或写操作刷新时递增，用于丢弃旧异步查询结果。
   int _quotesLoadGeneration = 0;
 
+  // 当前标签流刷新代次。每次发起刷新或生命周期结束时递增，用于丢弃晚归的旧快照。
+  int _tagsStreamGeneration = 0;
+
+  // 最近一次成功发布的标签流代次；用于仅丢弃早于已发布结果的旧快照，
+  // 避免较新刷新失败时把尚有效的较早结果一并丢弃。
+  int _tagsStreamPublishedGeneration = 0;
+
   // 添加存储当前加载的笔记列表的变量
   List<Quote> _currentQuotes = [];
 
@@ -802,6 +809,11 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
     return safeDatabase;
   }
 
+  static const Duration _defaultLockTimeout = Duration(seconds: 30);
+
+  @visibleForTesting
+  Duration? debugLockTimeout;
+
   /// 带锁和超时的数据库操作执行器，防止死锁
   Future<T> _executeWithLock<T>(
     String operationId,
@@ -811,12 +823,31 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
       throw StateError('后台只读数据库连接不允许执行写操作: $operationId');
     }
 
-    // 等待已有锁释放，使用循环处理多个等待者竞争的情况
+    final timeout = debugLockTimeout ?? _defaultLockTimeout;
+
+    Never throwLockWaitTimeout() {
+      final error = TimeoutException(
+        '等待数据库操作锁超时: $operationId',
+        timeout,
+      );
+      logError('数据库操作等待锁超时: $operationId', error: error);
+      throw error;
+    }
+
+    // 等待已有锁释放，使用循环处理多个等待者竞争的情况；
+    // 总等待时长受 timeout 约束，避免前序已超时但底层未结束的操作将同 ID 重试无限阻塞在锁外。
+    final lockWaitStopwatch = Stopwatch()..start();
     for (;;) {
       final existing = _databaseLock[operationId];
       if (existing == null) break;
+      final remaining = timeout - lockWaitStopwatch.elapsed;
+      if (remaining <= Duration.zero) {
+        throwLockWaitTimeout();
+      }
       try {
-        await existing.future;
+        await existing.future.timeout(remaining);
+      } on TimeoutException {
+        throwLockWaitTimeout();
       } catch (_) {
         // 前一个操作的失败不影响当前操作获取锁
       }
@@ -830,7 +861,7 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
 
     // 锁必须等 action 真正结束才能释放：Future.timeout 并不会取消底层操作，
     // 若超时即释放锁，下一个同 operationId 的操作会与仍在执行的旧操作并发写库。
-    final actionFuture = action();
+    final actionFuture = Future<T>.sync(action);
     unawaited(
       actionFuture.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
         if (!completer.isCompleted) completer.complete();
@@ -842,11 +873,11 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
 
     try {
       final result = await actionFuture.timeout(
-        const Duration(seconds: 30),
+        timeout,
         onTimeout: () {
           throw TimeoutException(
             '数据库操作超时: $operationId',
-            const Duration(seconds: 30),
+            timeout,
           );
         },
       );
@@ -1271,6 +1302,9 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
     if (_isDisposed) return;
 
     _isDisposed = true;
+    _quotesLoadGeneration++;
+    _tagsStreamGeneration++;
+    _tagsStreamPublishedGeneration = _tagsStreamGeneration;
     _coordinatorState.reset();
 
     // 关闭所有StreamController
@@ -1304,15 +1338,23 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
     // super.dispose();
   }
 
-  /// 重新初始化单例状态（用于紧急恢复场景）
-  /// 在 dispose() 后调用此方法可以重置单例状态，使其可以重新初始化
+  /// 重新初始化单例状态（用于紧急恢复场景）。
+  ///
+  /// 在 `dispose()` 后调用此方法可以重置单例状态，使其可以重新初始化。
+  /// 注意：若内部 `StreamController` 在 `dispose()` 后已被关闭并在此重建，
+  /// 先前通过 `watchTags()` / `watchQuotes()` 订阅旧流的监听者不会收到新流事件，
+  /// 调用方须重建页面或重新订阅。
   void reinitialize() {
     _isDisposed = false;
+    _quotesLoadGeneration++;
+    _tagsStreamGeneration++;
+    _tagsStreamPublishedGeneration = _tagsStreamGeneration;
     _isInitialized = false;
     _isInitializing = false;
     _isReadOnlyConnection = false;
     _initCompleter = null;
-    _databaseLock.clear();
+    // 仅清理已完成条目，保留仍在执行的底层操作锁，防止同 operationId 并发进入。
+    _databaseLock.removeWhere((_, completer) => completer.isCompleted);
 
     // 重新创建已关闭的 StreamController（dispose 后需要可恢复）。
     if (_tagsController.isClosed) {
@@ -1625,6 +1667,17 @@ class DatabaseService extends _DatabaseServiceBase
   static void clearTestDatabase() {
     _DatabaseServiceBase.clearTestDatabase();
   }
+
+  @visibleForTesting
+  Future<void> ensureStartupSystemTagsAndPublishStreamForTesting() =>
+      _ensureStartupSystemTagsAndPublishStream();
+
+  @visibleForTesting
+  Future<T> executeWithLockForTesting<T>(
+    String operationId,
+    Future<T> Function() action,
+  ) =>
+      _executeWithLock(operationId, action);
 
   static Future<void> closeDatabase({bool forMigration = false}) async {
     await _DatabaseServiceBase.closeDatabase(forMigration: forMigration);

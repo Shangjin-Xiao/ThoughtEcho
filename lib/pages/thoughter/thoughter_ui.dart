@@ -1396,7 +1396,30 @@ extension _ThoughterUI on _ThoughterPageState {
           !context.read<SettingsService>().skipNonFullscreenEditor) {
         final tags = await db.getTags();
         if (!mounted) return null;
+        final l10n = AppLocalizations.of(context);
         String? savedId;
+        Future<bool> saveNewQuote(Quote quote) async {
+          try {
+            await db.addQuote(quote);
+            savedId = quote.id;
+            return true;
+          } catch (e, stackTrace) {
+            logError(
+              '保存新笔记失败',
+              error: e,
+              stackTrace: stackTrace,
+              source: 'ThoughterPage',
+            );
+            if (mounted) {
+              AppSnackBar.error(
+                context,
+                l10n.saveFailedWithError(e.toString()),
+              );
+            }
+            return false;
+          }
+        }
+
         await AddNoteDialog.show<void>(
           context: context,
           prefilledContent: artifact.content,
@@ -1410,10 +1433,8 @@ extension _ThoughterUI on _ThoughterPageState {
           prefilledIncludeWeather: artifact.metadata['include_weather'] == true,
           useAIPrefilledLocationWeather: true,
           tags: tags,
-          onSave: (quote) async {
-            await db.addQuote(quote);
-            savedId = quote.id;
-          },
+          onSave: saveNewQuote,
+          onSaveWithResult: saveNewQuote,
         );
         return savedId;
       }
@@ -1461,14 +1482,49 @@ extension _ThoughterUI on _ThoughterPageState {
         ),
       );
     } else {
+      final l10n = AppLocalizations.of(context);
+      Future<bool> saveUpdatedQuote(Quote quote) async {
+        try {
+          final result = await db.updateQuote(quote);
+          if (result == QuoteUpdateResult.updated) {
+            savedId = quote.id;
+            return true;
+          }
+          if (mounted) {
+            AppSnackBar.error(
+              context,
+              switch (result) {
+                QuoteUpdateResult.notFound => l10n.noteNotFound,
+                QuoteUpdateResult.skippedDeleted =>
+                  l10n.noteUpdateSkippedDeleted,
+                QuoteUpdateResult.updated => l10n.noteUpdated,
+              },
+            );
+          }
+          return false;
+        } catch (e, stackTrace) {
+          logError(
+            '更新笔记失败',
+            error: e,
+            stackTrace: stackTrace,
+            source: 'ThoughterPage',
+          );
+          if (mounted) {
+            AppSnackBar.error(
+              context,
+              l10n.saveFailedWithError(e.toString()),
+            );
+          }
+          return false;
+        }
+      }
+
       await AddNoteDialog.show<void>(
         context: context,
         initialQuote: proposed,
         tags: tags,
-        onSave: (quote) async {
-          await db.updateQuote(quote);
-          savedId = quote.id;
-        },
+        onSave: saveUpdatedQuote,
+        onSaveWithResult: saveUpdatedQuote,
       );
     }
     return savedId;
@@ -1573,7 +1629,30 @@ extension _ThoughterUI on _ThoughterPageState {
       final db = context.read<DatabaseService>();
       final tags = await db.getTags();
       if (!mounted) return null;
+      final l10n = AppLocalizations.of(context);
       String? savedNoteId;
+      Future<bool> saveNewQuote(Quote quote) async {
+        try {
+          await db.addQuote(quote);
+          savedNoteId = quote.id;
+          return true;
+        } catch (e, stackTrace) {
+          logError(
+            '保存新笔记失败',
+            error: e,
+            stackTrace: stackTrace,
+            source: 'ThoughterPage',
+          );
+          if (mounted) {
+            AppSnackBar.error(
+              context,
+              l10n.saveFailedWithError(e.toString()),
+            );
+          }
+          return false;
+        }
+      }
+
       await AddNoteDialog.show(
         context: context,
         prefilledContent: content,
@@ -1584,10 +1663,8 @@ extension _ThoughterUI on _ThoughterPageState {
         prefilledIncludeWeather: includeWeather,
         useAIPrefilledLocationWeather: true,
         tags: tags,
-        onSave: (quote) {
-          savedNoteId = quote.id;
-          return db.addQuote(quote);
-        },
+        onSave: saveNewQuote,
+        onSaveWithResult: saveNewQuote,
       );
       return savedNoteId;
     }

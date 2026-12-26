@@ -229,6 +229,7 @@ mixin _DatabaseTagInitMixin on _DatabaseServiceBase {
   /// 若全部合规，直接填充标签流，避免连发 4 次 `SELECT * FROM categories` 与空写事务。
   @override
   Future<void> _ensureStartupSystemTagsAndPublishStream() async {
+    if (_isDisposed || _tagsController.isClosed) return;
     if (_DatabaseServiceBase._database == null ||
         !_DatabaseServiceBase._database!.isOpen) {
       await initDefaultHitokotoTags();
@@ -238,6 +239,8 @@ mixin _DatabaseTagInitMixin on _DatabaseServiceBase {
     }
 
     try {
+      final controller = _tagsController;
+      final generation = ++_tagsStreamGeneration;
       final db = database;
       final existingRows = await db.query('categories');
       final idToRow = <String, Map<String, dynamic>>{
@@ -255,7 +258,10 @@ mixin _DatabaseTagInitMixin on _DatabaseServiceBase {
             idToRow: idToRow,
             defaultCategories: defaultCategories,
           )) {
-        if (!_tagsController.isClosed) {
+        if (!_isDisposed &&
+            !controller.isClosed &&
+            identical(controller, _tagsController) &&
+            generation > _tagsStreamPublishedGeneration) {
           final parsed =
               existingRows.map((map) => NoteTag.fromMap(map)).toList();
           final hiddenTags = parsed
@@ -264,7 +270,8 @@ mixin _DatabaseTagInitMixin on _DatabaseServiceBase {
           final normalTags = parsed
               .where((c) => c.id != _DatabaseServiceBase.hiddenTagId)
               .toList();
-          _tagsController.add([...normalTags, ...hiddenTags]);
+          _tagsStreamPublishedGeneration = generation;
+          controller.add([...normalTags, ...hiddenTags]);
         }
         return;
       }
@@ -277,6 +284,7 @@ mixin _DatabaseTagInitMixin on _DatabaseServiceBase {
       );
     }
 
+    if (_isDisposed || _tagsController.isClosed) return;
     await initDefaultHitokotoTags();
     await getOrCreateHiddenTag();
     await _updateTagsStream();

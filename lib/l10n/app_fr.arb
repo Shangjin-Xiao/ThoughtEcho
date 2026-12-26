@@ -5068,5 +5068,6 @@
   "releaseV420MultiselectTitle": "Sélection multiple et actions groupées",
   "releaseV420MultiselectLede": "Un appui long sur une note ouvre la sélection unifiée pour éditer les étiquettes, copier, exporter ou supprimer en lot.",
   "releaseV420AiRoutingTitle": "Modèles IA attribués par tâche",
-  "releaseV420AiRoutingLede": "Dans les réglages IA, choisissez entre répartition simple et attribution par fonction pour associer modèles principaux et légers."
+  "releaseV420AiRoutingLede": "Dans les réglages IA, choisissez entre répartition simple et attribution par fonction pour associer modèles principaux et légers.",
+  "plainTextEditClearsRichFormatWarning": "Modifier le texte ici effacera la mise en forme enrichie et les éléments intégrés. Passez à l'éditeur plein écran pour les conserver."
 }

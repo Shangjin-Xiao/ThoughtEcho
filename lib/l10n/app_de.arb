@@ -240,5 +240,6 @@
   "releaseV420MultiselectTitle": "Einheitliche Mehrfachauswahl",
   "releaseV420MultiselectLede": "Ein langer Druck auf jede Notiz startet die Mehrfachauswahl für Tags, Kopieren, Export oder Löschen in einem Schritt.",
   "releaseV420AiRoutingTitle": "KI-Modelle je Aufgabe",
-  "releaseV420AiRoutingLede": "Wechsle in den KI-Einstellungen zwischen Basisverteilung und Aufgabenwahl, um Haupt- und Leichtgewichtsmodelle passend zuzuweisen."
+  "releaseV420AiRoutingLede": "Wechsle in den KI-Einstellungen zwischen Basisverteilung und Aufgabenwahl, um Haupt- und Leichtgewichtsmodelle passend zuzuweisen.",
+  "plainTextEditClearsRichFormatWarning": "Das Bearbeiten des Textes hier entfernt bestehende Rich-Text-Formatierungen und Einbettungen. Wechsle in den Vollbild-Editor, um sie zu behalten."
 }
