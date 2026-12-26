@@ -255,7 +255,8 @@ mixin _DatabaseTagInitMixin on _DatabaseServiceBase {
             idToRow: idToRow,
             defaultCategories: defaultCategories,
           )) {
-        if (!_tagsController.isClosed) {
+        if (!_isDisposed && !_tagsController.isClosed) {
+          _tagsStreamGeneration++;
           final parsed =
               existingRows.map((map) => NoteTag.fromMap(map)).toList();
           final hiddenTags = parsed

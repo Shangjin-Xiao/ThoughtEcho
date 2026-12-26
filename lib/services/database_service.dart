@@ -682,6 +682,9 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
   // 当前分页流加载代次。筛选条件或写操作刷新时递增，用于丢弃旧异步查询结果。
   int _quotesLoadGeneration = 0;
 
+  // 当前标签流刷新代次。每次发起刷新或生命周期结束时递增，用于丢弃晚归的旧快照。
+  int _tagsStreamGeneration = 0;
+
   // 添加存储当前加载的笔记列表的变量
   List<Quote> _currentQuotes = [];
 
@@ -1271,6 +1274,7 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
     if (_isDisposed) return;
 
     _isDisposed = true;
+    _tagsStreamGeneration++;
     _coordinatorState.reset();
 
     // 关闭所有StreamController
@@ -1308,6 +1312,7 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
   /// 在 dispose() 后调用此方法可以重置单例状态，使其可以重新初始化
   void reinitialize() {
     _isDisposed = false;
+    _tagsStreamGeneration++;
     _isInitialized = false;
     _isInitializing = false;
     _isReadOnlyConnection = false;

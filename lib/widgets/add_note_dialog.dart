@@ -49,6 +49,10 @@ class AddNoteDialog extends StatefulWidget {
   final Map<String, dynamic>? hitokotoData; // 添加一言API返回的完整数据
   final List<NoteTag> tags;
   final FutureOr<void> Function(Quote) onSave; // 关闭后由外层执行保存
+  /// 可选的严格保存回调：返回 true 表示已成功落库、false 表示失败。
+  /// 在需要等待落库结果后再继续流程（如跳转 AI 助手）时优先使用。
+  final Future<bool> Function(Quote)? onSaveWithResult;
+
   /// 预填充的标签 ID 列表
   final List<String>? prefilledTagIds;
 
@@ -74,6 +78,7 @@ class AddNoteDialog extends StatefulWidget {
     this.useAIPrefilledLocationWeather,
     required this.tags,
     required this.onSave,
+    this.onSaveWithResult,
   });
 
   /// 统一的快捷记事 ModalBottomSheet 调起方法。
@@ -93,6 +98,7 @@ class AddNoteDialog extends StatefulWidget {
     bool? useAIPrefilledLocationWeather,
     required List<NoteTag> tags,
     required FutureOr<void> Function(Quote) onSave,
+    Future<bool> Function(Quote)? onSaveWithResult,
   }) {
     return showModalBottomSheet<T>(
       context: context,
@@ -112,6 +118,7 @@ class AddNoteDialog extends StatefulWidget {
         useAIPrefilledLocationWeather: useAIPrefilledLocationWeather,
         tags: tags,
         onSave: onSave,
+        onSaveWithResult: onSaveWithResult,
       ),
     );
   }
@@ -1131,7 +1138,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
         summary: hydratedQuote?.summary,
         categoryId: hydratedQuote?.categoryId,
         editSource: widget.initialQuote?.editSource,
-        deltaContent: widget.initialQuote?.deltaContent,
+        deltaContent: _resolveDeltaContentForSave(hydratedQuote),
         dayPeriod: widget.initialQuote?.dayPeriod,
         extAttributes: hydratedQuote?.extAttributes,
       );
@@ -2017,9 +2024,45 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     return locationMissing || weatherMissing;
   }
 
+  /// 根据正文是否发生修改决定是否保留原富文本 deltaContent。
+  /// 正文未改时保留原富文本以保护格式与嵌入；正文已改时置空，
+  /// 避免全屏编辑器优先加载旧 deltaContent 导致文字修改被回退。
+  String? _resolveDeltaContentForSave(Quote? baseQuote) {
+    if (_contentController.text != _initialContent) {
+      return null;
+    }
+    return baseQuote?.deltaContent ?? widget.initialQuote?.deltaContent;
+  }
+
+  Future<bool> _persistQuoteAndAwait(Quote quote) async {
+    try {
+      final onSaveWithResult = widget.onSaveWithResult;
+      if (onSaveWithResult != null) {
+        return await onSaveWithResult(quote);
+      }
+      await Future<void>.sync(() => widget.onSave(quote));
+      return true;
+    } catch (e, stackTrace) {
+      logError(
+        '保存笔记失败',
+        error: e,
+        stackTrace: stackTrace,
+        source: 'AddNoteDialog',
+      );
+      if (mounted) {
+        AppSnackBar.error(
+          context,
+          AppLocalizations.of(context).saveFailedWithError(e.toString()),
+        );
+      }
+      return false;
+    }
+  }
+
   /// 保存笔记并退出
   /// 保存并关闭对话框。返回落库的笔记（含真实 id），失败或未保存时返回 null。
-  Future<Quote?> _saveAndExit() async {
+  /// [waitForSave] 为 true 时会等待持久化完成并确认成功后才关闭弹窗并返回。
+  Future<Quote?> _saveAndExit({bool waitForSave = false}) async {
     if (_isSaving || _waitingForFetch) return null;
 
     // 如果内容为空，直接返回
@@ -2138,9 +2181,23 @@ class _AddNoteDialogState extends State<AddNoteDialog>
             : null,
         dayPeriod: widget.initialQuote?.dayPeriod ?? currentDayPeriodKey,
         editSource: widget.initialQuote?.editSource,
-        deltaContent: widget.initialQuote?.deltaContent,
+        deltaContent: _resolveDeltaContentForSave(baseQuote),
         extAttributes: baseQuote?.extAttributes,
       );
+
+      if (waitForSave) {
+        if (mounted) _waitingForFetch = true;
+        final saveSucceeded = await _persistQuoteAndAwait(quote);
+        if (mounted) _waitingForFetch = false;
+        if (!saveSucceeded) {
+          _isSaving = false;
+          return null;
+        }
+        if (!mounted) {
+          _isSaving = false;
+          return null;
+        }
+      }
 
       if (mounted) {
         // 在 pop 前取好 messenger 引用（pop 后 context 失效）
@@ -2159,10 +2216,13 @@ class _AddNoteDialogState extends State<AddNoteDialog>
           );
         }
       }
-      unawaited(Future<void>.sync(() => widget.onSave(quote)));
+      if (!waitForSave) {
+        unawaited(Future<void>.sync(() => widget.onSave(quote)));
+      }
       return quote;
     } catch (e) {
       logDebug('创建非全屏笔记保存快照失败: $e');
+      if (mounted) _waitingForFetch = false;
       _isSaving = false;
     }
     return null;
@@ -2211,7 +2271,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
         ),
       );
       if (shouldSave != true || !mounted) return;
-      noteForAgent = await _saveAndExit();
+      noteForAgent = await _saveAndExit(waitForSave: true);
       // 保存失败时 _saveAndExit 已处理提示，这里不再跳转
       if (noteForAgent == null) return;
     } else if (navigator.canPop()) {
@@ -2219,7 +2279,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       navigator.pop();
     }
 
-    if (noteForAgent == null) return;
+    if (noteForAgent == null || !navigator.mounted) return;
     await navigator.push(
       MaterialPageRoute(
         builder: (_) => ThoughterPage(

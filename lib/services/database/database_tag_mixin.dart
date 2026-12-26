@@ -472,9 +472,17 @@ mixin _DatabaseTagMixin on _DatabaseServiceBase {
 
   @override
   Future<void> _updateTagsStream() async {
+    if (_isDisposed || _tagsController.isClosed) return;
+    final controller = _tagsController;
+    final generation = ++_tagsStreamGeneration;
     final categories = await getTags();
-    if (_tagsController.isClosed) return;
-    _tagsController.add(categories);
+    if (_isDisposed ||
+        controller.isClosed ||
+        !identical(controller, _tagsController) ||
+        generation != _tagsStreamGeneration) {
+      return;
+    }
+    controller.add(categories);
   }
 
   /// 更新标签信息

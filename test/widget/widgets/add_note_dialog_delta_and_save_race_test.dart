@@ -1,0 +1,457 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_quill/flutter_quill.dart' as quill;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:provider/provider.dart';
+import 'package:thoughtecho/gen_l10n/app_localizations.dart';
+import 'package:thoughtecho/models/ai_task.dart';
+import 'package:thoughtecho/models/app_settings.dart';
+import 'package:thoughtecho/models/local_ai_settings.dart';
+import 'package:thoughtecho/models/note_tag.dart';
+import 'package:thoughtecho/models/quote_model.dart';
+import 'package:thoughtecho/pages/note_full_editor_page.dart';
+import 'package:thoughtecho/pages/thoughter_page.dart';
+import 'package:thoughtecho/services/ai_service.dart';
+import 'package:thoughtecho/services/database_service.dart';
+import 'package:thoughtecho/services/feature_guide_service.dart';
+import 'package:thoughtecho/services/location_service.dart';
+import 'package:thoughtecho/services/settings_service.dart';
+import 'package:thoughtecho/services/unified_log_service.dart';
+import 'package:thoughtecho/services/weather_service.dart';
+import 'package:thoughtecho/widgets/add_note_ai_menu.dart';
+import 'package:thoughtecho/widgets/add_note_dialog.dart';
+
+import '../../test_harness.dart';
+
+class _TestSettingsService extends ChangeNotifier implements SettingsService {
+  @override
+  bool get autoAttachLocation => false;
+
+  @override
+  bool get autoAttachWeather => false;
+
+  @override
+  String? get defaultAuthor => null;
+
+  @override
+  String? get defaultSource => null;
+
+  @override
+  List<String> get defaultTagIds => const [];
+
+  @override
+  AppSettings get appSettings => AppSettings(developerMode: false);
+
+  @override
+  bool get enableFirstOpenScrollPerfMonitor => false;
+
+  @override
+  LocalAISettings get localAISettings => const LocalAISettings();
+
+  @override
+  bool get addNoteDialogDeferAutoMetadata => false;
+
+  @override
+  bool get addNoteDialogAutoFocus => false;
+
+  @override
+  String? get localeCode => null;
+
+  @override
+  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _TestLocationService extends ChangeNotifier implements LocationService {
+  @override
+  bool get hasLocationPermission => false;
+
+  @override
+  bool get isLocationServiceEnabled => false;
+
+  @override
+  Position? get currentPosition => null;
+
+  @override
+  String? get currentPoiName => null;
+
+  @override
+  String getFormattedLocation() => '';
+
+  @override
+  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _TestWeatherService extends ChangeNotifier implements WeatherService {
+  @override
+  bool get hasData => false;
+
+  @override
+  String? get currentWeather => null;
+
+  @override
+  String? get temperature => null;
+
+  @override
+  String getFormattedWeather(AppLocalizations l10n) => '';
+
+  @override
+  IconData getWeatherIconData() => Icons.wb_sunny;
+
+  @override
+  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _TestDatabaseService extends ChangeNotifier implements DatabaseService {
+  _TestDatabaseService(this._quote);
+
+  final Quote _quote;
+
+  @override
+  Future<Quote?> getQuoteById(String id, {bool includeDeleted = false}) async {
+    return id == _quote.id ? _quote : null;
+  }
+
+  @override
+  Future<List<NoteTag>> getTags() async => const [];
+
+  @override
+  Stream<List<NoteTag>> watchTags() => const Stream.empty();
+
+  @override
+  Future<NoteTag?> getTagById(String id) async => null;
+
+  @override
+  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _TestFeatureGuideService extends ChangeNotifier
+    implements FeatureGuideService {
+  @override
+  bool hasShown(String guideId) => true;
+
+  @override
+  bool hasShownAll(List<String> guideIds) => true;
+
+  @override
+  bool hasShownAny(List<String> guideIds) => true;
+
+  @override
+  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _TestAIService extends ChangeNotifier implements AIService {
+  @override
+  bool hasValidApiKey({AITask? task}) => true;
+
+  @override
+  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _RecordingNavigatorObserver extends NavigatorObserver {
+  final List<Route<dynamic>> pushedRoutes = [];
+  int popCount = 0;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    pushedRoutes.add(route);
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    popCount++;
+  }
+}
+
+Widget _buildDialogApp({
+  required Quote initialQuote,
+  required FutureOr<void> Function(Quote) onSave,
+  Future<bool> Function(Quote)? onSaveWithResult,
+  required _RecordingNavigatorObserver observer,
+}) {
+  return MultiProvider(
+    providers: [
+      ChangeNotifierProvider<SettingsService>.value(
+        value: _TestSettingsService(),
+      ),
+      ChangeNotifierProvider<LocationService>.value(
+        value: _TestLocationService(),
+      ),
+      ChangeNotifierProvider<WeatherService>.value(
+        value: _TestWeatherService(),
+      ),
+      ChangeNotifierProvider<DatabaseService>.value(
+        value: _TestDatabaseService(initialQuote),
+      ),
+      ChangeNotifierProvider<FeatureGuideService>.value(
+        value: _TestFeatureGuideService(),
+      ),
+      ChangeNotifierProvider<AIService>.value(
+        value: _TestAIService(),
+      ),
+    ],
+    child: MaterialApp(
+      navigatorObservers: [observer],
+      localizationsDelegates: const [
+        ...AppLocalizations.localizationsDelegates,
+        quill.FlutterQuillLocalizations.delegate,
+      ],
+      supportedLocales: AppLocalizations.supportedLocales,
+      locale: const Locale('zh'),
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => AddNoteDialog.show<void>(
+              context: context,
+              initialQuote: initialQuote,
+              tags: const [],
+              onSave: onSave,
+              onSaveWithResult: onSaveWithResult,
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+Quote _richQuote() => Quote(
+      id: 'rich-note-1',
+      content: '旧富文本正文',
+      sourceAuthor: '原作者',
+      date: '2026-12-01T08:00:00.000Z',
+      editSource: 'fullscreen',
+      deltaContent:
+          '[{"insert":"旧富文本正文","attributes":{"bold":true}},{"insert":"\\n"}]',
+    );
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() async {
+    await TestHarness.initialize();
+  });
+
+  tearDownAll(() {
+    UnifiedLogService.instance.dispose();
+  });
+
+  testWidgets('AddNoteDialog 修改正文保存时清空旧 deltaContent',
+      (WidgetTester tester) async {
+    Quote? saved;
+    final observer = _RecordingNavigatorObserver();
+
+    await tester.pumpWidget(
+      _buildDialogApp(
+        initialQuote: _richQuote(),
+        onSave: (quote) => saved = quote,
+        observer: observer,
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '修改后的正文');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('add_note_save_button')));
+    await tester.pumpAndSettle();
+
+    expect(saved, isNotNull);
+    expect(saved!.content, '修改后的正文');
+    expect(saved!.deltaContent, isNull);
+  });
+
+  testWidgets('AddNoteDialog 仅修改作者未改正文时保留原 deltaContent',
+      (WidgetTester tester) async {
+    Quote? saved;
+    final quote = _richQuote();
+    final observer = _RecordingNavigatorObserver();
+
+    await tester.pumpWidget(
+      _buildDialogApp(
+        initialQuote: quote,
+        onSave: (q) => saved = q,
+        observer: observer,
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).at(1), '新作者');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('add_note_save_button')));
+    await tester.pumpAndSettle();
+
+    expect(saved, isNotNull);
+    expect(saved!.content, quote.content);
+    expect(saved!.deltaContent, quote.deltaContent);
+  });
+
+  testWidgets('AddNoteDialog 修改正文后跳转全屏编辑器时不再携带旧 deltaContent',
+      (WidgetTester tester) async {
+    final observer = _RecordingNavigatorObserver();
+
+    await tester.pumpWidget(
+      _buildDialogApp(
+        initialQuote: _richQuote(),
+        onSave: (_) {},
+        observer: observer,
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '跳全屏前的新正文');
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('全屏编辑'));
+    await tester.pumpAndSettle();
+
+    final editorFinder = find.byType(NoteFullEditorPage);
+    expect(editorFinder, findsOneWidget);
+    final editor = tester.widget<NoteFullEditorPage>(editorFinder);
+    expect(editor.initialContent, '跳全屏前的新正文');
+    expect(editor.initialQuote?.deltaContent, isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  testWidgets('_openAiAssistant 在 onSave 落库完成前不关弹窗也不跳转 ThoughterPage',
+      (WidgetTester tester) async {
+    final saveCompleter = Completer<void>();
+    Quote? saved;
+    final observer = _RecordingNavigatorObserver();
+
+    await tester.pumpWidget(
+      _buildDialogApp(
+        initialQuote: _richQuote(),
+        onSave: (q) {
+          saved = q;
+          return saveCompleter.future;
+        },
+        observer: observer,
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '等待落库后再问AI');
+    await tester.pump();
+
+    final aiMenu = tester.widget<AddNoteAIMenu>(find.byType(AddNoteAIMenu));
+    unawaited(aiMenu.onOpenAiAssistant('润色一下'));
+    await tester.pumpAndSettle();
+
+    // 确认保存并继续
+    await tester.tap(find.text('保存并继续'));
+    await tester.pump();
+    await tester.pump();
+
+    // 落库未完成：弹窗仍打开、尚未 push ThoughterPage
+    expect(saved, isNotNull);
+    expect(find.byType(AddNoteDialog), findsOneWidget);
+    expect(
+      observer.pushedRoutes.whereType<MaterialPageRoute<dynamic>>().length,
+      1, // 仅有初始 home 路由（bottom sheet 为 ModalBottomSheetRoute）
+    );
+
+    // 放行落库：弹窗关闭并 push ThoughterPage 路由
+    saveCompleter.complete();
+    await tester.pump();
+    await tester.pump();
+
+    final pushedMaterialRoutes =
+        observer.pushedRoutes.whereType<MaterialPageRoute<dynamic>>().toList();
+    expect(pushedMaterialRoutes.length, 2);
+    final pushedWidget = pushedMaterialRoutes.last.builder(
+      tester.element(find.byType(MaterialApp)),
+    );
+    expect(pushedWidget, isA<ThoughterPage>());
+    expect((pushedWidget as ThoughterPage).quote?.content, '等待落库后再问AI');
+    expect(pushedWidget.quote?.deltaContent, isNull);
+
+    // 清理异常（因测试精简容器未挂载 ThoughterPage 所需的会话服务）
+    tester.takeException();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  testWidgets('_openAiAssistant 在 onSave 抛错时保留弹窗并阻止跳转',
+      (WidgetTester tester) async {
+    final observer = _RecordingNavigatorObserver();
+
+    await tester.pumpWidget(
+      _buildDialogApp(
+        initialQuote: _richQuote(),
+        onSave: (_) async {
+          throw StateError('disk full');
+        },
+        observer: observer,
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '落库失败的文本');
+    await tester.pump();
+
+    final aiMenu = tester.widget<AddNoteAIMenu>(find.byType(AddNoteAIMenu));
+    unawaited(aiMenu.onOpenAiAssistant('润色一下'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('保存并继续'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AddNoteDialog), findsOneWidget);
+    expect(find.text('落库失败的文本'), findsOneWidget);
+    expect(
+      observer.pushedRoutes.whereType<MaterialPageRoute<dynamic>>().length,
+      1,
+    );
+    expect(find.byType(SnackBar), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  testWidgets('_openAiAssistant 在 onSaveWithResult 返回 false 时保留弹窗并阻止跳转',
+      (WidgetTester tester) async {
+    final observer = _RecordingNavigatorObserver();
+    var onSaveCalled = false;
+
+    await tester.pumpWidget(
+      _buildDialogApp(
+        initialQuote: _richQuote(),
+        onSave: (_) => onSaveCalled = true,
+        onSaveWithResult: (_) async => false,
+        observer: observer,
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '结果失败的文本');
+    await tester.pump();
+
+    final aiMenu = tester.widget<AddNoteAIMenu>(find.byType(AddNoteAIMenu));
+    unawaited(aiMenu.onOpenAiAssistant('润色一下'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('保存并继续'));
+    await tester.pumpAndSettle();
+
+    expect(onSaveCalled, isFalse);
+    expect(find.byType(AddNoteDialog), findsOneWidget);
+    expect(find.text('结果失败的文本'), findsOneWidget);
+    expect(
+      observer.pushedRoutes.whereType<MaterialPageRoute<dynamic>>().length,
+      1,
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+}

@@ -1,6 +1,7 @@
 /// Basic unit tests for DatabaseService
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -202,5 +203,126 @@ void main() {
         DatabaseService.clearTestDatabase();
       }
     });
+
+    test('refreshAllData drops stale out-of-order watchTags snapshots',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('db_service_tags_order_');
+      final originalDbPath = await databaseFactory.getDatabasesPath();
+      addTearDown(() async {
+        DatabaseService.clearTestDatabase();
+        await databaseFactory.setDatabasesPath(originalDbPath);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      await databaseFactory.setDatabasesPath(tempDir.path);
+      DatabaseService.clearTestDatabase();
+
+      final service = _ControllableTagsDatabaseService();
+      try {
+        await service.init();
+
+        final emissions = <List<NoteTag>>[];
+        final sub = service.watchTags().listen(emissions.add);
+        addTearDown(sub.cancel);
+
+        // 先放行 watchTags() 自身触发的首次刷新。
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        final initialCount = emissions.length;
+
+        final staleCompleter = Completer<List<NoteTag>>();
+        final freshCompleter = Completer<List<NoteTag>>();
+        service.nextGetTags = [staleCompleter.future, freshCompleter.future];
+
+        service.refreshAllData();
+        service.refreshAllData();
+
+        freshCompleter.complete([NoteTag(id: 'fresh', name: '新标签')]);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(emissions.length, initialCount + 1);
+        expect(emissions.last.map((t) => t.id), ['fresh']);
+
+        // 较早发起的旧快照晚归，必须被丢弃而不能覆盖新标签。
+        staleCompleter.complete([NoteTag(id: 'stale', name: '旧标签')]);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(emissions.length, initialCount + 1);
+        expect(emissions.last.map((t) => t.id), ['fresh']);
+      } finally {
+        service.dispose();
+        await DatabaseService.closeDatabase();
+        DatabaseService.clearTestDatabase();
+      }
+    });
+
+    test(
+        'refreshAllData drops in-flight watchTags snapshot after dispose and reinitialize',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('db_service_tags_dispose_');
+      final originalDbPath = await databaseFactory.getDatabasesPath();
+      addTearDown(() async {
+        DatabaseService.clearTestDatabase();
+        await databaseFactory.setDatabasesPath(originalDbPath);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      await databaseFactory.setDatabasesPath(tempDir.path);
+      DatabaseService.clearTestDatabase();
+
+      final service = _ControllableTagsDatabaseService();
+      try {
+        await service.init();
+
+        final oldEmissions = <List<NoteTag>>[];
+        final oldSub = service.watchTags().listen(oldEmissions.add);
+        addTearDown(oldSub.cancel);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        final countBeforeDispose = oldEmissions.length;
+
+        final inFlightCompleter = Completer<List<NoteTag>>();
+        service.nextGetTags = [inFlightCompleter.future];
+        service.refreshAllData();
+
+        service.dispose();
+        service.reinitialize();
+
+        final newEmissions = <List<NoteTag>>[];
+        final newSub = service.watchTags().listen(newEmissions.add);
+        addTearDown(newSub.cancel);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        inFlightCompleter.complete([NoteTag(id: 'ghost', name: '过期快照')]);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        expect(oldEmissions.length, countBeforeDispose);
+        expect(
+          newEmissions.any((list) => list.any((t) => t.id == 'ghost')),
+          isFalse,
+        );
+      } finally {
+        service.dispose();
+        await DatabaseService.closeDatabase();
+        DatabaseService.clearTestDatabase();
+      }
+    });
   });
+}
+
+class _ControllableTagsDatabaseService extends DatabaseService {
+  _ControllableTagsDatabaseService() : super.forTesting();
+
+  List<Future<List<NoteTag>>> nextGetTags = const [];
+  int _index = 0;
+
+  @override
+  Future<List<NoteTag>> getTags() {
+    if (_index < nextGetTags.length) {
+      return nextGetTags[_index++];
+    }
+    return super.getTags();
+  }
 }
