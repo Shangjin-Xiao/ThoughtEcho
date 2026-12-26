@@ -57,6 +57,8 @@ class AIConnectionTester {
     // 超时交给 client 自己：`Future.timeout` 只让等待方提前返回，底层请求会继续
     // 跑到底，`chatCompletion` 里的 `client.close()` 也要等它跑完才执行——用户
     // 连点几次「测试连接」就会攒下一批在飞的连接。
+    final testMaxTokens =
+        provider.supportsThinking ? _thinkingTestMaxTokens : _testMaxTokens;
     return await OpenAIStreamService().chatCompletion(
       provider: provider,
       messages: [
@@ -64,15 +66,17 @@ class AIConnectionTester {
         openai.ChatMessage.user(userMessage),
       ],
       temperature: 0.1,
-      maxTokens: _testMaxTokens,
-      // 思考模型会把 token 预算全花在推理上、正文返回空，测试没必要为此付钱等待。
-      enableThinking: false,
+      maxTokens: testMaxTokens,
+      isConnectionTest: true,
       timeout: timeout,
     );
   }
 
-  /// 测试请求的 token 上限。只要能回一句话就够，给推理模型留一点余量。
+  /// 普通模型测试请求的 token 上限。
   static const int _testMaxTokens = 64;
+
+  /// 思考模型测试请求的 token 上限（为无法关闭思考的常驻推理模型预留足够余量）。
+  static const int _thinkingTestMaxTokens = 256;
 
   /// 将连接测试异常转换为面向当前界面语言的提示文本。
   static String formatError(Object error, AppLocalizations l10n) {

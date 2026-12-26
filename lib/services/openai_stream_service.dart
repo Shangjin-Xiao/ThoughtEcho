@@ -5,9 +5,12 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:openai_dart/openai_dart.dart' as openai;
 
+import '../models/ai_model_metadata.dart';
 import '../models/ai_provider_settings.dart';
+import '../models/ai_task.dart';
 import '../utils/ai_endpoint_security.dart';
 import '../utils/app_logger.dart';
+import 'ai_request_compiler.dart';
 
 /// 当服务商配置使用了运行链路尚未支持的协议（例如原生 Anthropic `/v1/messages`）时抛出。
 class UnsupportedAIProtocolError extends UnsupportedError {
@@ -189,10 +192,11 @@ class OpenAIStreamService extends ChangeNotifier {
       path = '/v1';
     }
 
-    // 如果路径不以 /v1 结尾且不是已知的 API 路径（如
-    // OpenRouter 的 /api/v1），则追加 /v1。
-    // 对于已有路径如 /api/v1 的保持不变
-    if (!path.endsWith('/v1') &&
+    // 如果路径不以版本段（如 /v1、/api/paas/v4、/api/v3）或 /openai 结尾且不含 /v1/，则追加 /v1。
+    final segments = path.split('/').where((s) => s.isNotEmpty).toList();
+    final lastSegment = segments.isNotEmpty ? segments.last.toLowerCase() : '';
+    final isVersionedTail = RegExp(r'^v\d+[a-z]*$').hasMatch(lastSegment);
+    if (!isVersionedTail &&
         !path.contains('/v1/') &&
         !path.endsWith('/openai') &&
         path != '/v1') {
@@ -258,34 +262,38 @@ class OpenAIStreamService extends ChangeNotifier {
   /// 注意：openai_dart 的 `ChatCompletionCreateRequest` 不含
   /// `stream` 参数——`createStream()` 方法会自动在请求体中
   /// 注入 `stream: true`。
-  ///
-  /// 对于 OpenRouter 上的混合思考模型（如 qwen3、deepseek-v3.1），
-  /// 当 [enableThinking] 显式指定时，会注入 `reasoning` 参数：
-  /// - `true`  → `reasoning: {effort: "high", exclude: false}`
-  /// - `false` → `reasoning: {effort: "none", exclude: true}`
   static openai.ChatCompletionCreateRequest buildChatRequest({
     required AIProviderSettings provider,
     required List<openai.ChatMessage> messages,
     double? temperature,
     int? maxTokens,
     bool? enableThinking,
+    AITask? task,
+    AIThinkingLevel? thinkingLevel,
+    bool isConnectionTest = false,
   }) {
-    openai.OpenRouterReasoning? openRouterReasoning;
-
-    final resolvedThinking = enableThinking ?? provider.enableThinking;
-    if (resolvedThinking != null && _isOpenRouterProvider(provider)) {
-      if (resolvedThinking) {
-        openRouterReasoning = const openai.OpenRouterReasoning(
-          effort: 'high',
-          exclude: false,
-        );
-      } else {
-        openRouterReasoning = const openai.OpenRouterReasoning(
-          effort: 'none',
-          exclude: true,
-        );
-      }
-    }
+    final resolvedLevel = AIRequestCompiler.resolveThinkingLevel(
+      provider: provider,
+      task: task,
+      explicitLevel: thinkingLevel,
+      legacyEnableThinking: enableThinking,
+      isConnectionTest: isConnectionTest,
+    );
+    final isExplicitRequest = enableThinking != null ||
+        thinkingLevel != null ||
+        isConnectionTest ||
+        provider.effectiveThinkingLevel.isExplicit;
+    final openRouterReasoning = AIRequestCompiler.toOpenRouterReasoning(
+      provider: provider,
+      resolvedLevel: resolvedLevel,
+      isExplicitRequest: isExplicitRequest,
+    );
+    final standardEffort = provider.openAIDialect == OpenAIDialect.standard
+        ? AIRequestCompiler.toOpenAIDartReasoningEffortFor(
+            provider,
+            resolvedLevel,
+          )
+        : null;
 
     return openai.ChatCompletionCreateRequest(
       model: provider.model,
@@ -293,6 +301,7 @@ class OpenAIStreamService extends ChangeNotifier {
       temperature: temperature ?? provider.temperature,
       maxTokens:
           maxTokens ?? (provider.maxTokens > 0 ? provider.maxTokens : null),
+      reasoningEffort: standardEffort,
       openRouterReasoning: openRouterReasoning,
     );
   }
@@ -306,6 +315,7 @@ class OpenAIStreamService extends ChangeNotifier {
     required List<openai.ChatMessage> messages,
     double? temperature,
     int? maxTokens,
+    AITask? task,
   }) {
     return processStreamToText(
       _createStream(
@@ -313,6 +323,7 @@ class OpenAIStreamService extends ChangeNotifier {
         messages: messages,
         temperature: temperature,
         maxTokens: maxTokens,
+        task: task,
       ),
     );
   }
@@ -321,25 +332,25 @@ class OpenAIStreamService extends ChangeNotifier {
   ///
   /// [onThinking] 在收到 reasoning_content/reasoning delta 时回调。
   /// 同时仍然返回 `Stream<String>` 用于普通响应文本。
-  ///
-  /// 对于 Ollama 模型，当 [enableThinking] 为 true（或自动推断为 true）时，
-  /// 会在请求体中注入 `think: true` 参数（通过自定义 SSE 流）。
   Stream<String> streamChatWithThinking({
     required AIProviderSettings provider,
     required List<openai.ChatMessage> messages,
     double? temperature,
     int? maxTokens,
     bool? enableThinking,
+    AITask? task,
+    AIThinkingLevel? thinkingLevel,
     void Function(String thinkingContent)? onThinking,
   }) {
-    final resolvedThinking = enableThinking ?? provider.enableThinking;
     return processStreamToText(
       _createStream(
         provider: provider,
         messages: messages,
         temperature: temperature,
         maxTokens: maxTokens,
-        enableThinking: resolvedThinking,
+        enableThinking: enableThinking,
+        task: task,
+        thinkingLevel: thinkingLevel,
       ),
       onThinking: onThinking,
     );
@@ -354,12 +365,15 @@ class OpenAIStreamService extends ChangeNotifier {
     double? temperature,
     int? maxTokens,
     bool? enableThinking,
+    AITask? task,
+    AIThinkingLevel? thinkingLevel,
+    bool isConnectionTest = false,
     Duration? timeout,
   }) async {
     final config = timeout != null
         ? buildOpenAIConfig(provider, timeout: timeout)
         : buildOpenAIConfig(provider);
-    final client = openai.OpenAIClient(config: config);
+    openai.OpenAIClient? client;
 
     try {
       final request = buildChatRequest(
@@ -368,13 +382,36 @@ class OpenAIStreamService extends ChangeNotifier {
         temperature: temperature,
         maxTokens: maxTokens,
         enableThinking: enableThinking,
+        task: task,
+        thinkingLevel: thinkingLevel,
+        isConnectionTest: isConnectionTest,
+      );
+
+      final requestBody = request.toJson();
+      final needsCustomBody = applyProviderThinkingParams(
+        requestBody,
+        provider: provider,
+        enableThinking: enableThinking,
+        task: task,
+        thinkingLevel: thinkingLevel,
+        isConnectionTest: isConnectionTest,
       );
 
       logDebug(
         '[OpenAIStreamService] chatCompletion: '
-        'model=${provider.model}, baseUrl=${config.baseUrl}',
+        'model=${provider.model}, baseUrl=${config.baseUrl}, '
+        'needsCustomBody=$needsCustomBody',
       );
 
+      if (needsCustomBody) {
+        final completion = await _chatCompletionWithCustomBody(
+          config: config,
+          requestBody: requestBody,
+        );
+        return extractTextFromCompletion(completion);
+      }
+
+      client = openai.OpenAIClient(config: config);
       final response = await client.chat.completions.create(request);
       return extractTextFromCompletion(response);
     } catch (e, stack) {
@@ -385,7 +422,7 @@ class OpenAIStreamService extends ChangeNotifier {
       );
       rethrow;
     } finally {
-      client.close();
+      client?.close();
     }
   }
 
@@ -512,6 +549,8 @@ class OpenAIStreamService extends ChangeNotifier {
     double? temperature,
     int? maxTokens,
     bool? enableThinking,
+    AITask? task,
+    AIThinkingLevel? thinkingLevel,
   }) {
     final controller = StreamController<openai.ChatStreamEvent>();
 
@@ -525,6 +564,8 @@ class OpenAIStreamService extends ChangeNotifier {
           temperature: temperature,
           maxTokens: maxTokens,
           enableThinking: enableThinking,
+          task: task,
+          thinkingLevel: thinkingLevel,
         );
 
         final requestBody = request.toJson();
@@ -532,6 +573,8 @@ class OpenAIStreamService extends ChangeNotifier {
           requestBody,
           provider: provider,
           enableThinking: enableThinking,
+          task: task,
+          thinkingLevel: thinkingLevel,
         );
 
         logDebug(
@@ -539,20 +582,17 @@ class OpenAIStreamService extends ChangeNotifier {
           'model=${provider.model}, '
           'baseUrl=${config.baseUrl}, '
           'thinking=$enableThinking, '
-          'providerThinking=${provider.enableThinking}, '
+          'providerThinkingLevel=${provider.effectiveThinkingLevel.storageKey}, '
           'needsCustomBody=$needsCustomBody',
         );
 
         if (needsCustomBody) {
-          // Ollama / Gemini + thinking: 使用自定义 HTTP 请求注入厂商扩展参数
-          // 因为 openai_dart 不直接支持 think / extra_body 字段
           await _streamWithCustomBody(
             config: config,
             requestBody: requestBody,
             controller: controller,
           );
         } else {
-          // 普通请求：直接使用 openai_dart 的 createStream
           client = openai.OpenAIClient(config: config);
           final stream = client.chat.completions.createStream(request);
 
@@ -581,6 +621,48 @@ class OpenAIStreamService extends ChangeNotifier {
     }();
 
     return controller.stream;
+  }
+
+  /// 使用自定义 JSON body 发起非流式聊天完成请求（与 [_streamWithCustomBody] 保持同路同参）。
+  Future<openai.ChatCompletion> _chatCompletionWithCustomBody({
+    required openai.OpenAIConfig config,
+    required Map<String, dynamic> requestBody,
+    http.Client? httpClient,
+  }) async {
+    final body = Map<String, dynamic>.from(requestBody)..['stream'] = false;
+    final baseUrl = config.baseUrl.endsWith('/')
+        ? config.baseUrl.substring(0, config.baseUrl.length - 1)
+        : config.baseUrl;
+    final url = Uri.parse('$baseUrl/chat/completions');
+
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    };
+    if (config.authProvider case final auth?) {
+      headers.addAll(auth.getHeaders());
+    }
+    headers.addAll(config.defaultHeaders);
+
+    final client = httpClient ?? http.Client();
+    try {
+      final response = await client
+          .post(url, headers: headers, body: jsonEncode(body))
+          .timeout(config.timeout);
+      if (response.statusCode != 200) {
+        final rawError = utf8.decode(response.bodyBytes, allowMalformed: true);
+        throw Exception('AI 请求失败 (HTTP ${response.statusCode}): $rawError');
+      }
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('AI 非流式响应格式无效');
+      }
+      return openai.ChatCompletion.fromJson(decoded);
+    } finally {
+      if (httpClient == null) {
+        client.close();
+      }
+    }
   }
 
   /// 使用自定义 JSON body 发起 SSE 流式请求
@@ -757,97 +839,76 @@ class OpenAIStreamService extends ChangeNotifier {
         httpClient: httpClient,
       );
 
-  /// 判断是否为 OpenRouter 提供商
-  static bool _isOpenRouterProvider(AIProviderSettings provider) {
-    return provider.isOpenRouter;
-  }
+  /// 使用自定义 JSON body 发起非流式聊天完成请求（与 [streamWithCustomBody] 保持同路同参）。
+  Future<openai.ChatCompletion> chatCompletionWithCustomBody({
+    required openai.OpenAIConfig config,
+    required Map<String, dynamic> requestBody,
+    http.Client? httpClient,
+  }) =>
+      _chatCompletionWithCustomBody(
+        config: config,
+        requestBody: requestBody,
+        httpClient: httpClient,
+      );
 
-  /// 判断是否为 Ollama 提供商
-  ///
-  /// 注意：只匹配本地 Ollama（localhost/127.0.0.1）或显式 id / slug 为本地 ollama 的提供商。
-  /// 远程服务如 ollama.com 上的模型不应被误判为本地 Ollama。
-  static bool _isOllamaProvider(AIProviderSettings provider) {
-    final slug = (provider.providerSlug ?? '').trim().toLowerCase();
-    return provider.id == 'ollama' ||
-        provider.id == 'ollama_local' ||
-        slug == 'ollama' ||
-        slug == 'ollama_local' ||
-        provider.apiUrl.contains('localhost:11434') ||
-        provider.apiUrl.contains('127.0.0.1:11434');
-  }
-
-  /// 这条链路决定 Ollama 那边注不注入 `think: true`。
-  ///
-  /// 关键在最后那个兜底：调用方不表态（null）时落到 `supportsThinking`，而它
-  /// 对 gemma4 / qwen3 这类混合思考模型返回 true。所以内容生成那几条路径
-  /// （每日提示、周期洞察、空周期洞察）必须**显式**传 false，留 null 等于默认开着。
+  /// 解析本次请求是否应启用思考（统一合并 [thinkingLevel]、[enableThinking] 与模型能力）。
   static bool resolveThinkingEnabled({
     required AIProviderSettings provider,
     bool? enableThinking,
-  }) =>
-      _resolveThinkingEnabled(
-        provider: provider,
-        enableThinking: enableThinking,
-      );
+    AITask? task,
+    AIThinkingLevel? thinkingLevel,
+    bool isConnectionTest = false,
+  }) {
+    final resolved = AIRequestCompiler.resolveThinkingLevel(
+      provider: provider,
+      task: task,
+      explicitLevel: thinkingLevel,
+      legacyEnableThinking: enableThinking,
+      isConnectionTest: isConnectionTest,
+    );
+    if (resolved != null) {
+      return resolved != AIThinkingLevel.off;
+    }
+    if (enableThinking != null) return enableThinking;
+    if (provider.effectiveThinkingLevel == AIThinkingLevel.off) return false;
+    return provider.supportsThinking;
+  }
 
-  /// 为需要在请求体中注入厂商扩展参数的提供商补充思考配置。
+  /// 为需要在请求体中注入厂商方言扩展参数（或移除高危 400 参数）的提供商编译请求体。
   ///
-  /// - 本地 Ollama：`think: true`
-  /// - Google Gemini OpenAI 兼容层：`extra_body.google.thinking_config.include_thoughts: true`
-  ///
-  /// 当返回 `true` 时表示请求体已写入扩展字段，调用方应通过自定义请求发送。
+  /// 统一委托给 [AIRequestCompiler.applyDialectParams]，覆盖本地 Ollama、Gemini 兼容层、
+  /// DeepSeek、DashScope、智谱 GLM、OpenRouter 及标准 OpenAI 推理模型。
+  /// 当返回 `true` 时表示请求体包含自定义扩展字段或裁剪，调用方应通过自定义 HTTP JSON 请求发送。
   static bool applyProviderThinkingParams(
     Map<String, dynamic> requestBody, {
     required AIProviderSettings provider,
     bool? enableThinking,
+    AITask? task,
+    AIThinkingLevel? thinkingLevel,
+    bool isConnectionTest = false,
   }) {
-    final shouldEnableThinking = _resolveThinkingEnabled(
+    final resolvedLevel = AIRequestCompiler.resolveThinkingLevel(
       provider: provider,
-      enableThinking: enableThinking,
+      task: task,
+      explicitLevel: thinkingLevel,
+      legacyEnableThinking: enableThinking,
+      isConnectionTest: isConnectionTest,
     );
-    if (!shouldEnableThinking) {
-      return false;
-    }
-
-    if (_isOllamaProvider(provider)) {
-      requestBody['think'] = true;
-      return true;
-    }
-
-    if (provider.isGemini) {
-      final extraBody = requestBody['extra_body'] is Map<String, dynamic>
-          ? Map<String, dynamic>.from(
-              requestBody['extra_body'] as Map<String, dynamic>,
-            )
-          : <String, dynamic>{};
-      final google = extraBody['google'] is Map<String, dynamic>
-          ? Map<String, dynamic>.from(
-              extraBody['google'] as Map<String, dynamic>,
-            )
-          : <String, dynamic>{};
-      final thinkingConfig = google['thinking_config'] is Map<String, dynamic>
-          ? Map<String, dynamic>.from(
-              google['thinking_config'] as Map<String, dynamic>,
-            )
-          : <String, dynamic>{};
-      thinkingConfig['include_thoughts'] = true;
-      google['thinking_config'] = thinkingConfig;
-      extraBody['google'] = google;
-      requestBody['extra_body'] = extraBody;
-      return true;
-    }
-
-    return false;
-  }
-
-  static bool _resolveThinkingEnabled({
-    required AIProviderSettings provider,
-    bool? enableThinking,
-  }) {
-    final explicitThinking = enableThinking ?? provider.enableThinking;
-    if (explicitThinking != null) {
-      return explicitThinking;
-    }
-    return provider.supportsThinking;
+    final isExplicitRequest = enableThinking != null ||
+        thinkingLevel != null ||
+        isConnectionTest ||
+        provider.effectiveThinkingLevel.isExplicit;
+    final allowGeminiOffEffort = isConnectionTest ||
+        task == AITask.sessionTitle ||
+        task == AITask.dreaming ||
+        thinkingLevel == AIThinkingLevel.off ||
+        provider.effectiveThinkingLevel == AIThinkingLevel.off;
+    return AIRequestCompiler.applyDialectParams(
+      requestBody,
+      provider: provider,
+      resolvedLevel: resolvedLevel,
+      isExplicitRequest: isExplicitRequest,
+      allowGeminiOffEffort: allowGeminiOffEffort,
+    );
   }
 }

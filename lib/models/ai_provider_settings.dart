@@ -23,8 +23,20 @@ class AIProviderSettings implements AIConfig {
   @override
   final bool isEnabled;
 
-  /// null: 自动推断；true: 强制开启；false: 强制关闭
+  /// null: 自动推断；true: 强制开启；false: 强制关闭（保留向后兼容，优先以 [thinkingLevel] 为准）
   final bool? enableThinking;
+
+  /// 用户在设置页选择的思考强度档位（null 时回退 [enableThinking] 或 [AIThinkingLevel.auto]）。
+  final AIThinkingLevel? thinkingLevel;
+
+  /// 三态手动覆写「是否思考模型」：`null` 自动识别、`true` 强制是、`false` 强制否。
+  final bool? supportsThinkingOverride;
+
+  /// 三态手动覆写「是否支持图片输入」：`null` 自动识别、`true` 强制支持、`false` 强制不支持。
+  final bool? supportsVisionOverride;
+
+  /// 服务商是否需要 API Key（`null` 时回退内置模板推断；`models.dev` 无密钥服务商显式持久化为 `false`）。
+  final bool? requiresApiKey;
 
   /// 目录服务商标识（与实例唯一 `id: provider_<timestamp>` 解耦，例如 `openrouter`、`openai`）。
   final String? providerSlug;
@@ -56,22 +68,60 @@ class AIProviderSettings implements AIConfig {
   static final RegExp _gpt5PlusRegex = RegExp(r'gpt-?[5-9]');
   static final RegExp _gemini25PlusRegex =
       RegExp(r'gemini[-_.]?(2[-.]5|[3-9])');
-  static final RegExp _deepseekV3Regex = RegExp(r'v3[-.][1-9]');
+  static final RegExp _geminiAlwaysOnRegex = RegExp(r'gemini[-_.]?[3-9]');
+  static final RegExp _deepseekV3Regex = RegExp(r'v3[-.][1-9]|v[4-9]');
   static final RegExp _qwen3PlusRegex = RegExp(r'qwen[-_]?[3-9]');
   static final RegExp _gemma4PlusRegex = RegExp(r'gemma[-_.]?[4-9]');
   static final RegExp _glm45PlusRegex = RegExp(r'glm-?(4[-.][5-9]|[5-9])');
+  static final RegExp _glmAlwaysOnRegex = RegExp(r'glm-?(5[-.][3-9]|[6-9])');
   static final RegExp _minimaxMRegex = RegExp(r'minimax[-_.]?m[1-9]');
   static final RegExp _versionPathRegex = RegExp(r'^v\d+[a-z]*$');
+  static final RegExp _nonChatModelRegex = RegExp(
+    r'(^|[/\-_:])(embed|embedding|text-embedding|rerank|bge|e5|whisper|tts|dall-e|imagen|moderation)\b',
+  );
+  static final RegExp _visionModelRegex = RegExp(
+    r'(gpt-?(4o|4\.1|4\.5|[5-9])|(^|[/\-_])(o3|o4)\b|gemini|claude-?(3|4|5)|qwen[^/\s]*-vl|glm-?[4-9][^/\s]*v\b|pixtral|llava|internvl|vision|gemma[-_.]?[3-9])',
+  );
 
   String get _normalizedSlug => (providerSlug ?? '').trim().toLowerCase();
 
+  /// 判断模型 ID 是否明显属于嵌入/重排/语音/生图等非聊天模型，避免误判为思考或视觉对话模型。
+  static bool isLikelyNonChatModel(String model) {
+    final normalized = model.trim().toLowerCase();
+    if (normalized.isEmpty) return false;
+    return _nonChatModelRegex.hasMatch(normalized);
+  }
+
+  /// 当前生效的思考等级（统一合并新字段 [thinkingLevel] 与旧版布尔字段 [enableThinking]）。
+  AIThinkingLevel get effectiveThinkingLevel {
+    if (thinkingLevel != null) {
+      return thinkingLevel!;
+    }
+    if (enableThinking == false) {
+      return AIThinkingLevel.off;
+    }
+    if (enableThinking == true) {
+      return AIThinkingLevel.medium;
+    }
+    return AIThinkingLevel.auto;
+  }
+
   /// 判断当前模型是否支持思考/推理模式。
   ///
-  /// 只用来决定「深度思考」开关是否出现、以及未显式配置时的默认值；
-  /// 用户在 provider 上强制开启 [enableThinking] 时优先返回 `true`，
-  /// 其次优先取 [modelMetadata] 的 `reasoning`，无元数据时回退正则推断。
+  /// 优先级（单一真相源，与选中的 [thinkingLevel] 解耦，避免切模型时循环锁死）：
+  /// 1. 用户三态手动覆写 [supportsThinkingOverride]；
+  /// 2. 非聊天模型（embedding/rerank 等）守卫；
+  /// 3. 旧版配置仅设置 `enableThinking == true`（且无新版 `thinkingLevel`）；
+  /// 4. [modelMetadata] 的 `reasoning`；
+  /// 5. 模型名正则兜底推断。
   bool get supportsThinking {
-    if (enableThinking == true) {
+    if (supportsThinkingOverride != null) {
+      return supportsThinkingOverride!;
+    }
+    if (isLikelyNonChatModel(model)) {
+      return false;
+    }
+    if (thinkingLevel == null && enableThinking == true) {
       return true;
     }
 
@@ -121,7 +171,7 @@ class AIProviderSettings implements AIConfig {
     }
 
     // Gemma 4 起带思考。它和上面几家不同：默认不吐 reasoning，要在请求里
-    // 明确要（见 AgentService 的 reasoning_effort），所以更要认出来。
+    // 明确要（见 AIRequestCompiler），所以更要认出来。
     if (_gemma4PlusRegex.hasMatch(m)) {
       return true;
     }
@@ -137,6 +187,67 @@ class AIProviderSettings implements AIConfig {
     return false;
   }
 
+  /// 判断当前模型是否支持图片输入（为后续笔记图片读取功能提供统一能力真源）。
+  ///
+  /// 优先级：用户三态手动覆写 [supportsVisionOverride] → [modelMetadata] → 保守正则兜底。
+  bool get supportsVision {
+    if (supportsVisionOverride != null) {
+      return supportsVisionOverride!;
+    }
+    if (isLikelyNonChatModel(model)) {
+      return false;
+    }
+    final metadata = modelMetadata;
+    if (metadata != null && metadata.inputModalities.isNotEmpty) {
+      return metadata.supportsVision;
+    }
+    final m = model.trim().toLowerCase();
+    if (m.isEmpty) return false;
+    return _visionModelRegex.hasMatch(m);
+  }
+
+  /// 是否属于不可关闭思考的常驻思考模型（避免下发 `disabled` / `none` 触发 HTTP 400）。
+  bool get isAlwaysOnThinkingModel {
+    if (!supportsThinking) return false;
+    final metadata = modelMetadata;
+    if (metadata != null &&
+        metadata.reasoning != false &&
+        (metadata.reasoningToggle != null ||
+            metadata.reasoningEfforts.isNotEmpty)) {
+      return !metadata.supportsDisablingThinking;
+    }
+    final m = model.trim().toLowerCase();
+    return m.contains('deepseek-reasoner') ||
+        _oSeriesRegex.hasMatch(m) ||
+        _geminiAlwaysOnRegex.hasMatch(m) ||
+        _glmAlwaysOnRegex.hasMatch(m);
+  }
+
+  /// 当前模型在设置页可选的思考档位列表（按模型实际支持自动裁剪）。
+  List<AIThinkingLevel> get availableThinkingLevels {
+    if (!supportsThinking) {
+      return const <AIThinkingLevel>[AIThinkingLevel.auto];
+    }
+    final metadata = modelMetadata;
+    if (supportsThinkingOverride == null &&
+        metadata != null &&
+        metadata.reasoning != false &&
+        (metadata.reasoningEfforts.isNotEmpty ||
+            metadata.reasoningToggle != null)) {
+      return metadata.supportedThinkingLevels;
+    }
+    if (isAlwaysOnThinkingModel) {
+      return const <AIThinkingLevel>[
+        AIThinkingLevel.auto,
+        AIThinkingLevel.low,
+        AIThinkingLevel.medium,
+        AIThinkingLevel.high,
+        AIThinkingLevel.max,
+      ];
+    }
+    return AIThinkingLevel.values;
+  }
+
   const AIProviderSettings({
     required this.id,
     required this.name,
@@ -148,6 +259,10 @@ class AIProviderSettings implements AIConfig {
     this.hostOverride,
     this.isEnabled = true,
     this.enableThinking,
+    this.thinkingLevel,
+    this.supportsThinkingOverride,
+    this.supportsVisionOverride,
+    this.requiresApiKey,
     this.providerSlug,
     this.protocol,
     this.modelMetadata,
@@ -247,6 +362,54 @@ class AIProviderSettings implements AIConfig {
         apiUrl.toLowerCase().contains('generativelanguage.googleapis.com');
   }
 
+  /// 是否为 DeepSeek 官方服务。
+  bool get isDeepSeek {
+    return _normalizedSlug == 'deepseek' ||
+        id == 'deepseek' ||
+        apiUrl.toLowerCase().contains('api.deepseek.com');
+  }
+
+  /// 是否为阿里云百炼（DashScope）兼容服务。
+  bool get isDashScope {
+    return _normalizedSlug == 'dashscope' ||
+        _normalizedSlug == 'alibaba' ||
+        _normalizedSlug == 'alibaba-cn' ||
+        id == 'dashscope' ||
+        apiUrl.toLowerCase().contains('dashscope');
+  }
+
+  /// 是否为智谱 GLM 服务。
+  bool get isZhipu {
+    return _normalizedSlug == 'zhipu' ||
+        _normalizedSlug == 'zhipuai' ||
+        _normalizedSlug == 'zai' ||
+        id == 'zhipu' ||
+        apiUrl.toLowerCase().contains('bigmodel.cn') ||
+        apiUrl.toLowerCase().contains('api.z.ai');
+  }
+
+  /// 是否为本地 Ollama 服务（排除远程 ollama.com 云端服务）。
+  bool get isLocalOllama {
+    final lowerUrl = apiUrl.toLowerCase();
+    return id == 'ollama' ||
+        id == 'ollama_local' ||
+        _normalizedSlug == 'ollama' ||
+        _normalizedSlug == 'ollama_local' ||
+        lowerUrl.contains('localhost:11434') ||
+        lowerUrl.contains('127.0.0.1:11434');
+  }
+
+  /// OpenAI 兼容协议族下的厂商方言分类。
+  OpenAIDialect get openAIDialect {
+    if (isOpenRouter) return OpenAIDialect.openRouter;
+    if (isGemini) return OpenAIDialect.geminiCompat;
+    if (isLocalOllama) return OpenAIDialect.ollamaLocal;
+    if (isDeepSeek) return OpenAIDialect.deepseek;
+    if (isDashScope) return OpenAIDialect.dashscope;
+    if (isZhipu) return OpenAIDialect.zhipuGlm;
+    return OpenAIDialect.standard;
+  }
+
   /// 规范化请求 URL，兼容「base URL」与「完整 endpoint」两种输入。
   ///
   /// 服务商文档给出的多半是 base URL（`https://ollama.com/v1`），这里统一补成
@@ -330,6 +493,12 @@ class AIProviderSettings implements AIConfig {
       'hostOverride': hostOverride,
       'isEnabled': isEnabled,
       'enableThinking': enableThinking,
+      if (thinkingLevel != null) 'thinkingLevel': thinkingLevel!.storageKey,
+      if (supportsThinkingOverride != null)
+        'supportsThinkingOverride': supportsThinkingOverride,
+      if (supportsVisionOverride != null)
+        'supportsVisionOverride': supportsVisionOverride,
+      if (requiresApiKey != null) 'requiresApiKey': requiresApiKey,
       'providerSlug': providerSlug,
       'protocol': protocol?.storageKey,
       'modelMetadata': modelMetadata?.toJson(),
@@ -342,6 +511,7 @@ class AIProviderSettings implements AIConfig {
         rawSlug is String && rawSlug.trim().isNotEmpty ? rawSlug.trim() : null;
     final rawProtocol = map['protocol'];
     final rawMetadata = map['modelMetadata'];
+    final rawThinkingLevel = map['thinkingLevel'];
     final apiUrl = (map['apiUrl'] ?? '') as String;
     final parsedProtocol = rawProtocol is String
         ? AIProtocolType.fromStorageKey(rawProtocol)
@@ -366,7 +536,19 @@ class AIProviderSettings implements AIConfig {
           map['maxTokens'] != null ? (map['maxTokens'] as num).toInt() : 1000,
       hostOverride: map['hostOverride'],
       isEnabled: map['isEnabled'] ?? true,
-      enableThinking: map['enableThinking'] as bool?,
+      enableThinking:
+          map['enableThinking'] is bool ? map['enableThinking'] as bool : null,
+      thinkingLevel: rawThinkingLevel is String
+          ? AIThinkingLevel.tryParse(rawThinkingLevel)
+          : null,
+      supportsThinkingOverride: map['supportsThinkingOverride'] is bool
+          ? map['supportsThinkingOverride'] as bool
+          : null,
+      supportsVisionOverride: map['supportsVisionOverride'] is bool
+          ? map['supportsVisionOverride'] as bool
+          : null,
+      requiresApiKey:
+          map['requiresApiKey'] is bool ? map['requiresApiKey'] as bool : null,
       providerSlug: normalizedSlug,
       protocol: effectiveProtocol,
       modelMetadata: rawMetadata is Map
@@ -386,6 +568,10 @@ class AIProviderSettings implements AIConfig {
     String? hostOverride,
     bool? isEnabled,
     Object? enableThinking = _copyWithUnset,
+    Object? thinkingLevel = _copyWithUnset,
+    Object? supportsThinkingOverride = _copyWithUnset,
+    Object? supportsVisionOverride = _copyWithUnset,
+    Object? requiresApiKey = _copyWithUnset,
     Object? providerSlug = _copyWithUnset,
     Object? protocol = _copyWithUnset,
     Object? modelMetadata = _copyWithUnset,
@@ -403,6 +589,19 @@ class AIProviderSettings implements AIConfig {
       enableThinking: identical(enableThinking, _copyWithUnset)
           ? this.enableThinking
           : enableThinking as bool?,
+      thinkingLevel: identical(thinkingLevel, _copyWithUnset)
+          ? this.thinkingLevel
+          : thinkingLevel as AIThinkingLevel?,
+      supportsThinkingOverride:
+          identical(supportsThinkingOverride, _copyWithUnset)
+              ? this.supportsThinkingOverride
+              : supportsThinkingOverride as bool?,
+      supportsVisionOverride: identical(supportsVisionOverride, _copyWithUnset)
+          ? this.supportsVisionOverride
+          : supportsVisionOverride as bool?,
+      requiresApiKey: identical(requiresApiKey, _copyWithUnset)
+          ? this.requiresApiKey
+          : requiresApiKey as bool?,
       providerSlug: identical(providerSlug, _copyWithUnset)
           ? this.providerSlug
           : providerSlug as String?,

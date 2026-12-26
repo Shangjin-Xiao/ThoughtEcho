@@ -62,8 +62,11 @@ class MultiAISettings {
       _customRoutingInitialized ??
       (_routingMode == AIRoutingMode.custom || taskProviderIds.isNotEmpty);
 
-  /// 判断指定服务商配置是否需要非空 API Key（本地 Ollama / LM Studio 等免密预设为 `false`）。
+  /// 判断指定服务商配置是否需要非空 API Key（本地 Ollama / LM Studio 及免密目录服务商为 `false`）。
   static bool providerRequiresApiKey(AIProviderSettings provider) {
+    if (provider.requiresApiKey != null) {
+      return provider.requiresApiKey!;
+    }
     final preset = AIProviderPresets.bySlugOrId(provider.providerSlug) ??
         AIProviderPresets.matchApiUrl(provider.apiUrl);
     return preset?.requiresApiKey ?? true;

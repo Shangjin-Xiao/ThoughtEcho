@@ -197,11 +197,10 @@ extension _ThoughterSession on _ThoughterPageState {
         _currentMode = restoredMode;
       }
 
-      // 按 Thoughter 专属任务路由配置初始化：优先使用用户开关，其次自动推断
+      // 按 Thoughter 专属任务路由配置初始化：优先使用用户思考等级/开关，其次自动推断
       final agentProvider =
           _settingsService.multiAISettings.resolveProviderForTask(AITask.agent);
-      _enableThinking = agentProvider?.enableThinking ??
-          (agentProvider?.supportsThinking ?? false);
+      _enableThinking = _resolveProviderThinkingFlag(agentProvider);
 
       if (widget.session != null) {
         await _loadSession(widget.session!.id);
@@ -245,12 +244,19 @@ extension _ThoughterSession on _ThoughterPageState {
     return _entryConfig.resolveRestoredMode(restored);
   }
 
+  bool _resolveProviderThinkingFlag(AIProviderSettings? provider) {
+    if (provider == null) return false;
+    final level = provider.effectiveThinkingLevel;
+    if (level == AIThinkingLevel.off) return false;
+    if (level.isExplicit) return true;
+    return provider.supportsThinking;
+  }
+
   void _onSettingsServiceChanged() {
     if (!mounted || !_settingsReady || _isDisposed) return;
     final agentProvider =
         _settingsService.multiAISettings.resolveProviderForTask(AITask.agent);
-    final nextThinking = agentProvider?.enableThinking ??
-        (agentProvider?.supportsThinking ?? false);
+    final nextThinking = _resolveProviderThinkingFlag(agentProvider);
     _setState(() {
       _enableThinking = nextThinking;
     });
@@ -273,7 +279,11 @@ extension _ThoughterSession on _ThoughterPageState {
     final updatedProviders = multiSettings.providers
         .map(
           (provider) => provider.id == agentProvider.id
-              ? provider.copyWith(enableThinking: enabled)
+              ? provider.copyWith(
+                  enableThinking: enabled,
+                  thinkingLevel:
+                      enabled ? AIThinkingLevel.auto : AIThinkingLevel.off,
+                )
               : provider,
         )
         .toList(growable: false);

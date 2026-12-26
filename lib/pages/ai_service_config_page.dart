@@ -92,6 +92,7 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
   Future<void> _openEditor({
     AIProviderSettings? provider,
     AIProviderPreset? initialPreset,
+    AIProviderSettings? cloneFromProvider,
   }) async {
     final l10n = AppLocalizations.of(context);
     final saved = await Navigator.of(context).push<AIProviderSettings>(
@@ -99,6 +100,7 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
         builder: (_) => AIProviderEditPage(
           provider: provider,
           initialPreset: initialPreset,
+          cloneFromProvider: cloneFromProvider,
         ),
       ),
     );
@@ -671,9 +673,7 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
     final semantic = AppSemanticColors.of(context);
     final isCurrent = provider.id == _currentProvider?.id;
     final isTesting = _testing.contains(provider.id);
-    final preset = AIProviderPresets.bySlugOrId(provider.providerSlug) ??
-        AIProviderPresets.matchApiUrl(provider.apiUrl);
-    final needsKey = preset?.requiresApiKey ?? true;
+    final needsKey = MultiAISettings.providerRequiresApiKey(provider);
     final keyOk = (_hasApiKey[provider.id] ?? false) || !needsKey;
 
     final isTieredMode = _multiSettings.routingMode == AIRoutingMode.tiered;
@@ -782,6 +782,12 @@ class _AIServiceConfigPageState extends State<AIServiceConfigPage> {
                   leadingIcon: const Icon(Icons.edit_outlined),
                   onPressed: () => _openEditor(provider: provider),
                   child: Text(l10n.edit),
+                ),
+                MenuItemButton(
+                  key: ValueKey('ai_add_same_provider_${provider.id}'),
+                  leadingIcon: const Icon(Icons.add_circle_outline),
+                  onPressed: () => _openEditor(cloneFromProvider: provider),
+                  child: Text(l10n.aiAddModelSameProvider),
                 ),
                 MenuItemButton(
                   leadingIcon: const Icon(Icons.network_check),
@@ -1213,9 +1219,7 @@ Widget _buildProviderOptionTile({
   required Key optionKey,
   required VoidCallback onTap,
 }) {
-  final preset = AIProviderPresets.bySlugOrId(provider.providerSlug) ??
-      AIProviderPresets.matchApiUrl(provider.apiUrl);
-  final needsKey = preset?.requiresApiKey ?? true;
+  final needsKey = MultiAISettings.providerRequiresApiKey(provider);
   final keyOk = (hasApiKey[provider.id] ?? false) ||
       provider.apiKey.trim().isNotEmpty ||
       !needsKey;

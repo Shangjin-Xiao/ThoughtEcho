@@ -5302,5 +5302,84 @@
   "releaseV420MultiselectTitle": "笔记统一多选与批量操作",
   "releaseV420MultiselectLede": "长按任意笔记即可进入统一多选，支持批量改标签、复制、导出或删除。",
   "releaseV420AiRoutingTitle": "AI 按任务分配模型",
-  "releaseV420AiRoutingLede": "在 AI 设置中可切换基础分配或按功能自选，为不同任务分别指定主力与轻量模型。"
+  "releaseV420AiRoutingLede": "在 AI 设置中可切换基础分配或按功能自选，为不同任务分别指定主力与轻量模型。",
+  "aiProviderSearchHint": "搜索服务商名称或标识…",
+  "aiProviderMoreFromCatalogGroup": "更多服务商（models.dev）",
+  "aiProviderCatalogLoading": "正在加载目录服务商…",
+  "aiProviderCatalogEmpty": "未找到匹配的服务商",
+  "aiProviderCatalogModelCount": "{count} 个模型",
+  "@aiProviderCatalogModelCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiProviderCatalogRefreshTooltip": "刷新目录",
+  "aiProviderSelectedCatalogDesc": "来自 models.dev 目录 · OpenAI 兼容",
+  "aiSelectModelButton": "选择模型",
+  "aiModelPickerTitle": "选择模型",
+  "aiModelSearchHint": "搜索模型名称或 ID…",
+  "aiModelFilterAll": "全部",
+  "aiModelFilterThinking": "思考模型",
+  "aiModelFilterVision": "支持图片",
+  "aiModelFetchRemoteButton": "从服务商获取",
+  "aiModelFetchingRemote": "正在获取服务商可用模型…",
+  "aiModelFetchRemoteFailed": "获取服务商模型失败：{error}",
+  "@aiModelFetchRemoteFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "aiModelFetchRemoteNeedUrl": "请先填写有效的 API 地址",
+  "aiModelFetchRemoteSuccess": "已获取 {count} 个可用模型",
+  "@aiModelFetchRemoteSuccess": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiModelPickerEmpty": "未找到匹配的模型，你也可以直接手动输入模型 ID",
+  "aiModelSourceRemoteBadge": "实时",
+  "aiModelDeprecatedBadge": "已弃用",
+  "aiModelContextBadge": "{tokens} 上下文",
+  "@aiModelContextBadge": {
+    "placeholders": {
+      "tokens": {
+        "type": "String"
+      }
+    }
+  },
+  "aiCapabilityThinkingBadge": "思考",
+  "aiCapabilityVisionBadge": "图片",
+  "aiCapabilityToolsBadge": "工具",
+  "aiThinkingLevelLabel": "思考等级",
+  "aiThinkingLevelHelperAuto": "自动：由程序按任务决定（短洞察对思考模型使用低档）",
+  "aiThinkingLevelHelperNonReasoning": "当前模型未识别为思考模型，可在下方折叠区手动覆写",
+  "aiThinkingLevelAuto": "自动",
+  "aiThinkingLevelOff": "关闭",
+  "aiThinkingLevelLow": "低",
+  "aiThinkingLevelMedium": "中",
+  "aiThinkingLevelHigh": "高",
+  "aiThinkingLevelMax": "极高",
+  "aiCapabilitiesAndAdvancedTitle": "模型能力与高级设置",
+  "aiCapabilityThinkingOverrideTitle": "是否为思考模型",
+  "aiCapabilityThinkingOverrideSubtitle": "手动指定模型是否支持深度思考，覆盖目录与自动识别",
+  "aiCapabilityVisionOverrideTitle": "是否支持图片读取",
+  "aiCapabilityVisionOverrideSubtitle": "标记当前模型是否支持识图，为后续图片读取功能做准备",
+  "aiOverrideAuto": "自动",
+  "aiOverrideSupported": "支持",
+  "aiOverrideUnsupported": "不支持",
+  "aiAddModelSameProvider": "同服务商添加模型",
+  "aiClonedFromProviderHint": "已复用「{name}」的地址与密钥，选择新模型即可保存",
+  "@aiClonedFromProviderHint": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  }
 }

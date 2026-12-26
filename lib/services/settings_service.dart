@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/release_highlights.dart';
+import '../models/ai_model_metadata.dart';
 import '../models/ai_settings.dart';
 import '../models/ai_task.dart';
 import '../models/anniversary_participation.dart';
@@ -2041,7 +2042,7 @@ class SettingsService extends ChangeNotifier {
                 restoredProviderKeys[normalizedId] = rawKey;
               }
 
-              // 传递给 MultiAISettings.fromJson 前，对每个 provider 的 apiKey 进行清洗，确保非 String 类型被移除或置为 null
+              // 传递给 MultiAISettings.fromJson 前，对每个 provider 的 apiKey 与扩展能力字段进行类型清洗
               if (itemMap.containsKey('apiKey') &&
                   itemMap['apiKey'] is! String) {
                 itemMap.remove('apiKey');
@@ -2049,6 +2050,33 @@ class SettingsService extends ChangeNotifier {
               if (itemMap.containsKey('api_key') &&
                   itemMap['api_key'] is! String) {
                 itemMap.remove('api_key');
+              }
+              if (itemMap.containsKey('enableThinking') &&
+                  itemMap['enableThinking'] != null &&
+                  itemMap['enableThinking'] is! bool) {
+                itemMap.remove('enableThinking');
+              }
+              if (itemMap.containsKey('thinkingLevel')) {
+                final rawLevel = itemMap['thinkingLevel'];
+                if (rawLevel is! String ||
+                    AIThinkingLevel.tryParse(rawLevel) == null) {
+                  itemMap.remove('thinkingLevel');
+                }
+              }
+              if (itemMap.containsKey('supportsThinkingOverride') &&
+                  itemMap['supportsThinkingOverride'] != null &&
+                  itemMap['supportsThinkingOverride'] is! bool) {
+                itemMap.remove('supportsThinkingOverride');
+              }
+              if (itemMap.containsKey('supportsVisionOverride') &&
+                  itemMap['supportsVisionOverride'] != null &&
+                  itemMap['supportsVisionOverride'] is! bool) {
+                itemMap.remove('supportsVisionOverride');
+              }
+              if (itemMap.containsKey('requiresApiKey') &&
+                  itemMap['requiresApiKey'] != null &&
+                  itemMap['requiresApiKey'] is! bool) {
+                itemMap.remove('requiresApiKey');
               }
 
               normalizedProviders.add(itemMap);

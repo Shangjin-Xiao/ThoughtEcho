@@ -177,7 +177,8 @@ class AIService extends ChangeNotifier {
         userMessage: '测试连接',
         provider: provider,
         temperature: 0.1,
-        maxTokens: 50,
+        maxTokens: 128,
+        isConnectionTest: true,
       );
 
       final preview =
@@ -365,10 +366,7 @@ class AIService extends ChangeNotifier {
         }
 
         await _validateSettings(task: task);
-        var provider = await _getCurrentProviderWithApiKey(task: task);
-        if (enableThinking != null) {
-          provider = provider.copyWith(enableThinking: enableThinking);
-        }
+        final provider = await _getCurrentProviderWithApiKey(task: task);
 
         final messages = buildChatMessages(
           systemPrompt: systemPrompt,
@@ -384,6 +382,7 @@ class AIService extends ChangeNotifier {
           maxTokens:
               maxTokens ?? (provider.maxTokens > 0 ? provider.maxTokens : null),
           enableThinking: enableThinking,
+          task: task,
           onThinking: onThinking,
         )) {
           if (controller.isClosed) break;
@@ -415,6 +414,7 @@ class AIService extends ChangeNotifier {
     double? temperature,
     int? maxTokens,
     bool? enableThinking,
+    bool isConnectionTest = false,
   }) async {
     if (!await hasValidApiKeyAsync(task: task)) {
       throw Exception('请先在设置中配置 API Key');
@@ -439,16 +439,16 @@ class AIService extends ChangeNotifier {
       maxTokens: maxTokens ??
           (resolvedProvider.maxTokens > 0 ? resolvedProvider.maxTokens : null),
       enableThinking: enableThinking,
+      task: task,
+      isConnectionTest: isConnectionTest,
     );
   }
 
   /// 后台归纳（Dreaming）专用的一次性请求。
   ///
   /// 单独开一个公开入口而不是把 [_chatCompletionViaOpenAI] 放开：后台任务的
-  /// 调用约束和交互式链路不一样——**不开思考**（归纳的是结构特征，推理 token
-  /// 只是白花钱，还会挤掉正文额度），温度压低（要的是稳定复现的结论，不是
-  /// 每周换个说法），且不做任何降级兜底（拿不到就整轮放弃，宁可不更新记忆
-  /// 也不能写坏）。
+  /// 调用约束和交互式链路不一样——通过 `AITask.dreaming` 走低消耗思考策略
+  /// （可关则关、常驻思考模型压低至 low），温度压低，且不做任何降级兜底。
   Future<String> completeForBackgroundSummary({
     required String systemPrompt,
     required String userMessage,
@@ -583,17 +583,8 @@ class AIService extends ChangeNotifier {
       systemPrompt: prompt,
       userMessage: '$timeContext\n\n$user',
       profileBlock: profileBlock,
-      // 内容生成不开思考。
-      //
-      // 这几条都是一次性、短输出的成品文案，不是对话：混合思考模型（gemma4、
-      // qwen3、deepseek-v3.1 这些）上开着思考，只是把一句话的生成拖成几十秒、
-      // 多花一倍 token，产出还一样。而且这里没有 onThinking，推理吐出来也是
-      // 被 processStreamToText 直接丢掉——纯亏。
-      //
-      // 必须显式传 false，不能留 null：null 会一路落到
-      // `_resolveThinkingEnabled` 的 `provider.supportsThinking`，而它对
-      // gemma4 这类模型返回 true，Ollama 那条路就会注入 `think: true`。
-      enableThinking: false,
+      // 思考策略交由 AIRequestCompiler 按用户设置与任务类型决定：
+      // 用户显式指定档位则尊重用户，保持「自动」时思考模型自动压低至 low。
     );
   }
 
@@ -633,10 +624,8 @@ class AIService extends ChangeNotifier {
         everWroteAnything: everWroteAnything,
       ),
       profileBlock: profileBlock,
-      // 一句话而已，别让模型有空间写成一段。
+      // 一句话而已，别让模型有空间写成一段；思考模型在自动档会压低至 low。
       maxTokens: 200,
-      // 同 streamReportInsight：一次性短文案不开思考。
-      enableThinking: false,
     );
   }
 
@@ -803,12 +792,7 @@ class AIService extends ChangeNotifier {
           temperature: 1.0,
           maxTokens: _dailyPromptMaxTokens,
           profileBlock: profileBlock,
-          // 不再需要用空 onThinking 丢弃 reasoning：processStreamToText 现在
-          // 只在整条流一个字正文都没有时才把 reasoning 当兜底输出。空回调反而
-          // 会让 reasoning-only 模型的每日提示彻底变空、退回默认模板。
-          //
-          // 同 streamReportInsight：一句话的每日提示不开思考。
-          enableThinking: false,
+          // 思考策略交由 AIRequestCompiler 统一解析：用户配置优先，自动档对思考模型开 low。
         )) {
           if (controller.isClosed) break;
           controller.add(chunk);
@@ -881,8 +865,6 @@ class AIService extends ChangeNotifier {
   /// [rangeStart] / [rangeEnd] / [periodLabel] 是这批笔记的时间范围。调用方
   /// 本来就是按范围查出来的 [quotes]，把范围一起说清楚，模型才不用从正文
   /// 反推"这是哪一周"（它推不出来，见 [AIPromptManager.buildAnalysisTimeContext]）。
-  ///
-  /// 和其它几条洞察路径一样不开思考（理由见 [streamReportInsight]）。
   Stream<String> streamGenerateInsights(
     List<Quote> quotes, {
     String analysisType = 'comprehensive',
@@ -959,7 +941,6 @@ class AIService extends ChangeNotifier {
       systemPrompt: systemPrompt,
       userMessage: userMessage,
       maxTokens: 2500,
-      enableThinking: false,
     );
   }
 
@@ -1484,8 +1465,8 @@ class AIService extends ChangeNotifier {
           systemPrompt: AIPromptManager.connectionTestPrompt,
           userMessage: '测试连接',
           temperature: 0.1,
-          maxTokens: 50,
-          enableThinking: false,
+          maxTokens: 128,
+          isConnectionTest: true,
         );
 
         final preview =
@@ -1509,8 +1490,8 @@ class AIService extends ChangeNotifier {
           systemPrompt: '你是 Thoughter。请简单回复"连接测试成功"。',
           userMessage: '测试连接',
           temperature: 0.1,
-          maxTokens: 50,
-          enableThinking: false,
+          maxTokens: 128,
+          isConnectionTest: true,
         );
         logDebug('多provider连接测试成功: $content');
       },
