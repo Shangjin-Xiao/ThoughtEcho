@@ -10,7 +10,7 @@ import 'package:thoughtecho/widgets/data_collection_disclosure.dart';
 
 /// 体验与故障改进开关卡片：默认仅展示简短安心说明，点按后可展开详细条目。
 ///
-/// 反馈与联系页和更新说明页共用这一份，避免两处界面与文案漂移。
+/// 用于反馈与联系页，集中管理体验改进与故障诊断开关。
 class DataCollectionConsentCard extends StatelessWidget {
   const DataCollectionConsentCard({super.key});
 
