@@ -67,10 +67,7 @@ extension _NoteListItemsExtension on NoteListViewState {
                 duration: const Duration(milliseconds: 250),
                 curve: Curves.easeInOut,
                 opacity: isSelectionMode ? 0.0 : 1.0,
-                child: IgnorePointer(
-                  ignoring: isSelectionMode,
-                  child: child,
-                ),
+                child: IgnorePointer(ignoring: isSelectionMode, child: child),
               ),
               child: Container(
                 padding: EdgeInsets.fromLTRB(
@@ -104,15 +101,13 @@ extension _NoteListItemsExtension on NoteListViewState {
                             showModalBottomSheet(
                               context: context,
                               isScrollControlled: true,
-                              backgroundColor: Theme.of(
-                                context,
-                              ).colorScheme.surfaceContainerLowest,
+                              backgroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainerLowest,
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.vertical(
                                   top: Radius.circular(
-                                    AppShapeTokens.of(
-                                      context,
-                                    ).dialogRadius,
+                                    AppShapeTokens.of(context).dialogRadius,
                                   ),
                                 ),
                               ),
@@ -132,9 +127,7 @@ extension _NoteListItemsExtension on NoteListViewState {
                                   selectedWeathers,
                                   selectedDayPeriods,
                                 ) {
-                                  widget.onTagSelectionChanged(
-                                    tagIds,
-                                  );
+                                  widget.onTagSelectionChanged(tagIds);
                                   widget.onSortChanged(
                                     sortType,
                                     sortAscending,
@@ -155,35 +148,32 @@ extension _NoteListItemsExtension on NoteListViewState {
                       horizontal: 12,
                     ),
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(
-                        shape.inputRadius,
-                      ),
+                      borderRadius: BorderRadius.circular(shape.inputRadius),
                       borderSide: BorderSide(
-                        color: Theme.of(
-                          context,
-                        ).colorScheme.outline.withValues(alpha: 0.28),
+                        color: Theme.of(context)
+                            .colorScheme
+                            .outline
+                            .withValues(alpha: 0.28),
                         width: 1,
                       ),
                     ),
                     enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(
-                        shape.inputRadius,
-                      ),
+                      borderRadius: BorderRadius.circular(shape.inputRadius),
                       borderSide: BorderSide(
-                        color: Theme.of(
-                          context,
-                        ).colorScheme.outline.withValues(alpha: 0.20),
+                        color: Theme.of(context)
+                            .colorScheme
+                            .outline
+                            .withValues(alpha: 0.20),
                         width: 1,
                       ),
                     ),
                     focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(
-                        shape.inputRadius,
-                      ),
+                      borderRadius: BorderRadius.circular(shape.inputRadius),
                       borderSide: BorderSide(
-                        color: Theme.of(
-                          context,
-                        ).colorScheme.primary.withValues(alpha: 0.65),
+                        color: Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withValues(alpha: 0.65),
                         width: 1.5,
                       ),
                     ),
@@ -201,9 +191,7 @@ extension _NoteListItemsExtension on NoteListViewState {
             Expanded(
               child: RepaintBoundary(
                 child: Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: horizontalPadding,
-                  ),
+                  padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
                   child: AnimatedOpacity(
                     duration: const Duration(milliseconds: 200),
                     curve: Curves.easeOut,
@@ -333,11 +321,17 @@ extension _NoteListItemsExtension on NoteListViewState {
     String? favoriteGuideQuoteId;
     String? moreGuideQuoteId;
     String? foldGuideQuoteId;
+    String? multiselectGuideQuoteId;
     final needFavoriteGuide =
         widget.favoriteButtonGuideKey != null && widget.onFavorite != null;
     final needMoreGuide = widget.moreButtonGuideKey != null;
     final needFoldGuide = widget.foldToggleGuideKey != null;
-    if (needFavoriteGuide || needMoreGuide || needFoldGuide) {
+    final needMultiselectGuide =
+        widget.multiselectGuideKey != null && _quotes.length >= 3;
+    if (needFavoriteGuide ||
+        needMoreGuide ||
+        needFoldGuide ||
+        needMultiselectGuide) {
       for (final q in _quotes) {
         final id = q.id;
         if (id == null) continue;
@@ -347,6 +341,9 @@ extension _NoteListItemsExtension on NoteListViewState {
         if (needMoreGuide && moreGuideQuoteId == null) {
           moreGuideQuoteId = id;
         }
+        if (needMultiselectGuide && multiselectGuideQuoteId == null) {
+          multiselectGuideQuoteId = id;
+        }
         if (needFoldGuide &&
             foldGuideQuoteId == null &&
             QuoteItemWidget.needsExpansionFor(q)) {
@@ -354,6 +351,7 @@ extension _NoteListItemsExtension on NoteListViewState {
         }
         if ((!needFavoriteGuide || favoriteGuideQuoteId != null) &&
             (!needMoreGuide || moreGuideQuoteId != null) &&
+            (!needMultiselectGuide || multiselectGuideQuoteId != null) &&
             (!needFoldGuide || foldGuideQuoteId != null)) {
           break;
         }
@@ -376,9 +374,11 @@ extension _NoteListItemsExtension on NoteListViewState {
       favoriteButtonGuideKey: widget.favoriteButtonGuideKey,
       moreButtonGuideKey: widget.moreButtonGuideKey,
       foldToggleGuideKey: widget.foldToggleGuideKey,
+      multiselectGuideKey: widget.multiselectGuideKey,
       favoriteGuideQuoteId: favoriteGuideQuoteId,
       moreGuideQuoteId: moreGuideQuoteId,
       foldGuideQuoteId: foldGuideQuoteId,
+      multiselectGuideQuoteId: multiselectGuideQuoteId,
     );
 
     final childrenDelegate = _NoteListChildBuilderDelegate(
@@ -406,6 +406,9 @@ extension _NoteListItemsExtension on NoteListViewState {
                 quoteId == moreGuideQuoteId ? widget.moreButtonGuideKey : null,
             foldGuideKey:
                 quoteId == foldGuideQuoteId ? widget.foldToggleGuideKey : null,
+            multiselectGuideKey: quoteId == multiselectGuideQuoteId
+                ? widget.multiselectGuideKey
+                : null,
           );
         }
         // 底部加载指示器：仅在主动加载时显示动画，
@@ -612,19 +615,15 @@ extension _NoteListItemsExtension on NoteListViewState {
     }
 
     final map = <String, NoteTag>{};
-    final resolvedSource = List<NoteTag>.generate(
-      tags.length,
-      (index) {
-        final incoming = tags[index];
-        final prev = cached?[incoming.id];
-        final chosen = prev != null && prev.hasSameDisplayContentAs(incoming)
-            ? prev
-            : incoming;
-        map[chosen.id] = chosen;
-        return chosen;
-      },
-      growable: false,
-    );
+    final resolvedSource = List<NoteTag>.generate(tags.length, (index) {
+      final incoming = tags[index];
+      final prev = cached?[incoming.id];
+      final chosen = prev != null && prev.hasSameDisplayContentAs(incoming)
+          ? prev
+          : incoming;
+      map[chosen.id] = chosen;
+      return chosen;
+    }, growable: false);
 
     if (cached != null && _isSameTagMapByIdentity(cached, map)) {
       _tagMapSource = List<NoteTag>.unmodifiable(resolvedSource);
@@ -671,6 +670,7 @@ extension _NoteListItemsExtension on NoteListViewState {
     required GlobalKey? favoriteGuideKey,
     required GlobalKey? moreGuideKey,
     required GlobalKey? foldGuideKey,
+    required GlobalKey? multiselectGuideKey,
   }) {
     final isFirstItem = index == 0;
     final hasGenerateCard = widget.onGenerateCard != null;
@@ -694,6 +694,7 @@ extension _NoteListItemsExtension on NoteListViewState {
           favoriteGuideKey: favoriteGuideKey,
           moreGuideKey: moreGuideKey,
           foldGuideKey: foldGuideKey,
+          multiselectGuideKey: multiselectGuideKey,
         )) {
       _noteListRowMemoHits++;
       _quoteItemMemoHits++;
@@ -710,10 +711,7 @@ extension _NoteListItemsExtension on NoteListViewState {
         final itemKey =
             positioningKey ?? ValueKey<String>('note-list-row-$quoteId');
         final expansionNotifier = _obtainExpansionNotifier(quoteId);
-        _expandedItems.putIfAbsent(
-          quoteId,
-          () => expansionNotifier.value,
-        );
+        _expandedItems.putIfAbsent(quoteId, () => expansionNotifier.value);
         final motionNotifier = _obtainMotionNotifier(quoteId);
         final isRichKeepAlive = NoteListView.shouldKeepAliveQuoteItem(quote);
 
@@ -744,6 +742,7 @@ extension _NoteListItemsExtension on NoteListViewState {
             // 通过行级独占 GlobalKey 在切换多选模式时原位复用卡片子树与内部 State。
             if (!selectionMode) {
               return GestureDetector(
+                key: multiselectGuideKey,
                 behavior: HitTestBehavior.translucent,
                 excludeFromSemantics: true,
                 supportedDevices: _touchLongPressDevices,
@@ -853,6 +852,7 @@ extension _NoteListItemsExtension on NoteListViewState {
       favoriteGuideKey: favoriteGuideKey,
       moreGuideKey: moreGuideKey,
       foldGuideKey: foldGuideKey,
+      multiselectGuideKey: multiselectGuideKey,
     );
     return rowRoot;
   }
@@ -1003,11 +1003,7 @@ extension _NoteListItemsExtension on NoteListViewState {
       final dynamicIndex = _quotes.indexWhere((q) => q.id == quoteId);
       final targetIndex = dynamicIndex != -1 ? dynamicIndex : fallbackIndex;
       unawaited(
-        _positionAndAlignQuote(
-          quoteId,
-          targetIndex,
-          forceAlignToTop: false,
-        ),
+        _positionAndAlignQuote(quoteId, targetIndex, forceAlignToTop: false),
       );
     });
   }
@@ -1426,15 +1422,19 @@ class _NoteRowSelectionScopeState extends State<_NoteRowSelectionScope> {
   }
 
   void _attachListeners() {
-    widget.controller.isSelectionModeListenable
-        .addListener(_handleSelectionChanged);
-    widget.controller
-        .addItemSelectionListener(widget.quoteId, _handleSelectionChanged);
+    widget.controller.isSelectionModeListenable.addListener(
+      _handleSelectionChanged,
+    );
+    widget.controller.addItemSelectionListener(
+      widget.quoteId,
+      _handleSelectionChanged,
+    );
   }
 
   void _detachListeners(NoteSelectionController controller, String quoteId) {
-    controller.isSelectionModeListenable
-        .removeListener(_handleSelectionChanged);
+    controller.isSelectionModeListenable.removeListener(
+      _handleSelectionChanged,
+    );
     controller.removeItemSelectionListener(quoteId, _handleSelectionChanged);
   }
 
@@ -1517,8 +1517,9 @@ class _NoteListItemKeepAliveState extends State<_NoteListItemKeepAlive>
       widget.windowListenable.addListener(_handleKeepAliveInputsChanged);
     }
     if (!identical(oldWidget.expansionListenable, widget.expansionListenable)) {
-      oldWidget.expansionListenable
-          .removeListener(_handleKeepAliveInputsChanged);
+      oldWidget.expansionListenable.removeListener(
+        _handleKeepAliveInputsChanged,
+      );
       widget.expansionListenable.addListener(_handleKeepAliveInputsChanged);
     }
     final quoteIdChanged = oldWidget.quoteId != widget.quoteId;
@@ -1917,6 +1918,7 @@ class _NoteListRowMemo {
     required this.favoriteGuideKey,
     required this.moreGuideKey,
     required this.foldGuideKey,
+    required this.multiselectGuideKey,
   });
 
   final Widget widget;
@@ -1933,6 +1935,7 @@ class _NoteListRowMemo {
   final GlobalKey? favoriteGuideKey;
   final GlobalKey? moreGuideKey;
   final GlobalKey? foldGuideKey;
+  final GlobalKey? multiselectGuideKey;
 
   bool matches({
     required Quote quote,
@@ -1948,6 +1951,7 @@ class _NoteListRowMemo {
     required GlobalKey? favoriteGuideKey,
     required GlobalKey? moreGuideKey,
     required GlobalKey? foldGuideKey,
+    required GlobalKey? multiselectGuideKey,
   }) {
     if (!identical(this.quote, quote) ||
         this.isFirstItem != isFirstItem ||
@@ -1959,7 +1963,8 @@ class _NoteListRowMemo {
         this.hasLongPressFavorite != hasLongPressFavorite ||
         !identical(this.favoriteGuideKey, favoriteGuideKey) ||
         !identical(this.moreGuideKey, moreGuideKey) ||
-        !identical(this.foldGuideKey, foldGuideKey)) {
+        !identical(this.foldGuideKey, foldGuideKey) ||
+        !identical(this.multiselectGuideKey, multiselectGuideKey)) {
       return false;
     }
     if (!QuoteItemMemo._relevantTagsMatch(quote.tagIds, this.tagMap, tagMap)) {
@@ -1992,9 +1997,11 @@ class _NoteListRebuildToken {
     this.favoriteButtonGuideKey,
     this.moreButtonGuideKey,
     this.foldToggleGuideKey,
+    this.multiselectGuideKey,
     this.favoriteGuideQuoteId,
     this.moreGuideQuoteId,
     this.foldGuideQuoteId,
+    this.multiselectGuideQuoteId,
   });
 
   final List<Quote> quotes;
@@ -2012,9 +2019,11 @@ class _NoteListRebuildToken {
   final GlobalKey? favoriteButtonGuideKey;
   final GlobalKey? moreButtonGuideKey;
   final GlobalKey? foldToggleGuideKey;
+  final GlobalKey? multiselectGuideKey;
   final String? favoriteGuideQuoteId;
   final String? moreGuideQuoteId;
   final String? foldGuideQuoteId;
+  final String? multiselectGuideQuoteId;
 
   @override
   bool operator ==(Object other) {
@@ -2039,10 +2048,14 @@ class _NoteListRebuildToken {
     }
     if (!identical(moreButtonGuideKey, other.moreButtonGuideKey)) return false;
     if (!identical(foldToggleGuideKey, other.foldToggleGuideKey)) return false;
+    if (!identical(multiselectGuideKey, other.multiselectGuideKey)) {
+      return false;
+    }
     if (positioningQuoteId != other.positioningQuoteId) return false;
     if (favoriteGuideQuoteId != other.favoriteGuideQuoteId) return false;
     if (moreGuideQuoteId != other.moreGuideQuoteId) return false;
     if (foldGuideQuoteId != other.foldGuideQuoteId) return false;
+    if (multiselectGuideQuoteId != other.multiselectGuideQuoteId) return false;
 
     if (!listEquals(selectedTagIds, other.selectedTagIds)) return false;
     if (!_isSameTagMap(tagMap, other.tagMap)) return false;

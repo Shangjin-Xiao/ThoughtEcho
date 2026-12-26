@@ -36,15 +36,19 @@ import '../widgets/app_empty_view.dart';
 import '../widgets/app_error_view.dart';
 import 'app_empty_animation.dart';
 import 'note_filter_sort_sheet.dart';
+
 import 'package:thoughtecho/utils/app_logger.dart';
+
 import '../utils/app_tracer.dart';
 import '../services/weather_service.dart'; // 导入天气服务
 import '../utils/time_utils.dart'; // 导入时间工具
 import '../controllers/note_selection_controller.dart';
 import '../controllers/search_controller.dart';
 import '../constants/app_constants.dart'; // 导入应用常量
+
 import 'package:thoughtecho/utils/quill_editor_extensions.dart'
     show QuillImageEmbedPerfStats, isListScrolling, isListDragActive;
+
 import '../services/settings_service.dart'; // 导入设置服务
 import '../services/pdf_export_service.dart';
 import '../services/pdf_font_service.dart';
@@ -88,6 +92,7 @@ class NoteListView extends StatefulWidget {
   final GlobalKey? favoriteButtonGuideKey; // 功能引导：心形按钮 Key
   final GlobalKey? moreButtonGuideKey; // 功能引导：更多按钮 Key
   final GlobalKey? foldToggleGuideKey; // 功能引导：折叠/展开区域 Key
+  final GlobalKey? multiselectGuideKey; // 功能引导：长按多选卡片 Key
   final VoidCallback? onGuideTargetsReady; // 功能引导：目标就绪回调
   final ValueChanged<bool>? onSelectionModeChanged; // 多选模式状态变更回调
   final bool isActive; // 当前页面是否处于前台可见标签页
@@ -116,6 +121,7 @@ class NoteListView extends StatefulWidget {
     this.favoriteButtonGuideKey,
     this.moreButtonGuideKey,
     this.foldToggleGuideKey,
+    this.multiselectGuideKey,
     this.onGuideTargetsReady,
     this.onSelectionModeChanged,
     this.isActive = true,
@@ -759,6 +765,14 @@ class NoteListViewState extends State<NoteListView>
       widget.foldToggleGuideKey!.currentContext!.findRenderObject()
           is RenderBox;
 
+  bool get canShowMultiselectGuide =>
+      _quotes.length >= 3 &&
+      !isSelectionMode &&
+      widget.multiselectGuideKey != null &&
+      widget.multiselectGuideKey!.currentContext != null &&
+      widget.multiselectGuideKey!.currentContext!.findRenderObject()
+          is RenderBox;
+
   @override
   void initState() {
     super.initState();
@@ -784,8 +798,9 @@ class NoteListViewState extends State<NoteListView>
       _attachScrollListener();
     }
 
-    _selectionController.isSelectionModeListenable
-        .addListener(_handleSelectionModeChanged);
+    _selectionController.isSelectionModeListenable.addListener(
+      _handleSelectionModeChanged,
+    );
 
     // 优化：延迟初始化数据流订阅，避免build过程中的副作用
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1150,10 +1165,7 @@ class NoteListViewState extends State<NoteListView>
   }
 
   /// 优化：显示错误提示的统一方法（统一走 AppSnackBar.error 令牌规范）
-  void _showErrorSnackBar(
-    String message, {
-    VoidCallback? onRetry,
-  }) {
+  void _showErrorSnackBar(String message, {VoidCallback? onRetry}) {
     if (!mounted) return;
     final l10n = AppLocalizations.of(context);
     AppSnackBar.error(
@@ -1183,10 +1195,7 @@ class NoteListViewState extends State<NoteListView>
       }
       if (!_initialDataLoaded) {
         _initialLoadSuspendedByLifecycle = true;
-        logDebug(
-          '应用进入非活跃生命周期 ($state)，取消首屏安全超时并标记待恢复',
-          source: 'NoteListView',
-        );
+        logDebug('应用进入非活跃生命周期 ($state)，取消首屏安全超时并标记待恢复', source: 'NoteListView');
       }
       return;
     }
@@ -1250,10 +1259,7 @@ class NoteListViewState extends State<NoteListView>
         db.isInitialized &&
         !DatabaseService.isPaginationQueryInFlight(db) &&
         DatabaseService.consumeDeferredPaginationRefresh(db)) {
-      logDebug(
-        '应用回到前台 resumed，补跑后台挂起的列表刷新',
-        source: 'NoteListView',
-      );
+      logDebug('应用回到前台 resumed，补跑后台挂起的列表刷新', source: 'NoteListView');
       db.refreshQuotes();
     }
   }
@@ -1273,8 +1279,9 @@ class NoteListViewState extends State<NoteListView>
     // 修复：清理数据库服务监听器
     _detachDatabaseServiceListener();
 
-    _selectionController.isSelectionModeListenable
-        .removeListener(_handleSelectionModeChanged);
+    _selectionController.isSelectionModeListenable.removeListener(
+      _handleSelectionModeChanged,
+    );
     _selectionController.dispose();
     _isBatchOperationRunningNotifier.dispose();
     _searchController.dispose();
@@ -1633,9 +1640,8 @@ class NoteListViewState extends State<NoteListView>
   ValueNotifier<_NoteItemMotionState> _obtainMotionNotifier(String quoteId) {
     return _motionNotifiers.putIfAbsent(
       quoteId,
-      () => ValueNotifier<_NoteItemMotionState>(
-        _currentMotionStateFor(quoteId),
-      ),
+      () =>
+          ValueNotifier<_NoteItemMotionState>(_currentMotionStateFor(quoteId)),
     );
   }
 

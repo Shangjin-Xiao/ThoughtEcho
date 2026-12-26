@@ -38,9 +38,7 @@ void main() {
       providers: [
         ChangeNotifierProvider<AppTheme>.value(value: theme),
         if (settingsService != null)
-          ChangeNotifierProvider<SettingsService>.value(
-            value: settingsService,
-          ),
+          ChangeNotifierProvider<SettingsService>.value(value: settingsService),
       ],
       child: MaterialApp(
         locale: const Locale('zh'),
@@ -105,13 +103,42 @@ void main() {
 
       await tester.pumpWidget(
         buildApp(
-          const ReleaseNotesPage.sinceUpgrade(lastSeenVersion: '4.0.0'),
+          const ReleaseNotesPage.sinceUpgrade(lastSeenVersion: '4.1.0'),
           settingsService: await createSettings(),
         ),
       );
       await tester.pumpAndSettle();
 
       expect(find.text(ReleaseHighlights.latestVersion), findsNothing);
+    });
+
+    testWidgets('4.0.0 跨版本升级到 4.2.0 时展示两版分段并按新到旧排列', (tester) async {
+      final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
+      useTallSurface(tester);
+
+      await tester.pumpWidget(
+        buildApp(
+          const ReleaseNotesPage.sinceUpgrade(lastSeenVersion: '4.0.0'),
+          settingsService: await createSettings(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final pill420 = find.text('4.2.0');
+      final pill410 = find.text('4.1.0');
+      expect(pill420, findsOneWidget);
+      expect(pill410, findsOneWidget);
+      expect(
+        tester.getTopLeft(pill420).dy,
+        lessThan(tester.getTopLeft(pill410).dy),
+      );
+
+      expect(find.text(l10n.releaseV420ThoughterTitle), findsOneWidget);
+      expect(find.text(l10n.releaseV420MultiselectTitle), findsOneWidget);
+      expect(find.text(l10n.releaseV420AiRoutingTitle), findsOneWidget);
+      expect(find.text(l10n.releaseFootprintsTitle), findsOneWidget);
+      expect(find.text(l10n.releaseDreamingTitle), findsOneWidget);
+      expect(find.text(l10n.releaseNotesViewDetailedChangelog), findsOneWidget);
     });
   });
 
@@ -128,9 +155,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text(l10n.releaseFootprintsTitle), findsOneWidget);
-      expect(find.text(l10n.releaseDreamingTitle), findsOneWidget);
-      expect(find.text(l10n.releasePrivacyNotice), findsOneWidget);
+      expect(find.text(l10n.releaseV420ThoughterTitle), findsOneWidget);
+      expect(find.text(l10n.releaseV420MultiselectTitle), findsOneWidget);
+      expect(find.text(l10n.releaseV420AiRoutingTitle), findsOneWidget);
+      expect(find.text(l10n.releaseFootprintsTitle), findsNothing);
+      expect(find.text(l10n.releasePrivacyNotice), findsNothing);
       expect(find.text(l10n.releaseNotesCurrentLede), findsOneWidget);
       expect(find.text(l10n.releaseNotesGetStarted), findsNothing);
       expect(find.text(l10n.releaseNotesViewDetailedChangelog), findsOneWidget);
@@ -200,10 +229,9 @@ void main() {
         SwitchListTile,
         l10n.settingsTelemetryTitle,
       );
-      await tester.tap(find.descendant(
-        of: telemetryTile,
-        matching: find.byType(Switch),
-      ));
+      await tester.tap(
+        find.descendant(of: telemetryTile, matching: find.byType(Switch)),
+      );
       await tester.pumpAndSettle();
       expect(settings.telemetryEnabled, isTrue);
 

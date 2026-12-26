@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -9,6 +11,7 @@ import '../services/agent_memory_service.dart';
 import '../services/settings_service.dart';
 import '../utils/app_logger.dart';
 import '../utils/aptabase_helper.dart';
+import '../utils/feature_guide_helper.dart';
 import '../widgets/ai/experimental_badge.dart';
 import '../widgets/app_snackbar.dart';
 import 'agent_memory/agent_memory_page.dart';
@@ -28,37 +31,66 @@ class AISettingsPage extends StatefulWidget {
 }
 
 class _AISettingsPageState extends State<AISettingsPage> {
+  final GlobalKey _serviceEntryGuideKey = GlobalKey();
+  bool _routingGuideScheduled = false;
+
   @override
   void initState() {
     super.initState();
     AptabaseHelper.trackPageView('ai_settings');
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduleTaskRoutingGuideIfNeeded();
+    });
+  }
+
+  void _scheduleTaskRoutingGuideIfNeeded() {
+    if (_routingGuideScheduled || !mounted) return;
+    final multiSettings = context.read<SettingsService>().multiAISettings;
+    if (multiSettings.providers.isEmpty) return;
+    _routingGuideScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? true)) {
+        _routingGuideScheduled = false;
+        return;
+      }
+      final currentProviders =
+          context.read<SettingsService>().multiAISettings.providers;
+      if (currentProviders.isEmpty) {
+        _routingGuideScheduled = false;
+        return;
+      }
+      unawaited(
+        FeatureGuideHelper.show(
+          context: context,
+          guideId: 'ai_settings_task_routing',
+          targetKey: _serviceEntryGuideKey,
+          autoDismissDuration: const Duration(milliseconds: 3000),
+          shouldShow: () =>
+              mounted && (ModalRoute.of(context)?.isCurrent ?? true),
+        ),
+      );
+    });
   }
 
   Future<void> _openFirstProviderEditor() async {
     final l10n = AppLocalizations.of(context);
     final saved = await Navigator.of(context).push<AIProviderSettings>(
-      MaterialPageRoute(
-        builder: (_) => const AIProviderEditPage(),
-      ),
+      MaterialPageRoute(builder: (_) => const AIProviderEditPage()),
     );
     if (!mounted || saved == null) return;
     AppSnackBar.success(context, l10n.aiServiceSaved(saved.name));
+    _scheduleTaskRoutingGuideIfNeeded();
   }
 
   Future<void> _openServiceConfigPage() async {
     await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => const AIServiceConfigPage(),
-      ),
+      MaterialPageRoute(builder: (_) => const AIServiceConfigPage()),
     );
   }
 
   void _openUserGuide() {
-    Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => const UserGuidePage(),
-      ),
-    );
+    Navigator.of(context)
+        .push<void>(MaterialPageRoute(builder: (_) => const UserGuidePage()));
   }
 
   @override
@@ -183,16 +215,13 @@ class _AISettingsPageState extends State<AISettingsPage> {
       key: const ValueKey('ai_service_entry_card'),
       clipBehavior: Clip.antiAlias,
       child: ListTile(
+        key: _serviceEntryGuideKey,
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         leading: Icon(
           Icons.auto_awesome_outlined,
           color: theme.colorScheme.primary,
         ),
-        title: Text(
-          headline,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
+        title: Text(headline, maxLines: 1, overflow: TextOverflow.ellipsis),
         subtitle: Padding(
           padding: const EdgeInsets.only(top: 4),
           child: Text(
@@ -223,7 +252,8 @@ class _AISettingsPageState extends State<AISettingsPage> {
       case AIRoutingMode.custom:
         final customCount = AITask.customDisplayOrder
             .where(
-                (task) => multiSettings.explicitProviderForTask(task) != null)
+              (task) => multiSettings.explicitProviderForTask(task) != null,
+            )
             .length;
         if (customCount > 0) {
           return l10n.aiServiceEntrySummaryCustom(customCount);
@@ -410,9 +440,7 @@ class _AgentMemorySectionState extends State<_AgentMemorySection> {
             onTap: () {
               Navigator.of(context)
                   .push(
-                MaterialPageRoute(
-                  builder: (_) => const AgentMemoryPage(),
-                ),
+                MaterialPageRoute(builder: (_) => const AgentMemoryPage()),
               )
                   .then((_) {
                 if (mounted) {

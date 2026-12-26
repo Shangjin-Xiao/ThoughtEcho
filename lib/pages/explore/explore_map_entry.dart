@@ -10,9 +10,11 @@ extension _ExploreMapEntry on _ExplorePageState {
     final theme = Theme.of(context);
 
     return Material(
+      key: widget.mapMemoryGuideKey,
       color: theme.colorScheme.surfaceContainerLowest,
-      borderRadius:
-          BorderRadius.circular(AppShapeTokens.of(context).buttonRadius),
+      borderRadius: BorderRadius.circular(
+        AppShapeTokens.of(context).buttonRadius,
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: _openMapMemory,
@@ -61,9 +63,8 @@ extension _ExploreMapEntry on _ExplorePageState {
 
   Future<void> _openMapMemory() async {
     HapticFeedback.lightImpact();
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const MapMemoryPage()),
-    );
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const MapMemoryPage()));
     // 地图页里能编辑和删除笔记，回来这一页的统计就不一定还准
     if (!mounted) return;
     await _loadPeriodData(showLoading: false);
