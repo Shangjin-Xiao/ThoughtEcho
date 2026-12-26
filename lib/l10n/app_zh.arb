@@ -5302,5 +5302,7 @@
   "releaseV420MultiselectTitle": "笔记统一多选与批量操作",
   "releaseV420MultiselectLede": "长按任意笔记即可进入统一多选，支持批量改标签、复制、导出或删除。",
   "releaseV420AiRoutingTitle": "AI 按任务分配模型",
-  "releaseV420AiRoutingLede": "在 AI 设置中可切换基础分配或按功能自选，为不同任务分别指定主力与轻量模型。"
+  "releaseV420AiRoutingLede": "在 AI 设置中可切换基础分配或按功能自选，为不同任务分别指定主力与轻量模型。",
+  "plainTextEditClearsRichFormatWarning": "修改正文会清除原富文本排版与嵌入内容，建议切换到全屏编辑器修改。",
+  "@plainTextEditClearsRichFormatWarning": {"description": "在快捷纯文本弹窗中修改带富文本格式笔记的正文时显示的轻提示"}
 }

@@ -5075,5 +5075,6 @@
   "releaseV420MultiselectTitle": "複数選択と一括操作を統一",
   "releaseV420MultiselectLede": "どのノートも長押しで複数選択でき、タグ変更・コピー・書き出し・削除を一括で実行できます。",
   "releaseV420AiRoutingTitle": "AI モデルをタスク別に割り当て",
-  "releaseV420AiRoutingLede": "AI 設定で基本割り当てと機能別指定を切り替え、用途ごとに主力・軽量モデルを使い分けられます。"
+  "releaseV420AiRoutingLede": "AI 設定で基本割り当てと機能別指定を切り替え、用途ごとに主力・軽量モデルを使い分けられます。",
+  "plainTextEditClearsRichFormatWarning": "ここで本文を変更すると、元のリッチテキスト書式や埋め込み内容がクリアされます。書式を保つには全画面エディタで編集してください。"
 }

@@ -284,6 +284,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
   bool _closeRequestInFlight = false; // 未保存确认框只允许在飞一个
   static const int _longContentThreshold = 100;
   late final ValueNotifier<bool> _isLongContentNotifier;
+  late final ValueNotifier<bool> _showRichTextClearWarningNotifier;
   final ValueNotifier<bool> _waitingForFetchNotifier =
       ValueNotifier<bool>(false);
   bool get _waitingForFetch => _waitingForFetchNotifier.value;
@@ -483,6 +484,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     _isLongContentNotifier = ValueNotifier<bool>(
       _contentController.text.length > _longContentThreshold,
     );
+    _showRichTextClearWarningNotifier = ValueNotifier<bool>(false);
     _contentController.addListener(_onContentLengthChanged);
 
     _authorController = TextEditingController(
@@ -842,6 +844,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
         }
         if (!mounted) return;
         _fullInitialQuote = fullQuote;
+        _updateRichTextClearWarning();
         // 如果列表页传递的对象缺少 AI 分析等大字段，这里补全；
         // 若用户已主动删除或修改 AI 分析，则不再用数据库旧值覆盖
         if (!_aiSummaryModified &&
@@ -1058,6 +1061,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     if (_isLongContentNotifier.value != isLong) {
       _isLongContentNotifier.value = isLong;
     }
+    _updateRichTextClearWarning();
   }
 
   Future<void> _openFullscreenEditorFromDialog() async {
@@ -1169,6 +1173,8 @@ class _AddNoteDialogState extends State<AddNoteDialog>
             initialContent: _contentController.text,
             initialQuote: tempQuote, // 传递包含当前元数据的临时Quote对象
             allTags: allTags,
+            draftNewNoteId:
+                widget.initialQuote?.id == null ? _resolveQuoteId() : null,
           ),
         ),
       );
@@ -1946,6 +1952,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     _contentFocusNode.removeListener(_onContentFocusChanged);
     _contentController.removeListener(_onContentLengthChanged);
     _isLongContentNotifier.dispose();
+    _showRichTextClearWarningNotifier.dispose();
     _contentController.dispose();
     _authorController.dispose();
     _workController.dispose();
@@ -1997,10 +2004,37 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     return result;
   }
 
+  bool _hasContentChanged() =>
+      _contentController.text.trim() != _initialContent.trim();
+
+  bool _hasOriginalRichTextDelta() {
+    final initialTrimmed = _initialContent.trim();
+    final baseQuote = _fullInitialQuote ?? widget.initialQuote;
+    if (baseQuote?.deltaContent != null &&
+        baseQuote!.deltaContent!.trim().isNotEmpty &&
+        baseQuote.content.trim() == initialTrimmed) {
+      return true;
+    }
+    final initialQuote = widget.initialQuote;
+    if (initialQuote?.deltaContent != null &&
+        initialQuote!.deltaContent!.trim().isNotEmpty &&
+        initialQuote.content.trim() == initialTrimmed) {
+      return true;
+    }
+    return false;
+  }
+
+  void _updateRichTextClearWarning() {
+    final shouldShow = _hasOriginalRichTextDelta() && _hasContentChanged();
+    if (_showRichTextClearWarningNotifier.value != shouldShow) {
+      _showRichTextClearWarningNotifier.value = shouldShow;
+    }
+  }
+
   /// 检查是否有未保存的用户输入内容
   bool _hasUnsavedChanges() {
-    // 检查正文内容是否有变化
-    if (_contentController.text.trim() != _initialContent.trim()) {
+    // 检查正文内容是否有变化（与 _resolveDeltaContentForSave 统一采用去首尾空白口径）
+    if (_hasContentChanged()) {
       return true;
     }
 
@@ -2044,19 +2078,21 @@ class _AddNoteDialogState extends State<AddNoteDialog>
   }
 
   /// 根据正文一致性决定是否保留原富文本 deltaContent。
-  /// 仅当正文未改，且目标引用对象的正文与当前文本框内容一致时保留其 deltaContent；
-  /// 避免正文修改或后台 hydration 拉回不同正文时将不匹配的 deltaContent 配对保存或传入全屏编辑器。
+  /// 仅当正文未改（与 `_hasUnsavedChanges` 统一采用去首尾空白口径），且目标引用对象的正文
+  /// 与当前文本框内容一致时保留其 deltaContent；避免正文修改或后台 hydration 拉回不同正文时
+  /// 将不匹配的 deltaContent 配对保存或传入全屏编辑器。
   String? _resolveDeltaContentForSave(Quote? baseQuote) {
-    final currentText = _contentController.text;
-    if (currentText != _initialContent) {
+    if (_hasContentChanged()) {
       return null;
     }
-    if (baseQuote?.deltaContent != null && baseQuote!.content == currentText) {
+    final currentTrimmed = _contentController.text.trim();
+    if (baseQuote?.deltaContent != null &&
+        baseQuote!.content.trim() == currentTrimmed) {
       return baseQuote.deltaContent;
     }
     final initialQuote = widget.initialQuote;
     if (initialQuote?.deltaContent != null &&
-        initialQuote!.content == currentText) {
+        initialQuote!.content.trim() == currentTrimmed) {
       return initialQuote.deltaContent;
     }
     return null;
@@ -2114,17 +2150,21 @@ class _AddNoteDialogState extends State<AddNoteDialog>
   }
 
   /// 保存笔记并退出
-  /// 保存并关闭对话框。返回落库的笔记（含真实 id），失败或未保存时返回 null。
+  /// 保存并关闭对话框。返回落库的笔记（含真实 id）以及关闭前弹窗是否仍位于栈顶；
+  /// 失败或未保存时 `quote` 为 null。
   /// [waitForSave] 为 true 时会等待持久化完成并确认成功后才关闭弹窗并返回。
-  Future<Quote?> _saveAndExit({bool waitForSave = false}) async {
-    if (_isSaving || _waitingForFetch) return null;
+  Future<({Quote? quote, bool wasCurrent})> _saveAndExit({
+    bool waitForSave = false,
+  }) async {
+    const failedResult = (quote: null, wasCurrent: false);
+    if (_isSaving || _waitingForFetch) return failedResult;
 
-    // 如果内容为空，直接返回
-    if (_contentController.text.isEmpty) {
+    // 如果内容为空或仅包含空白字符，直接返回（与保存按钮及 AI 助手入口统一口径）
+    if (_contentController.text.trim().isEmpty) {
       if (mounted) {
         Navigator.pop(context);
       }
-      return null;
+      return failedResult;
     }
 
     // 用户比自动附加更快：先把还没开跑的抓取踢起来，再转圈等它，
@@ -2136,7 +2176,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     if (_controller.isFetchingMetadata) {
       if (mounted) _waitingForFetch = true;
       await _waitForMetadata(const Duration(seconds: 5));
-      if (!mounted) return null;
+      if (!mounted) return failedResult;
       // 仍在获取中说明是超时，需要告知用户
       metadataTimedOut = _controller.isFetchingMetadata;
       _isSaving = true;
@@ -2152,7 +2192,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       if (widget.initialQuote?.id != null) {
         final hydrated = await _awaitFullQuoteHydration();
         if (!mounted) {
-          return null;
+          return failedResult;
         }
         if (!hydrated) {
           logDebug('完整笔记详情尚未就绪，中止保存以防覆盖数据库已有字段');
@@ -2161,7 +2201,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
             AppLocalizations.of(context).loadingDataPleaseWait,
           );
           _isSaving = false;
-          return null;
+          return failedResult;
         }
       }
 
@@ -2247,19 +2287,21 @@ class _AddNoteDialogState extends State<AddNoteDialog>
         }
         final saveSucceeded = await _persistQuoteAndAwait(quote);
         if (!mounted) {
-          return null;
+          return failedResult;
         }
         _waitingForFetch = false;
         if (!saveSucceeded) {
           _isSaving = false;
-          return null;
+          return failedResult;
         }
       }
 
+      var wasCurrent = false;
       if (mounted) {
-        // 在关闭前取好 messenger 引用（关闭后 context 失效）
+        // 在关闭前取好 messenger 引用及栈顶状态（关闭后 context 与路由状态失效）
         final messenger = ScaffoldMessenger.of(context);
         final l10n = AppLocalizations.of(context);
+        wasCurrent = dialogRoute?.isCurrent ?? true;
         _closeDialogRoute(navigator, dialogRoute);
         // 超时不等于没附上：等待期间位置可能已拿到坐标，天气也可能命中
         // WeatherService 已有的数据。只有真的落了空才提示，否则用户会看到
@@ -2276,7 +2318,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       if (!waitForSave) {
         unawaited(Future<void>.sync(() => widget.onSave(quote)));
       }
-      return quote;
+      return (quote: quote, wasCurrent: wasCurrent);
     } catch (e) {
       logDebug('创建非全屏笔记保存快照失败: $e');
       if (mounted) {
@@ -2284,7 +2326,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
         _isSaving = false;
       }
     }
-    return null;
+    return failedResult;
   }
 
   /// AI 入口：与全屏编辑器 `_NoteEditorAIFeatures._openAiAssistant` 同一套流程——
@@ -2334,12 +2376,15 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       if (shouldSave != true || !mounted || _isSaving || _waitingForFetch) {
         return;
       }
-      noteForAgent = await _saveAndExit(waitForSave: true);
-      // 保存失败时 _saveAndExit 已处理提示，这里不再跳转
-      if (noteForAgent == null) return;
+      final saveResult = await _saveAndExit(waitForSave: true);
+      noteForAgent = saveResult.quote;
+      // 保存失败，或等待落库期间已有新路由压栈覆盖本弹窗时，不再强行 push ThoughterPage
+      if (noteForAgent == null || !saveResult.wasCurrent) return;
     } else {
       // 没有改动，直接关掉本对话框自身路由，避免返回后停在过期的编辑态
+      final wasCurrent = dialogRoute?.isCurrent ?? true;
       _closeDialogRoute(navigator, dialogRoute);
+      if (!wasCurrent) return;
     }
 
     if (noteForAgent == null || !navigator.mounted) return;
@@ -2547,6 +2592,59 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                           ),
                         ),
                       ],
+                    ),
+                    // 原笔记包含富文本格式且用户在纯文本弹窗中修改正文时给出轻提示
+                    ValueListenableBuilder<bool>(
+                      valueListenable: _showRichTextClearWarningNotifier,
+                      builder: (context, showWarning, _) {
+                        if (!showWarning) {
+                          return const SizedBox.shrink();
+                        }
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Container(
+                            key: const ValueKey(
+                              'add_note_rich_text_clear_warning',
+                            ),
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.secondaryContainer
+                                  .withValues(alpha: 0.6),
+                              borderRadius: BorderRadius.circular(
+                                AppShapeTokens.of(context).inputRadius,
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 1),
+                                  child: Icon(
+                                    Icons.info_outline,
+                                    size: 16,
+                                    color:
+                                        theme.colorScheme.onSecondaryContainer,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    l10n.plainTextEditClearsRichFormatWarning,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: theme
+                                          .colorScheme.onSecondaryContainer,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
                     ),
                     SizedBox(height: 16),
                     // 拆分来源输入为作者和作品
@@ -2857,7 +2955,9 @@ class _AddNoteDialogState extends State<AddNoteDialog>
                               onPressed: isBusy
                                   ? null
                                   : () async {
-                                      if (_contentController.text.isNotEmpty) {
+                                      if (_contentController.text
+                                          .trim()
+                                          .isNotEmpty) {
                                         await _saveAndExit();
                                       }
                                     },

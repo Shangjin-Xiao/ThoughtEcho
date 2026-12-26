@@ -5317,5 +5317,6 @@
   "releaseV420MultiselectTitle": "Unified Multi-Select & Batch Actions",
   "releaseV420MultiselectLede": "Long-press any note to enter unified selection mode and batch edit tags, copy, export, or delete.",
   "releaseV420AiRoutingTitle": "Per-Task AI Model Routing",
-  "releaseV420AiRoutingLede": "Switch between tiered and per-task routing in AI Settings to pair primary and lightweight models by task."
+  "releaseV420AiRoutingLede": "Switch between tiered and per-task routing in AI Settings to pair primary and lightweight models by task.",
+  "plainTextEditClearsRichFormatWarning": "Editing the text here will clear existing rich-text formatting and embeds. Switch to the full-screen editor to preserve them."
 }

@@ -229,6 +229,7 @@ mixin _DatabaseTagInitMixin on _DatabaseServiceBase {
   /// 若全部合规，直接填充标签流，避免连发 4 次 `SELECT * FROM categories` 与空写事务。
   @override
   Future<void> _ensureStartupSystemTagsAndPublishStream() async {
+    if (_isDisposed || _tagsController.isClosed) return;
     if (_DatabaseServiceBase._database == null ||
         !_DatabaseServiceBase._database!.isOpen) {
       await initDefaultHitokotoTags();
@@ -283,6 +284,7 @@ mixin _DatabaseTagInitMixin on _DatabaseServiceBase {
       );
     }
 
+    if (_isDisposed || _tagsController.isClosed) return;
     await initDefaultHitokotoTags();
     await getOrCreateHiddenTag();
     await _updateTagsStream();

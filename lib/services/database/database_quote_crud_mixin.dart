@@ -15,7 +15,11 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
     });
   }
 
-  /// 修复：添加一条引用（笔记），增加数据验证和并发控制
+  /// 添加一条引用（笔记），包含数据验证和并发控制。
+  ///
+  /// 幂等覆盖契约：传入已有 `id` 时会通过 `ConflictAlgorithm.replace` 幂等覆盖 `quotes`
+  /// 整行并重置对应的 `quote_tags` 关联（供新建笔记保存重试去重使用）；
+  /// 更新既有笔记请使用 [updateQuote]，避免误覆盖已有字段或绕过软删除保护。
   @override
   Future<void> addQuote(Quote quote) async {
     // 修复：添加数据验证
@@ -25,19 +29,11 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
     }
 
     if (kIsWeb) {
-      final newQuoteId = quote.id ?? _uuid.v4();
-      final quoteWithId =
-          quote.id == null ? quote.copyWith(id: newQuoteId) : quote;
-      final existingIndex = _memoryStore.indexWhere((q) => q.id == newQuoteId);
-      if (existingIndex >= 0) {
-        _memoryStore[existingIndex] = quoteWithId;
-      } else {
-        _memoryStore.add(quoteWithId);
-      }
+      _memoryStore.add(quote);
       _bumpDataMutationEpoch();
       notifyListeners();
       notifyLocalDataChangedForParts();
-      _trackSaveNoteEvent(quoteWithId);
+      _trackSaveNoteEvent(quote);
       return;
     }
 

@@ -5229,5 +5229,6 @@
   "releaseV420MultiselectTitle": "筆記統一多選與批次操作",
   "releaseV420MultiselectLede": "長按任意筆記即可進入統一多選，支援批次改標籤、複製、匯出或刪除。",
   "releaseV420AiRoutingTitle": "AI 依任務分配模型",
-  "releaseV420AiRoutingLede": "在 AI 設定中可切換基礎分配或依功能自選，為不同任務分別指定主力與輕量模型。"
+  "releaseV420AiRoutingLede": "在 AI 設定中可切換基礎分配或依功能自選，為不同任務分別指定主力與輕量模型。",
+  "plainTextEditClearsRichFormatWarning": "修改正文會清除原富文本排版與嵌入內容，建議切換至全螢幕編輯器修改。"
 }

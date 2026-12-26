@@ -825,6 +825,15 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
 
     final timeout = debugLockTimeout ?? _defaultLockTimeout;
 
+    Never throwLockWaitTimeout() {
+      final error = TimeoutException(
+        '等待数据库操作锁超时: $operationId',
+        timeout,
+      );
+      logError('数据库操作等待锁超时: $operationId', error: error);
+      throw error;
+    }
+
     // 等待已有锁释放，使用循环处理多个等待者竞争的情况；
     // 总等待时长受 timeout 约束，避免前序已超时但底层未结束的操作将同 ID 重试无限阻塞在锁外。
     final lockWaitStopwatch = Stopwatch()..start();
@@ -833,22 +842,12 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
       if (existing == null) break;
       final remaining = timeout - lockWaitStopwatch.elapsed;
       if (remaining <= Duration.zero) {
-        final error = TimeoutException(
-          '等待数据库操作锁超时: $operationId',
-          timeout,
-        );
-        logError('数据库操作等待锁超时: $operationId', error: error);
-        throw error;
+        throwLockWaitTimeout();
       }
       try {
         await existing.future.timeout(remaining);
       } on TimeoutException {
-        final error = TimeoutException(
-          '等待数据库操作锁超时: $operationId',
-          timeout,
-        );
-        logError('数据库操作等待锁超时: $operationId', error: error);
-        throw error;
+        throwLockWaitTimeout();
       } catch (_) {
         // 前一个操作的失败不影响当前操作获取锁
       }
@@ -1303,6 +1302,7 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
     if (_isDisposed) return;
 
     _isDisposed = true;
+    _quotesLoadGeneration++;
     _tagsStreamGeneration++;
     _tagsStreamPublishedGeneration = _tagsStreamGeneration;
     _coordinatorState.reset();
@@ -1338,17 +1338,23 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
     // super.dispose();
   }
 
-  /// 重新初始化单例状态（用于紧急恢复场景）
-  /// 在 dispose() 后调用此方法可以重置单例状态，使其可以重新初始化
+  /// 重新初始化单例状态（用于紧急恢复场景）。
+  ///
+  /// 在 `dispose()` 后调用此方法可以重置单例状态，使其可以重新初始化。
+  /// 注意：若内部 `StreamController` 在 `dispose()` 后已被关闭并在此重建，
+  /// 先前通过 `watchTags()` / `watchQuotes()` 订阅旧流的监听者不会收到新流事件，
+  /// 调用方须重建页面或重新订阅。
   void reinitialize() {
     _isDisposed = false;
+    _quotesLoadGeneration++;
     _tagsStreamGeneration++;
     _tagsStreamPublishedGeneration = _tagsStreamGeneration;
     _isInitialized = false;
     _isInitializing = false;
     _isReadOnlyConnection = false;
     _initCompleter = null;
-    _databaseLock.clear();
+    // 仅清理已完成条目，保留仍在执行的底层操作锁，防止同 operationId 并发进入。
+    _databaseLock.removeWhere((_, completer) => completer.isCompleted);
 
     // 重新创建已关闭的 StreamController（dispose 后需要可恢复）。
     if (_tagsController.isClosed) {
