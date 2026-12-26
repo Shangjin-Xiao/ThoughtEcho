@@ -266,7 +266,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
   final ValueNotifier<bool> _isSavingNotifier = ValueNotifier<bool>(false);
   bool get _isSaving => _isSavingNotifier.value;
   set _isSaving(bool value) {
-    if (_isSavingNotifier.value == value) return;
+    if (!mounted || _isSavingNotifier.value == value) return;
     _isSavingNotifier.value = value;
   }
 
@@ -276,15 +276,22 @@ class _AddNoteDialogState extends State<AddNoteDialog>
   final ValueNotifier<bool> _isUpdatingLocationNotifier =
       ValueNotifier<bool>(false);
   bool get _isUpdatingLocation => _isUpdatingLocationNotifier.value;
-  set _isUpdatingLocation(bool value) =>
-      _isUpdatingLocationNotifier.value = value;
+  set _isUpdatingLocation(bool value) {
+    if (!mounted || _isUpdatingLocationNotifier.value == value) return;
+    _isUpdatingLocationNotifier.value = value;
+  }
+
   bool _closeRequestInFlight = false; // 未保存确认框只允许在飞一个
   static const int _longContentThreshold = 100;
   late final ValueNotifier<bool> _isLongContentNotifier;
   final ValueNotifier<bool> _waitingForFetchNotifier =
       ValueNotifier<bool>(false);
   bool get _waitingForFetch => _waitingForFetchNotifier.value;
-  set _waitingForFetch(bool value) => _waitingForFetchNotifier.value = value;
+  set _waitingForFetch(bool value) {
+    if (!mounted || _waitingForFetchNotifier.value == value) return;
+    _waitingForFetchNotifier.value = value;
+  }
+
   Timer? _autoFocusTimer;
 
   // 自动附加位置/天气：initState 就按偏好确定要抓什么，抓取本身推迟到 UI 稳定后。
@@ -2132,10 +2139,11 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       if (!mounted) return null;
       // 仍在获取中说明是超时，需要告知用户
       metadataTimedOut = _controller.isFetchingMetadata;
-      if (mounted) _waitingForFetch = false;
+      _isSaving = true;
+      _waitingForFetch = false;
+    } else {
+      _isSaving = true;
     }
-
-    _isSaving = true;
 
     final navigator = Navigator.of(context);
     final dialogRoute = ModalRoute.of(context);
@@ -2144,7 +2152,6 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       if (widget.initialQuote?.id != null) {
         final hydrated = await _awaitFullQuoteHydration();
         if (!mounted) {
-          _isSaving = false;
           return null;
         }
         if (!hydrated) {
@@ -2239,12 +2246,11 @@ class _AddNoteDialogState extends State<AddNoteDialog>
           _waitingForFetch = true;
         }
         final saveSucceeded = await _persistQuoteAndAwait(quote);
-        if (mounted) _waitingForFetch = false;
-        if (!saveSucceeded) {
-          _isSaving = false;
+        if (!mounted) {
           return null;
         }
-        if (!mounted) {
+        _waitingForFetch = false;
+        if (!saveSucceeded) {
           _isSaving = false;
           return null;
         }
@@ -2273,8 +2279,10 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       return quote;
     } catch (e) {
       logDebug('创建非全屏笔记保存快照失败: $e');
-      if (mounted) _waitingForFetch = false;
-      _isSaving = false;
+      if (mounted) {
+        _waitingForFetch = false;
+        _isSaving = false;
+      }
     }
     return null;
   }

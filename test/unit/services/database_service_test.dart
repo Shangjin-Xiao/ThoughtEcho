@@ -385,35 +385,7 @@ void main() {
     test(
         'startup fast path does not discard concurrent refreshAllData snapshot',
         () async {
-      final compliantRows = <Map<String, dynamic>>[
-        for (final entry in [
-          (DatabaseService.defaultTagIdHitokoto, '每日一言', 'format_quote'),
-          (DatabaseService.defaultTagIdAnime, '动画', '🎬'),
-          (DatabaseService.defaultTagIdComic, '漫画', '📚'),
-          (DatabaseService.defaultTagIdGame, '游戏', '🎮'),
-          (DatabaseService.defaultTagIdNovel, '文学', '📖'),
-          (DatabaseService.defaultTagIdOriginal, '原创', '✨'),
-          (DatabaseService.defaultTagIdInternet, '来自网络', '🌐'),
-          (DatabaseService.defaultTagIdOther, '其他', '📦'),
-          (DatabaseService.defaultTagIdMovie, '影视', '🎞️'),
-          (DatabaseService.defaultTagIdPoem, '诗词', '🪶'),
-          (DatabaseService.defaultTagIdMusic, '网易云', '🎧'),
-          (DatabaseService.defaultTagIdPhilosophy, '哲学', '🤔'),
-        ])
-          {
-            'id': entry.$1,
-            'name': entry.$2,
-            'is_default': 1,
-            'icon_name': entry.$3,
-          },
-        {
-          'id': DatabaseService.hiddenTagId,
-          'name': '隐藏',
-          'is_default': 1,
-          'icon_name': DatabaseService.hiddenTagIconName,
-        },
-      ];
-
+      final compliantRows = _buildCompliantCategoryRows();
       final startupQueryCompleter = Completer<List<Map<String, dynamic>>>();
       final service = _ControllableTagsDatabaseService();
       final fakeDb = _FakeCategoriesDatabase(
@@ -429,12 +401,12 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
         emissions.clear();
 
-        // 启动快速路径先发起 categories 查询（模拟读到旧快照）。
+        // 启动快速路径先发起 categories 查询。
         final startupFuture =
             service.ensureStartupSystemTagsAndPublishStreamForTesting();
         await Future<void>.delayed(const Duration(milliseconds: 10));
 
-        // 并发写入触发的新刷新先发起（模拟即将返回 [A, B]）。
+        // 并发写入触发的新刷新随后发起（即将返回 [A, B]）。
         final writeRefreshCompleter = Completer<List<NoteTag>>();
         service.nextGetTags = [
           Future<List<NoteTag>>.value(const []),
@@ -442,13 +414,58 @@ void main() {
         ];
         service.refreshAllData();
 
-        // 启动快速路径后返回旧快照：必须被丢弃，不能 bump 代次误杀新刷新。
+        // 启动快速路径先返回有效快照：在较新刷新尚未发布前允许先展示，
+        // 且代次在查询前分配，绝不会误杀随后完成的较新刷新。
         startupQueryCompleter.complete(compliantRows);
         await startupFuture;
         await Future<void>.delayed(const Duration(milliseconds: 10));
-        expect(emissions, isEmpty);
+        expect(emissions.length, 1);
+        expect(emissions.last.length, compliantRows.length);
 
-        // 写入触发的新刷新完成：必须正常发布 [A, B]。
+        // 写入触发的新刷新随后完成：必须正常覆盖并发布 [A, B]。
+        writeRefreshCompleter.complete([
+          NoteTag(id: 'tag-a', name: 'A'),
+          NoteTag(id: 'tag-b', name: 'B'),
+        ]);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(emissions.length, 2);
+        expect(emissions.last.map((t) => t.id), ['tag-a', 'tag-b']);
+      } finally {
+        service.dispose();
+        DatabaseService.clearTestDatabase();
+      }
+    });
+
+    test(
+        'startup fast path discards stale snapshot after newer refresh succeeds',
+        () async {
+      final compliantRows = _buildCompliantCategoryRows();
+      final startupQueryCompleter = Completer<List<Map<String, dynamic>>>();
+      final service = _ControllableTagsDatabaseService();
+      final fakeDb = _FakeCategoriesDatabase(
+        onQueryCategories: () => startupQueryCompleter.future,
+      );
+      DatabaseService.setTestDatabase(fakeDb);
+      try {
+        service.nextGetTags = [Future<List<NoteTag>>.value(const [])];
+        final emissions = <List<NoteTag>>[];
+        final sub = service.watchTags().listen(emissions.add);
+        addTearDown(sub.cancel);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        emissions.clear();
+
+        // 启动快速路径先发起查询。
+        final startupFuture =
+            service.ensureStartupSystemTagsAndPublishStreamForTesting();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        // 并发新刷新先完成并成功发布 [A, B]。
+        final writeRefreshCompleter = Completer<List<NoteTag>>();
+        service.nextGetTags = [
+          Future<List<NoteTag>>.value(const []),
+          writeRefreshCompleter.future,
+        ];
+        service.refreshAllData();
         writeRefreshCompleter.complete([
           NoteTag(id: 'tag-a', name: 'A'),
           NoteTag(id: 'tag-b', name: 'B'),
@@ -456,13 +473,192 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 30));
         expect(emissions.length, 1);
         expect(emissions.single.map((t) => t.id), ['tag-a', 'tag-b']);
+
+        // 启动快速路径晚归：因为更新的刷新已成功发布，旧启动快照必须被丢弃。
+        startupQueryCompleter.complete(compliantRows);
+        await startupFuture;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(emissions.length, 1);
+        expect(emissions.single.map((t) => t.id), ['tag-a', 'tag-b']);
       } finally {
         service.dispose();
         DatabaseService.clearTestDatabase();
       }
     });
+
+    test('startup fast path keeps valid snapshot when concurrent refresh fails',
+        () async {
+      final compliantRows = _buildCompliantCategoryRows();
+      final startupQueryCompleter = Completer<List<Map<String, dynamic>>>();
+      final service = _ControllableTagsDatabaseService();
+      final fakeDb = _FakeCategoriesDatabase(
+        onQueryCategories: () => startupQueryCompleter.future,
+      );
+      DatabaseService.setTestDatabase(fakeDb);
+      try {
+        // 订阅者在启动查询在途时挂上 watchTags()，其触发的并发刷新随后失败。
+        final startupFuture =
+            service.ensureStartupSystemTagsAndPublishStreamForTesting();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        final failingRefreshCompleter = Completer<List<NoteTag>>();
+        service.nextGetTags = [failingRefreshCompleter.future];
+        final emissions = <List<NoteTag>>[];
+        final sub = service.watchTags().listen(emissions.add);
+        addTearDown(sub.cancel);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        failingRefreshCompleter
+            .completeError(Exception('transient read error'));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(emissions, isEmpty);
+
+        // 并发刷新失败未发布任何结果，启动查询的有效快照必须正常送达订阅者。
+        startupQueryCompleter.complete(compliantRows);
+        await startupFuture;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(emissions.length, 1);
+        expect(emissions.single.length, compliantRows.length);
+        expect(emissions.single.last.id, DatabaseService.hiddenTagId);
+      } finally {
+        service.dispose();
+        DatabaseService.clearTestDatabase();
+      }
+    });
+
+    test(
+        'executeWithLock bounds lock-acquisition wait without releasing hung action lock',
+        () async {
+      final service = DatabaseService.forTesting()
+        ..debugLockTimeout = const Duration(milliseconds: 60);
+      addTearDown(service.dispose);
+
+      final firstActionCompleter = Completer<String>();
+      var actionCalls = 0;
+
+      // 第一次操作卡住并触发调用方超时，但底层任务尚未结束，锁必须继续保留。
+      final firstFuture =
+          service.executeWithLockForTesting('addQuote_retry-1', () {
+        actionCalls++;
+        return firstActionCompleter.future;
+      });
+      await expectLater(firstFuture, throwsA(isA<TimeoutException>()));
+      expect(actionCalls, 1);
+
+      // 复用同一 ID 重试：等待锁必须在超时预算内中止，既不能无限阻塞，
+      // 也不能绕过锁启动第二次 action 或提前释放第一次操作的锁。
+      var secondActionStarted = false;
+      final retryFuture =
+          service.executeWithLockForTesting('addQuote_retry-1', () async {
+        secondActionStarted = true;
+        actionCalls++;
+        return 'second';
+      });
+      await expectLater(
+        retryFuture.timeout(const Duration(seconds: 2)),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(secondActionStarted, isFalse);
+      expect(actionCalls, 1);
+
+      // 第一次底层操作真正结束后，锁自动释放，后续同 ID 重试可正常执行。
+      firstActionCompleter.complete('first-done');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      final thirdResult = await service.executeWithLockForTesting(
+        'addQuote_retry-1',
+        () async {
+          actionCalls++;
+          return 'third-done';
+        },
+      );
+      expect(thirdResult, 'third-done');
+      expect(actionCalls, 2);
+    });
+
+    test('addQuote with same ID is idempotent and replaces content and tags',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('db_service_add_idempotent_');
+      final originalDbPath = await databaseFactory.getDatabasesPath();
+      addTearDown(() async {
+        DatabaseService.clearTestDatabase();
+        await databaseFactory.setDatabasesPath(originalDbPath);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      await databaseFactory.setDatabasesPath(tempDir.path);
+      DatabaseService.clearTestDatabase();
+
+      final service = DatabaseService.forTesting();
+      try {
+        await service.init();
+        await service.addTagWithId('tag-1', '标签一');
+        await service.addTagWithId('tag-2', '标签二');
+
+        const sharedId = 'draft-note-id-1';
+        await service.addQuote(
+          Quote(
+            id: sharedId,
+            content: '第一次内容',
+            date: '2026-12-26T00:00:00.000Z',
+            tagIds: const ['tag-1'],
+          ),
+        );
+        await service.addQuote(
+          Quote(
+            id: sharedId,
+            content: '重试修订后的内容',
+            date: '2026-12-26T00:00:00.000Z',
+            tagIds: const ['tag-2'],
+          ),
+        );
+
+        final allQuotes = await service.getAllQuotes();
+        expect(allQuotes.where((q) => q.id == sharedId).length, 1);
+        final saved = await service.getQuoteById(sharedId);
+        expect(saved, isNotNull);
+        expect(saved!.content, '重试修订后的内容');
+        expect(saved.tagIds, ['tag-2']);
+      } finally {
+        service.dispose();
+        await DatabaseService.closeDatabase();
+        DatabaseService.clearTestDatabase();
+      }
+    });
   });
 }
+
+List<Map<String, dynamic>> _buildCompliantCategoryRows() => [
+      for (final entry in [
+        (DatabaseService.defaultTagIdHitokoto, '每日一言', 'format_quote'),
+        (DatabaseService.defaultTagIdAnime, '动画', '🎬'),
+        (DatabaseService.defaultTagIdComic, '漫画', '📚'),
+        (DatabaseService.defaultTagIdGame, '游戏', '🎮'),
+        (DatabaseService.defaultTagIdNovel, '文学', '📖'),
+        (DatabaseService.defaultTagIdOriginal, '原创', '✨'),
+        (DatabaseService.defaultTagIdInternet, '来自网络', '🌐'),
+        (DatabaseService.defaultTagIdOther, '其他', '📦'),
+        (DatabaseService.defaultTagIdMovie, '影视', '🎞️'),
+        (DatabaseService.defaultTagIdPoem, '诗词', '🪶'),
+        (DatabaseService.defaultTagIdMusic, '网易云', '🎧'),
+        (DatabaseService.defaultTagIdPhilosophy, '哲学', '🤔'),
+      ])
+        {
+          'id': entry.$1,
+          'name': entry.$2,
+          'is_default': 1,
+          'icon_name': entry.$3,
+        },
+      {
+        'id': DatabaseService.hiddenTagId,
+        'name': '隐藏',
+        'is_default': 1,
+        'icon_name': DatabaseService.hiddenTagIconName,
+      },
+    ];
 
 class _FakeCategoriesDatabase implements Database {
   _FakeCategoriesDatabase({required this.onQueryCategories});

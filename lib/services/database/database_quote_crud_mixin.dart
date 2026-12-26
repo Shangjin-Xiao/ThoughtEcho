@@ -25,11 +25,19 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
     }
 
     if (kIsWeb) {
-      _memoryStore.add(quote);
+      final newQuoteId = quote.id ?? _uuid.v4();
+      final quoteWithId =
+          quote.id == null ? quote.copyWith(id: newQuoteId) : quote;
+      final existingIndex = _memoryStore.indexWhere((q) => q.id == newQuoteId);
+      if (existingIndex >= 0) {
+        _memoryStore[existingIndex] = quoteWithId;
+      } else {
+        _memoryStore.add(quoteWithId);
+      }
       _bumpDataMutationEpoch();
       notifyListeners();
       notifyLocalDataChangedForParts();
-      _trackSaveNoteEvent(quote);
+      _trackSaveNoteEvent(quoteWithId);
       return;
     }
 
@@ -78,11 +86,16 @@ mixin _DatabaseQuoteCrudMixin on _DatabaseServiceBase {
           }
         }
 
-        // 插入笔记
+        // 插入笔记（同一新建笔记 ID 重试时幂等覆盖，并清理旧标签关联）
         await txn.insert(
           'quotes',
           quoteMap,
           conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+        await txn.delete(
+          'quote_tags',
+          where: 'quote_id = ?',
+          whereArgs: [newQuoteId],
         );
 
         // 修复：插入标签关联，避免事务嵌套

@@ -152,6 +152,8 @@ class _TestAIService extends ChangeNotifier implements AIService {
 
 class _RecordingNavigatorObserver extends NavigatorObserver {
   final List<Route<dynamic>> pushedRoutes = [];
+  final List<Route<dynamic>> poppedRoutes = [];
+  final List<Route<dynamic>> removedRoutes = [];
   int popCount = 0;
 
   @override
@@ -161,7 +163,13 @@ class _RecordingNavigatorObserver extends NavigatorObserver {
 
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    poppedRoutes.add(route);
     popCount++;
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    removedRoutes.add(route);
   }
 }
 
@@ -635,25 +643,31 @@ void main() {
     await tester.pump();
 
     final dialogElement = tester.element(find.byType(AddNoteDialog));
+    final dialogRoute = ModalRoute.of(dialogElement)!;
     final navigator = Navigator.of(dialogElement);
-    unawaited(
-      navigator.push<void>(
-        MaterialPageRoute<void>(
-          settings: const RouteSettings(name: 'overlay_route'),
-          builder: (_) => const Scaffold(body: Text('overlay_page')),
-        ),
-      ),
+    final overlayRoute = MaterialPageRoute<void>(
+      settings: const RouteSettings(name: 'overlay_route'),
+      builder: (_) => const Scaffold(body: Text('overlay_page')),
     );
+    unawaited(navigator.push<void>(overlayRoute));
     await tester.pumpAndSettle();
     expect(find.text('overlay_page'), findsOneWidget);
+    expect(overlayRoute.isActive, isTrue);
+    expect(dialogRoute.isActive, isTrue);
 
     saveCompleter.complete(true);
     await tester.pump();
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
 
-    // 弹窗自身被移除，而顶层 overlay 路由未被误 pop。
-    expect(find.byType(AddNoteDialog), findsNothing);
-    expect(find.text('overlay_page'), findsOneWidget);
+    // 用 skipOffstage: false 与路由生命周期双重验证：弹窗自身路由已被彻底移除
+    // （而非仍留在 overlay 下方处于 offstage），且 overlay 路由在导航动画完成后仍保持激活。
+    expect(find.byType(AddNoteDialog, skipOffstage: false), findsNothing);
+    expect(dialogRoute.isActive, isFalse);
+    expect(observer.removedRoutes, contains(dialogRoute));
+    expect(overlayRoute.isActive, isTrue);
+    expect(observer.poppedRoutes, isNot(contains(overlayRoute)));
+    expect(observer.removedRoutes, isNot(contains(overlayRoute)));
+    expect(find.text('overlay_page', skipOffstage: false), findsOneWidget);
 
     tester.takeException();
     await tester.pumpWidget(const SizedBox.shrink());
@@ -710,5 +724,42 @@ void main() {
     tester.takeException();
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  testWidgets('waitForSave 进行中弹窗被销毁后保存失败不写入已销毁的 ValueNotifier',
+      (WidgetTester tester) async {
+    final saveCompleter = Completer<bool>();
+    final observer = _RecordingNavigatorObserver();
+
+    await tester.pumpWidget(
+      _buildDialogApp(
+        initialQuote: _richQuote(),
+        onSave: (_) {},
+        onSaveWithResult: (_) => saveCompleter.future,
+        observer: observer,
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '销毁前正在保存');
+    await tester.pump();
+
+    final aiMenu = tester.widget<AddNoteAIMenu>(find.byType(AddNoteAIMenu));
+    unawaited(aiMenu.onOpenAiAssistant('润色一下'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('保存并继续'));
+    await tester.pump();
+    await tester.pump();
+
+    // 在保存尚未结束时卸载整个树，触发 AddNoteDialog.dispose()。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+
+    // 保存回调在销毁后返回失败，不得向已 dispose 的 _isSavingNotifier 写入。
+    saveCompleter.complete(false);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
   });
 }

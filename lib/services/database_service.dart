@@ -809,6 +809,11 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
     return safeDatabase;
   }
 
+  static const Duration _defaultLockTimeout = Duration(seconds: 30);
+
+  @visibleForTesting
+  Duration? debugLockTimeout;
+
   /// 带锁和超时的数据库操作执行器，防止死锁
   Future<T> _executeWithLock<T>(
     String operationId,
@@ -818,12 +823,32 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
       throw StateError('后台只读数据库连接不允许执行写操作: $operationId');
     }
 
-    // 等待已有锁释放，使用循环处理多个等待者竞争的情况
+    final timeout = debugLockTimeout ?? _defaultLockTimeout;
+
+    // 等待已有锁释放，使用循环处理多个等待者竞争的情况；
+    // 总等待时长受 timeout 约束，避免前序已超时但底层未结束的操作将同 ID 重试无限阻塞在锁外。
+    final lockWaitStopwatch = Stopwatch()..start();
     for (;;) {
       final existing = _databaseLock[operationId];
       if (existing == null) break;
+      final remaining = timeout - lockWaitStopwatch.elapsed;
+      if (remaining <= Duration.zero) {
+        final error = TimeoutException(
+          '等待数据库操作锁超时: $operationId',
+          timeout,
+        );
+        logError('数据库操作等待锁超时: $operationId', error: error);
+        throw error;
+      }
       try {
-        await existing.future;
+        await existing.future.timeout(remaining);
+      } on TimeoutException {
+        final error = TimeoutException(
+          '等待数据库操作锁超时: $operationId',
+          timeout,
+        );
+        logError('数据库操作等待锁超时: $operationId', error: error);
+        throw error;
       } catch (_) {
         // 前一个操作的失败不影响当前操作获取锁
       }
@@ -837,7 +862,7 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
 
     // 锁必须等 action 真正结束才能释放：Future.timeout 并不会取消底层操作，
     // 若超时即释放锁，下一个同 operationId 的操作会与仍在执行的旧操作并发写库。
-    final actionFuture = action();
+    final actionFuture = Future<T>.sync(action);
     unawaited(
       actionFuture.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
         if (!completer.isCompleted) completer.complete();
@@ -849,11 +874,11 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
 
     try {
       final result = await actionFuture.timeout(
-        const Duration(seconds: 30),
+        timeout,
         onTimeout: () {
           throw TimeoutException(
             '数据库操作超时: $operationId',
-            const Duration(seconds: 30),
+            timeout,
           );
         },
       );
@@ -1640,6 +1665,13 @@ class DatabaseService extends _DatabaseServiceBase
   @visibleForTesting
   Future<void> ensureStartupSystemTagsAndPublishStreamForTesting() =>
       _ensureStartupSystemTagsAndPublishStream();
+
+  @visibleForTesting
+  Future<T> executeWithLockForTesting<T>(
+    String operationId,
+    Future<T> Function() action,
+  ) =>
+      _executeWithLock(operationId, action);
 
   static Future<void> closeDatabase({bool forMigration = false}) async {
     await _DatabaseServiceBase.closeDatabase(forMigration: forMigration);

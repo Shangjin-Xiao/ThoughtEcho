@@ -239,7 +239,7 @@ mixin _DatabaseTagInitMixin on _DatabaseServiceBase {
 
     try {
       final controller = _tagsController;
-      final generation = _tagsStreamGeneration;
+      final generation = ++_tagsStreamGeneration;
       final db = database;
       final existingRows = await db.query('categories');
       final idToRow = <String, Map<String, dynamic>>{
@@ -260,7 +260,7 @@ mixin _DatabaseTagInitMixin on _DatabaseServiceBase {
         if (!_isDisposed &&
             !controller.isClosed &&
             identical(controller, _tagsController) &&
-            generation == _tagsStreamGeneration) {
+            generation > _tagsStreamPublishedGeneration) {
           final parsed =
               existingRows.map((map) => NoteTag.fromMap(map)).toList();
           final hiddenTags = parsed
@@ -269,6 +269,7 @@ mixin _DatabaseTagInitMixin on _DatabaseServiceBase {
           final normalTags = parsed
               .where((c) => c.id != _DatabaseServiceBase.hiddenTagId)
               .toList();
+          _tagsStreamPublishedGeneration = generation;
           controller.add([...normalTags, ...hiddenTags]);
         }
         return;
