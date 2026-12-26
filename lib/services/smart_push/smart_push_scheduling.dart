@@ -767,6 +767,26 @@ extension SmartPushScheduling on SmartPushService {
           );
         }
 
+        final deliveredNoteId = entry.noteId;
+        if (deliveredNoteId != null &&
+            deliveredNoteId.isNotEmpty &&
+            entry.contentType != 'dailyQuote') {
+          List<String> deliveredTags = const <String>[];
+          try {
+            final deliveredQuote =
+                await _databaseService.getQuoteById(deliveredNoteId);
+            if (deliveredQuote != null) {
+              deliveredTags = deliveredQuote.tagIds;
+            }
+          } catch (_) {}
+          await _interactionLedger.recordPushSent(
+            noteId: deliveredNoteId,
+            contentType: entry.contentType ?? 'pastNote',
+            tagIds: deliveredTags,
+            at: deliveredAt,
+          );
+        }
+
         if (latestPushTime == null || deliveredAt.isAfter(latestPushTime)) {
           latestPushTime = deliveredAt;
         }
@@ -2346,6 +2366,13 @@ extension SmartPushScheduling on SmartPushService {
             .toList();
       }
 
+      final ledgerSnapshot = _interactionLedger.snapshot();
+      final currentPos = _locationService.currentPosition;
+      final currentPoiName = _locationService.currentPoiName;
+      final plannedRecentTags = <String>{};
+      final plannedRecentSources = <String>{};
+      final plannedRecentTypes = <String>[];
+
       Future<_PushContent?> selectCandidateForDate(
         tz.TZDateTime scheduledDate,
         Set<String> assignedIds,
@@ -2391,6 +2418,41 @@ extension SmartPushScheduling on SmartPushService {
             }
           }
           return null;
+        }
+
+        if (isSmartMode) {
+          final engineRanked =
+              MemoryRecommendationEngine.selectSmartPushCandidates(
+            notes: allNotes,
+            now: scheduledDate,
+            currentLocation: currentLocation,
+            currentLatitude: currentPos?.latitude,
+            currentLongitude: currentPos?.longitude,
+            currentPoiName: currentPoiName,
+            currentWeather: currentWeather,
+            filterSettings: _settings,
+            contentTypeScores: contentTypeScores,
+            ledgerSnapshot: ledgerSnapshot,
+            strictExcludedIds: sameDayExcludedIds,
+            recentlyPushedIds: assignedIds,
+            plannedRecentTags: plannedRecentTags,
+            plannedRecentSources: plannedRecentSources,
+            plannedRecentTypes: plannedRecentTypes,
+            random: _random,
+            limit: 4,
+          );
+          if (engineRanked.isNotEmpty) {
+            final chosen = engineRanked.first;
+            final note = chosen.quote;
+            return _PushContent(
+              title: _buildTitleForScoredCandidate(chosen, scheduledDate),
+              body: _buildNotificationBody(note),
+              noteId: note.id,
+              sourceNoteId: note.id,
+              contentType: chosen.contentTypeKey,
+              priority: chosen.gateScore,
+            );
+          }
         }
 
         var candidates = candidateIndex.buildTypedCandidates(
@@ -2601,6 +2663,27 @@ extension SmartPushScheduling on SmartPushService {
         if (noteId != null && noteId.isNotEmpty) {
           assignedIds.add(noteId);
           sameDayAssignedIds.putIfAbsent(dayKey, () => <String>{}).add(noteId);
+          final plannedNote = notesById[noteId];
+          if (plannedNote != null) {
+            plannedRecentTags
+              ..clear()
+              ..addAll(plannedNote.tagIds.where((t) => t.isNotEmpty));
+            final work = plannedNote.sourceWork?.trim();
+            if (work != null && work.isNotEmpty) {
+              final author = plannedNote.sourceAuthor?.trim() ?? '';
+              plannedRecentSources.add('$author::$work');
+              if (plannedRecentSources.length > 4) {
+                plannedRecentSources.remove(plannedRecentSources.first);
+              }
+            }
+          }
+        }
+        final plannedType = candidateContent?.contentType;
+        if (plannedType != null && plannedType.isNotEmpty) {
+          plannedRecentTypes.add(plannedType);
+          if (plannedRecentTypes.length > 3) {
+            plannedRecentTypes.removeAt(0);
+          }
         }
 
         if (isSmartMode) {

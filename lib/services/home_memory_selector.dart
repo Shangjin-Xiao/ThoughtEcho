@@ -5,6 +5,8 @@ import '../models/quote_model.dart';
 import '../models/smart_push_settings.dart';
 import '../utils/app_logger.dart';
 import 'database_service.dart';
+import 'memory_interaction_ledger.dart';
+import 'memory_recommendation_engine.dart';
 import 'smart_push_computation.dart';
 
 typedef HomeMemoryQuotesLoader = Future<List<Quote>> Function({int limit});
@@ -39,6 +41,7 @@ class HomeMemorySelector {
   final HomeMemoryQuotesLoader? _loadQuotes;
   final HomeMemoryQuoteByIdLoader? _loadQuoteById;
   final HomeMemoryQuoteHiddenChecker? _isQuoteHidden;
+  final MemoryInteractionLedger? _interactionLedger;
   final DateTime Function() _nowProvider;
   final Random _random;
 
@@ -47,6 +50,7 @@ class HomeMemorySelector {
     HomeMemoryQuotesLoader? loadQuotes,
     HomeMemoryQuoteByIdLoader? loadQuoteById,
     HomeMemoryQuoteHiddenChecker? isQuoteHidden,
+    MemoryInteractionLedger? interactionLedger,
     DateTime Function()? nowProvider,
     Random? random,
   })  : _loadQuotes = loadQuotes ??
@@ -62,8 +66,22 @@ class HomeMemorySelector {
             (databaseService != null
                 ? (id) => databaseService.isQuoteHidden(id)
                 : null),
+        _interactionLedger = interactionLedger,
         _nowProvider = nowProvider ?? DateTime.now,
         _random = random ?? Random();
+
+  /// 读取轻量笔记快照供上层控制器按 `mutationEpoch` 内存复用。
+  Future<List<Quote>> loadLightweightNotes({
+    int limit = defaultQueryLimit,
+  }) async {
+    final loader = _loadQuotes;
+    if (loader == null) {
+      throw StateError(
+        'HomeMemorySelector requires databaseService or loadQuotes callback',
+      );
+    }
+    return loader(limit: limit);
+  }
 
   /// 前台阅读软长度偏置（仅影响同级/弱候选排序分，绝不改变 [basePriority]）。
   ///
@@ -114,288 +132,52 @@ class HomeMemorySelector {
 
   /// 从已加载的轻量笔记集合中纯计算并排序首页回忆候选列表。
   ///
-  /// - 严格过滤回收站笔记（`isDeleted`）与隐藏笔记（`hiddenTagId`）。
-  /// - 按 `quote.id` 去重，每条笔记仅保留优先级最高的原因。
-  /// - 返回列表按 `basePriority` 降序，同级按 `score` 降序排列。
+  /// - 委托统一四阶段引擎 [MemoryRecommendationEngine.selectHomeDeck]：
+  ///   多路召回（含 GPS `<=500m`/同 POI 精确故地重游、规范天气、跨午夜同时段、
+  ///   分层长尾池与纯新手兜底）→ 6 维白盒打分与跨端冷却 → Stage-4 贪心 MMR 多样性重排。
   List<HomeMemoryCandidate> selectCandidates({
     required List<Quote> notes,
     DateTime? now,
     String? currentLocation,
+    double? currentLatitude,
+    double? currentLongitude,
+    String? currentPoiName,
     String? currentWeather,
     SmartPushSettings? filterSettings,
     Map<String, double>? contentTypeScores,
+    MemoryLedgerSnapshot? ledgerSnapshot,
   }) {
     final effectiveNow = now ?? _nowProvider();
+    final effectiveLedger = ledgerSnapshot ??
+        _interactionLedger?.snapshot() ??
+        MemoryLedgerSnapshot.empty;
 
-    final activeNotes = <Quote>[
-      for (final note in notes)
-        if (!note.isDeleted &&
-            note.id != null &&
-            note.id!.isNotEmpty &&
-            !note.tagIds.contains(DatabaseService.hiddenTagId))
-          note,
-    ];
-    if (activeNotes.isEmpty) {
-      return const <HomeMemoryCandidate>[];
-    }
-
-    final isSmartMode =
-        filterSettings == null || filterSettings.pushMode == PushMode.smart;
-    final Set<PastNoteType> enabledTypes =
-        (isSmartMode || filterSettings.enabledPastNoteTypes.isEmpty)
-            ? PastNoteType.values.toSet()
-            : filterSettings.enabledPastNoteTypes;
-    final List<String> requiredTagIds =
-        isSmartMode ? const <String>[] : filterSettings.filterTagIds;
-    final Set<WeatherFilterType> weatherFilters = isSmartMode
-        ? const <WeatherFilterType>{}
-        : filterSettings.filterWeatherTypes;
-
-    bool matchesTagFilter(Quote quote) {
-      if (requiredTagIds.isEmpty) return true;
-      return quote.tagIds.any(requiredTagIds.contains);
-    }
-
-    final hasLocationCriteria =
-        enabledTypes.contains(PastNoteType.sameLocation) &&
-            currentLocation != null &&
-            currentLocation.trim().isNotEmpty;
-    final hasWeatherCriteria =
-        enabledTypes.contains(PastNoteType.sameWeather) &&
-            (weatherFilters.isNotEmpty ||
-                (currentWeather != null && currentWeather.trim().isNotEmpty));
-
-    final candidateIndex = SmartPushCandidateIndex(
-      notes: activeNotes,
-      currentLocation: hasLocationCriteria ? currentLocation : null,
-      currentWeather: hasWeatherCriteria ? currentWeather : null,
-      weatherFilters: hasWeatherCriteria ? weatherFilters : const {},
-      indexLocation: hasLocationCriteria,
-      indexWeather: hasWeatherCriteria,
+    return MemoryRecommendationEngine.selectHomeDeck(
+      notes: notes,
+      now: effectiveNow,
+      currentLocation: currentLocation,
+      currentLatitude: currentLatitude,
+      currentLongitude: currentLongitude,
+      currentPoiName: currentPoiName,
+      currentWeather: currentWeather,
+      filterSettings: filterSettings,
+      contentTypeScores: contentTypeScores,
+      ledgerSnapshot: effectiveLedger,
+      random: _random,
     );
-
-    final totalNotesCount = activeNotes.length;
-    final bestById = <String, HomeMemoryCandidate>{};
-
-    double scoreFor(
-      Quote quote, {
-      required int basePriority,
-      required String contentTypeKey,
-    }) {
-      final baseScore = scoreSmartPushCandidate(
-        basePriority: basePriority,
-        note: quote,
-        contentTypeScore: contentTypeScores?[contentTypeKey] ?? 0.5,
-      );
-      return baseScore +
-          computeSoftLengthBias(
-            basePriority: basePriority,
-            content: quote.content,
-          );
-    }
-
-    void consider(HomeMemoryCandidate candidate) {
-      final id = candidate.quote.id;
-      if (id == null || id.isEmpty) return;
-      final existing = bestById[id];
-      if (existing == null ||
-          candidate.basePriority > existing.basePriority ||
-          (candidate.basePriority == existing.basePriority &&
-              candidate.score > existing.score)) {
-        bestById[id] = candidate;
-      }
-    }
-
-    // 1. 那年今日（basePriority = 100）
-    if (enabledTypes.contains(PastNoteType.yearAgoToday)) {
-      for (final note in candidateIndex.yearAgoToday(effectiveNow)) {
-        if (!matchesTagFilter(note)) continue;
-        final noteDate = note.tryParsedDate;
-        final yearsAgo =
-            noteDate != null ? effectiveNow.year - noteDate.year : 1;
-        consider(
-          HomeMemoryCandidate(
-            quote: note,
-            reason: HomeMemoryReason.yearAgoToday,
-            basePriority: yearAgoPriority,
-            score: scoreFor(
-              note,
-              basePriority: yearAgoPriority,
-              contentTypeKey: 'yearAgoToday',
-            ),
-            yearsAgo: yearsAgo,
-            locationLabel: resolvePlaceLabel(note),
-          ),
-        );
-      }
-    }
-
-    // 2. 往月今日（basePriority = 70）
-    // 显式排除同月跨年笔记（noteDate.month == effectiveNow.month），防止周年笔记被误标为往月今日。
-    if (enabledTypes.contains(PastNoteType.monthAgoToday)) {
-      for (final note in candidateIndex.monthAgoToday(effectiveNow)) {
-        final noteDate = note.tryParsedDate;
-        if (noteDate == null || noteDate.month == effectiveNow.month) continue;
-        if (!matchesTagFilter(note)) continue;
-        consider(
-          HomeMemoryCandidate(
-            quote: note,
-            reason: HomeMemoryReason.monthAgoToday,
-            basePriority: monthAgoPriority,
-            score: scoreFor(
-              note,
-              basePriority: monthAgoPriority,
-              contentTypeKey: 'monthAgoToday',
-            ),
-            locationLabel: resolvePlaceLabel(note),
-          ),
-        );
-      }
-    }
-
-    // 3. 故地重游（25 ~ 75；小库或近期笔记受保护封顶为 50）
-    if (hasLocationCriteria) {
-      final sameLocationNotes = candidateIndex.sameLocationNotes(effectiveNow);
-      final rawLocationPriority = calcLocationPriority(
-        sameLocationNotes.length,
-        totalNotesCount,
-      );
-      for (final note in sameLocationNotes) {
-        if (!matchesTagFilter(note)) continue;
-        final noteDate = note.tryParsedDate;
-        final ageDays =
-            noteDate == null ? 0 : effectiveNow.difference(noteDate).inDays;
-        final canPromoteLocation =
-            totalNotesCount >= smallDbMinNotesForLocationPromotion &&
-                ageDays >= minNoteAgeDaysForLocationPromotion;
-        final effectivePriority = canPromoteLocation
-            ? rawLocationPriority
-            : min(rawLocationPriority, cappedLocationPriority);
-        consider(
-          HomeMemoryCandidate(
-            quote: note,
-            reason: HomeMemoryReason.sameLocation,
-            basePriority: effectivePriority,
-            score: scoreFor(
-              note,
-              basePriority: effectivePriority,
-              contentTypeKey: 'sameLocation',
-            ),
-            locationLabel: resolvePlaceLabel(
-              note,
-              fallbackLocation: currentLocation,
-            ),
-          ),
-        );
-      }
-    }
-
-    // 4. 上周今日（basePriority = 55，不抢占每日一言）
-    if (enabledTypes.contains(PastNoteType.weekAgoToday)) {
-      for (final note in candidateIndex.weekAgoToday(effectiveNow)) {
-        if (!matchesTagFilter(note)) continue;
-        consider(
-          HomeMemoryCandidate(
-            quote: note,
-            reason: HomeMemoryReason.weekAgoToday,
-            basePriority: weekAgoPriority,
-            score: scoreFor(
-              note,
-              basePriority: weekAgoPriority,
-              contentTypeKey: 'weekAgoToday',
-            ),
-            locationLabel: resolvePlaceLabel(note),
-          ),
-        );
-      }
-    }
-
-    // 5. 同样天气（basePriority = 40）
-    if (hasWeatherCriteria) {
-      for (final note in candidateIndex.sameWeatherNotes(effectiveNow)) {
-        if (!matchesTagFilter(note)) continue;
-        consider(
-          HomeMemoryCandidate(
-            quote: note,
-            reason: HomeMemoryReason.sameWeather,
-            basePriority: sameWeatherPriority,
-            score: scoreFor(
-              note,
-              basePriority: sameWeatherPriority,
-              contentTypeKey: 'sameWeather',
-            ),
-            locationLabel: resolvePlaceLabel(note),
-          ),
-        );
-      }
-    }
-
-    // 6. 往日随记（basePriority = 35，复用 filterRandomMemory）
-    if (enabledTypes.contains(PastNoteType.randomMemory)) {
-      final tagEligibleNotes = requiredTagIds.isEmpty
-          ? activeNotes
-          : activeNotes.where(matchesTagFilter).toList();
-      final randomNotes = filterRandomMemory(
-        tagEligibleNotes,
-        effectiveNow,
-        _random,
-      );
-      for (final note in randomNotes) {
-        consider(
-          HomeMemoryCandidate(
-            quote: note,
-            reason: HomeMemoryReason.randomMemory,
-            basePriority: randomMemoryPriority,
-            score: scoreFor(
-              note,
-              basePriority: randomMemoryPriority,
-              contentTypeKey: 'randomMemory',
-            ),
-            locationLabel: resolvePlaceLabel(note),
-          ),
-        );
-      }
-    }
-
-    // 7. 往日此时（basePriority = 20，最低优先级兜底）
-    if (isSmartMode || enabledTypes.contains(PastNoteType.randomMemory)) {
-      for (final note in candidateIndex.sameTimeOfDay(effectiveNow)) {
-        if (!matchesTagFilter(note)) continue;
-        consider(
-          HomeMemoryCandidate(
-            quote: note,
-            reason: HomeMemoryReason.sameTimeOfDay,
-            basePriority: sameTimeOfDayPriority,
-            score: scoreFor(
-              note,
-              basePriority: sameTimeOfDayPriority,
-              contentTypeKey: 'sameTimeOfDay',
-            ),
-            locationLabel: resolvePlaceLabel(note),
-          ),
-        );
-      }
-    }
-
-    final ranked = bestById.values.toList()
-      ..sort((a, b) {
-        final priorityCmp = b.basePriority.compareTo(a.basePriority);
-        if (priorityCmp != 0) return priorityCmp;
-        final scoreCmp = b.score.compareTo(a.score);
-        if (scoreCmp != 0) return scoreCmp;
-        return (b.quote.id ?? '').compareTo(a.quote.id ?? '');
-      });
-
-    return ranked;
   }
 
   /// 从本地数据库轻量拉取笔记并生成排序后的候选池。
   Future<List<HomeMemoryCandidate>> selectFromDatabase({
     DateTime? now,
     String? currentLocation,
+    double? currentLatitude,
+    double? currentLongitude,
+    String? currentPoiName,
     String? currentWeather,
     SmartPushSettings? filterSettings,
     Map<String, double>? contentTypeScores,
+    MemoryLedgerSnapshot? ledgerSnapshot,
     int limit = defaultQueryLimit,
   }) async {
     final loader = _loadQuotes;
@@ -411,9 +193,13 @@ class HomeMemorySelector {
         notes: notes,
         now: now,
         currentLocation: currentLocation,
+        currentLatitude: currentLatitude,
+        currentLongitude: currentLongitude,
+        currentPoiName: currentPoiName,
         currentWeather: currentWeather,
         filterSettings: filterSettings,
         contentTypeScores: contentTypeScores,
+        ledgerSnapshot: ledgerSnapshot,
       );
     } catch (e, stackTrace) {
       AppLogger.w(

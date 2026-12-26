@@ -4,8 +4,10 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import '../models/home_card_slot.dart';
+import '../models/quote_model.dart';
 import '../models/smart_push_settings.dart';
 import '../services/home_memory_selector.dart';
+import '../services/memory_interaction_ledger.dart';
 import '../utils/aptabase_helper.dart';
 
 /// 首页顶部可滑动卡片组控制器。
@@ -20,6 +22,7 @@ class HomeCardDeckController extends ChangeNotifier {
   final Map<String, double>? Function()? _contentTypeScoresProvider;
   final DateTime Function() _nowProvider;
   final ValueChanged<String>? _onMemoryInvalidated;
+  final MemoryInteractionLedger? _interactionLedger;
 
   List<HomeCardSlotDescriptor> _visibleSlots = const <HomeCardSlotDescriptor>[];
   HomeCardSlotId? _activeSlotId;
@@ -34,8 +37,14 @@ class HomeCardDeckController extends ChangeNotifier {
   bool _wasMemoryCardEnabled;
 
   int _lastSyncedMutationEpoch;
+  List<Quote>? _cachedNotesSnapshot;
+  int? _cachedNotesEpoch;
   String? _lastKnownLocation;
+  double? _lastKnownLatitude;
+  double? _lastKnownLongitude;
+  String? _lastKnownPoiName;
   String? _lastKnownWeather;
+  String? _lastRecordedImpressionId;
 
   int _stateRevision = 0;
   int _loadGeneration = 0;
@@ -51,6 +60,7 @@ class HomeCardDeckController extends ChangeNotifier {
     required bool Function() isDailyQuoteCardEnabled,
     SmartPushSettings? Function()? filterSettingsProvider,
     Map<String, double>? Function()? contentTypeScoresProvider,
+    MemoryInteractionLedger? interactionLedger,
     DateTime Function()? nowProvider,
     int initialDatabaseMutationEpoch = 0,
     ValueChanged<String>? onMemoryInvalidated,
@@ -59,6 +69,7 @@ class HomeCardDeckController extends ChangeNotifier {
         _isDailyQuoteCardEnabled = isDailyQuoteCardEnabled,
         _filterSettingsProvider = filterSettingsProvider,
         _contentTypeScoresProvider = contentTypeScoresProvider,
+        _interactionLedger = interactionLedger,
         _nowProvider = nowProvider ?? DateTime.now,
         _lastSyncedMutationEpoch = initialDatabaseMutationEpoch,
         _onMemoryInvalidated = onMemoryInvalidated,
@@ -106,6 +117,9 @@ class HomeCardDeckController extends ChangeNotifier {
   /// 本地数据库快速冷启动初始化（不阻塞等待 GPS 定位）。
   Future<void> initialize({
     String? currentLocation,
+    double? currentLatitude,
+    double? currentLongitude,
+    String? currentPoiName,
     String? currentWeather,
   }) async {
     if (_disposed) return;
@@ -113,6 +127,9 @@ class HomeCardDeckController extends ChangeNotifier {
     final generation = ++_loadGeneration;
     final startRevision = _stateRevision;
     _lastKnownLocation = currentLocation;
+    _lastKnownLatitude = currentLatitude;
+    _lastKnownLongitude = currentLongitude;
+    _lastKnownPoiName = currentPoiName;
     _lastKnownWeather = currentWeather;
 
     if (!_isMemoryCardEnabled() && !_isNotificationLocked) {
@@ -126,12 +143,12 @@ class HomeCardDeckController extends ChangeNotifier {
     _isLoadingMemory = true;
     _notifyIfAlive();
 
-    final ranked = await _selector.selectFromDatabase(
-      now: _nowProvider(),
+    final ranked = await _selectRankedMemories(
       currentLocation: currentLocation,
+      currentLatitude: currentLatitude,
+      currentLongitude: currentLongitude,
+      currentPoiName: currentPoiName,
       currentWeather: currentWeather,
-      filterSettings: _filterSettingsProvider?.call(),
-      contentTypeScores: _contentTypeScoresProvider?.call(),
     );
 
     if (_disposed || generation != _loadGeneration) return;
@@ -188,6 +205,9 @@ class HomeCardDeckController extends ChangeNotifier {
     _userManuallyCycledMemory = false;
     _recomputeVisibleSlots();
     _activeSlotId = _visibleSlots.isNotEmpty ? _visibleSlots.first.id : null;
+    if (_activeSlotId == HomeCardSlotId.memory && hydrated != null) {
+      _recordImpressionIfNeeded(hydrated);
+    }
 
     if (!_hasTriggeredNudgePeekThisSession &&
         _visibleSlots.length >= 2 &&
@@ -200,16 +220,25 @@ class HomeCardDeckController extends ChangeNotifier {
     _notifyIfAlive();
   }
 
-  /// 异步定位或天气到达后重新评估候选池。
+  /// 异步定位或天气到达后重新评估候选池（`mutationEpoch` 未变时复用内存轻量快照，零重复查库）。
   Future<void> onEnvironmentUpdated({
     String? currentLocation,
+    double? currentLatitude,
+    double? currentLongitude,
+    String? currentPoiName,
     String? currentWeather,
   }) async {
     if (_disposed) return;
 
     final effectiveLocation = currentLocation ?? _lastKnownLocation;
+    final effectiveLatitude = currentLatitude ?? _lastKnownLatitude;
+    final effectiveLongitude = currentLongitude ?? _lastKnownLongitude;
+    final effectivePoiName = currentPoiName ?? _lastKnownPoiName;
     final effectiveWeather = currentWeather ?? _lastKnownWeather;
     _lastKnownLocation = effectiveLocation;
+    _lastKnownLatitude = effectiveLatitude;
+    _lastKnownLongitude = effectiveLongitude;
+    _lastKnownPoiName = effectivePoiName;
     _lastKnownWeather = effectiveWeather;
 
     if (!_isMemoryCardEnabled() && !_isNotificationLocked) {
@@ -218,12 +247,12 @@ class HomeCardDeckController extends ChangeNotifier {
 
     final envGen = ++_envUpdateGeneration;
     final startRevision = _stateRevision;
-    final ranked = await _selector.selectFromDatabase(
-      now: _nowProvider(),
+    final ranked = await _selectRankedMemories(
       currentLocation: effectiveLocation,
+      currentLatitude: effectiveLatitude,
+      currentLongitude: effectiveLongitude,
+      currentPoiName: effectivePoiName,
       currentWeather: effectiveWeather,
-      filterSettings: _filterSettingsProvider?.call(),
-      contentTypeScores: _contentTypeScoresProvider?.call(),
     );
 
     if (_disposed ||
@@ -350,8 +379,31 @@ class HomeCardDeckController extends ChangeNotifier {
     }
 
     if (slotChanged || cueCleared) {
+      if (id == HomeCardSlotId.memory && _activeMemory != null) {
+        _recordImpressionIfNeeded(_activeMemory!);
+      }
       _notifyIfAlive();
     }
+  }
+
+  /// 记录用户点开首页回忆全文阅读的正向反馈信号。
+  void recordMemoryOpened(HomeMemoryCandidate candidate) {
+    final id = candidate.quote.id;
+    if (id == null || id.isEmpty) return;
+    _recordLedgerInteraction(
+      candidate,
+      MemoryInteractionKind.homeOpen,
+    );
+  }
+
+  /// 记录用户在首页回忆卡/阅读器点击珍藏的正向反馈信号。
+  void recordMemoryFavorited(HomeMemoryCandidate candidate) {
+    final id = candidate.quote.id;
+    if (id == null || id.isEmpty) return;
+    _recordLedgerInteraction(
+      candidate,
+      MemoryInteractionKind.homeFavorite,
+    );
   }
 
   /// 用户点击「故地重游」非抢占提示条：将回忆卡切换为该地点回忆并跳转到回忆槽位。
@@ -377,6 +429,7 @@ class HomeCardDeckController extends ChangeNotifier {
       _ensureActiveSlotValid();
     }
 
+    _recordLedgerInteraction(cue.candidate, MemoryInteractionKind.homeOpen);
     AptabaseHelper.trackEvent('feature_used', {
       'action': 'home_memory_revisit_cue_tap',
     });
@@ -386,7 +439,12 @@ class HomeCardDeckController extends ChangeNotifier {
   /// 关闭「故地重游」提示条。
   void dismissLocationCue() {
     if (_disposed || _pendingLocationCue == null) return;
+    final dismissed = _pendingLocationCue!;
     _pendingLocationCue = null;
+    _recordLedgerInteraction(
+      dismissed.candidate,
+      MemoryInteractionKind.homeSkip,
+    );
     _notifyIfAlive();
   }
 
@@ -508,6 +566,7 @@ class HomeCardDeckController extends ChangeNotifier {
       return false;
     }
 
+    final previousMemory = _activeMemory;
     _stateRevision++;
     _envUpdateGeneration++;
     _syncGeneration++;
@@ -515,6 +574,12 @@ class HomeCardDeckController extends ChangeNotifier {
     _userManuallyCycledMemory = true;
     _activeMemory = nextHydrated;
     _replaceCandidateInPool(nextHydrated);
+
+    if (previousMemory != null &&
+        previousMemory.quote.id != nextHydrated.quote.id) {
+      _recordLedgerInteraction(previousMemory, MemoryInteractionKind.homeSkip);
+    }
+    _recordImpressionIfNeeded(nextHydrated);
 
     if (_pendingLocationCue != null &&
         _pendingLocationCue!.candidate.quote.id == nextHydrated.quote.id) {
@@ -536,6 +601,8 @@ class HomeCardDeckController extends ChangeNotifier {
   Future<void> syncWithDatabaseMutation(int currentEpoch) async {
     if (_disposed || currentEpoch == _lastSyncedMutationEpoch) return;
     _lastSyncedMutationEpoch = currentEpoch;
+    _cachedNotesSnapshot = null;
+    _cachedNotesEpoch = null;
 
     final syncGen = ++_syncGeneration;
     final startRevision = _stateRevision;
@@ -586,12 +653,12 @@ class HomeCardDeckController extends ChangeNotifier {
       }
     } else if (_isMemoryCardEnabled() && !_isLoadingMemory) {
       // 此前无回忆（例如零笔记或恢复备份/回收站前）：在数据库写入后重新探测候选池。
-      final ranked = await _selector.selectFromDatabase(
-        now: _nowProvider(),
+      final ranked = await _selectRankedMemories(
         currentLocation: _lastKnownLocation,
+        currentLatitude: _lastKnownLatitude,
+        currentLongitude: _lastKnownLongitude,
+        currentPoiName: _lastKnownPoiName,
         currentWeather: _lastKnownWeather,
-        filterSettings: _filterSettingsProvider?.call(),
-        contentTypeScores: _contentTypeScoresProvider?.call(),
       );
       if (_disposed ||
           syncGen != _syncGeneration ||
@@ -685,10 +752,95 @@ class HomeCardDeckController extends ChangeNotifier {
       unawaited(
         initialize(
           currentLocation: _lastKnownLocation,
+          currentLatitude: _lastKnownLatitude,
+          currentLongitude: _lastKnownLongitude,
+          currentPoiName: _lastKnownPoiName,
           currentWeather: _lastKnownWeather,
         ),
       );
     }
+  }
+
+  Future<List<HomeMemoryCandidate>> _selectRankedMemories({
+    required String? currentLocation,
+    required double? currentLatitude,
+    required double? currentLongitude,
+    required String? currentPoiName,
+    required String? currentWeather,
+  }) async {
+    final cached = _cachedNotesSnapshot;
+    if (cached != null && _cachedNotesEpoch == _lastSyncedMutationEpoch) {
+      return _selector.selectCandidates(
+        notes: cached,
+        now: _nowProvider(),
+        currentLocation: currentLocation,
+        currentLatitude: currentLatitude,
+        currentLongitude: currentLongitude,
+        currentPoiName: currentPoiName,
+        currentWeather: currentWeather,
+        filterSettings: _filterSettingsProvider?.call(),
+        contentTypeScores: _contentTypeScoresProvider?.call(),
+        ledgerSnapshot: _interactionLedger?.snapshot(),
+      );
+    }
+
+    try {
+      final epochAtLoad = _lastSyncedMutationEpoch;
+      final loadedNotes = await _selector.loadLightweightNotes();
+      if (_lastSyncedMutationEpoch == epochAtLoad) {
+        _cachedNotesSnapshot = loadedNotes;
+        _cachedNotesEpoch = epochAtLoad;
+      }
+      return _selector.selectCandidates(
+        notes: loadedNotes,
+        now: _nowProvider(),
+        currentLocation: currentLocation,
+        currentLatitude: currentLatitude,
+        currentLongitude: currentLongitude,
+        currentPoiName: currentPoiName,
+        currentWeather: currentWeather,
+        filterSettings: _filterSettingsProvider?.call(),
+        contentTypeScores: _contentTypeScoresProvider?.call(),
+        ledgerSnapshot: _interactionLedger?.snapshot(),
+      );
+    } catch (_) {
+      return _selector.selectFromDatabase(
+        now: _nowProvider(),
+        currentLocation: currentLocation,
+        currentLatitude: currentLatitude,
+        currentLongitude: currentLongitude,
+        currentPoiName: currentPoiName,
+        currentWeather: currentWeather,
+        filterSettings: _filterSettingsProvider?.call(),
+        contentTypeScores: _contentTypeScoresProvider?.call(),
+        ledgerSnapshot: _interactionLedger?.snapshot(),
+      );
+    }
+  }
+
+  void _recordImpressionIfNeeded(HomeMemoryCandidate candidate) {
+    final id = candidate.quote.id;
+    if (id == null || id.isEmpty || id == _lastRecordedImpressionId) return;
+    _lastRecordedImpressionId = id;
+    _recordLedgerInteraction(candidate, MemoryInteractionKind.homeImpression);
+  }
+
+  void _recordLedgerInteraction(
+    HomeMemoryCandidate candidate,
+    MemoryInteractionKind kind,
+  ) {
+    final ledger = _interactionLedger;
+    final id = candidate.quote.id;
+    if (ledger == null || id == null || id.isEmpty) return;
+    unawaited(
+      ledger.recordHomeInteraction(
+        noteId: id,
+        reasonKey: candidate.reason.name,
+        kind: kind,
+        tagIds: candidate.quote.tagIds,
+        at: _nowProvider(),
+      ),
+    );
   }
 
   /// 标记本次会话的轻推预览动效已播放完毕。

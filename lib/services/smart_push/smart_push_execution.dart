@@ -444,6 +444,16 @@ extension SmartPushExecution on SmartPushService {
               notificationId: shownNotificationId,
               sentAt: deliveredAt,
             );
+            if (!isDailyQuote &&
+                noteToShow.id != null &&
+                noteToShow.id!.isNotEmpty) {
+              await _interactionLedger.recordPushSent(
+                noteId: noteToShow.id!,
+                contentType: contentType,
+                tagIds: noteToShow.tagIds,
+                at: deliveredAt,
+              );
+            }
           }
         } finally {
           if (plannedNotificationId != null) {

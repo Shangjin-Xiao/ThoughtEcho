@@ -185,6 +185,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   WeatherService? _weatherService;
   late final HomeCardDeckController _deckController;
   String? _lastDispatchedDeckLocation;
+  double? _lastDispatchedDeckLatitude;
+  double? _lastDispatchedDeckLongitude;
+  String? _lastDispatchedDeckPoiName;
   String? _lastDispatchedDeckWeather;
   Map<String, double>? _cachedContentTypeScores;
   bool _deckInitialized = false;
@@ -234,11 +237,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _weatherService = weatherService;
 
     _deckController = HomeCardDeckController(
-      selector: HomeMemorySelector(databaseService: databaseService),
+      selector: HomeMemorySelector(
+        databaseService: databaseService,
+        interactionLedger: smartPushService.interactionLedger,
+      ),
       isMemoryCardEnabled: () => settingsService.homeMemoryCardEnabled,
       isDailyQuoteCardEnabled: () => settingsService.homeDailyQuoteCardEnabled,
       filterSettingsProvider: () => smartPushService.settings,
       contentTypeScoresProvider: () => _cachedContentTypeScores,
+      interactionLedger: smartPushService.interactionLedger,
       initialDatabaseMutationEpoch:
           DatabaseService.tryGetDataMutationEpoch(databaseService) ?? 0,
       onMemoryInvalidated: (removedId) {
@@ -353,7 +360,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // 注册 SmartPushService 通知定位监听（暖启动路径）
       if (mounted) {
         _subscribeToTags();
-        unawaited(_loadContentTypeScores());
         _smartPushService = Provider.of<SmartPushService>(
           context,
           listen: false,
@@ -497,13 +503,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _initializeHomeDeck() async {
     if (!mounted) return;
+    // 先等待内容偏好分数加载完成，消除冷启动首次召回 contentTypeScores 为 null 的竞态。
+    if (_cachedContentTypeScores == null) {
+      await _loadContentTypeScores();
+    }
+    if (!mounted) return;
     final location = _currentNormalizedLocation();
+    final position = _locationService?.currentPosition;
+    final poiName = _locationService?.currentPoiName?.trim();
+    final normalizedPoi =
+        (poiName != null && poiName.isNotEmpty) ? poiName : null;
     final weather = _currentNormalizedWeather();
     _lastDispatchedDeckLocation = location;
+    _lastDispatchedDeckLatitude = position?.latitude;
+    _lastDispatchedDeckLongitude = position?.longitude;
+    _lastDispatchedDeckPoiName = normalizedPoi;
     _lastDispatchedDeckWeather = weather;
     _deckInitialized = true;
     await _deckController.initialize(
       currentLocation: location,
+      currentLatitude: position?.latitude,
+      currentLongitude: position?.longitude,
+      currentPoiName: normalizedPoi,
       currentWeather: weather,
     );
   }
@@ -511,15 +532,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _syncEnvironmentToDeck() async {
     if (!mounted || !_deckInitialized) return;
     final location = _currentNormalizedLocation();
+    final position = _locationService?.currentPosition;
+    final lat = position?.latitude;
+    final lon = position?.longitude;
+    final poiName = _locationService?.currentPoiName?.trim();
+    final normalizedPoi =
+        (poiName != null && poiName.isNotEmpty) ? poiName : null;
     final weather = _currentNormalizedWeather();
     if (location == _lastDispatchedDeckLocation &&
+        lat == _lastDispatchedDeckLatitude &&
+        lon == _lastDispatchedDeckLongitude &&
+        normalizedPoi == _lastDispatchedDeckPoiName &&
         weather == _lastDispatchedDeckWeather) {
       return;
     }
     _lastDispatchedDeckLocation = location;
+    _lastDispatchedDeckLatitude = lat;
+    _lastDispatchedDeckLongitude = lon;
+    _lastDispatchedDeckPoiName = normalizedPoi;
     _lastDispatchedDeckWeather = weather;
     await _deckController.onEnvironmentUpdated(
       currentLocation: location,
+      currentLatitude: lat,
+      currentLongitude: lon,
+      currentPoiName: normalizedPoi,
       currentWeather: weather,
     );
   }
@@ -655,6 +691,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     required bool showFavoriteButton,
   }) {
     AptabaseHelper.trackPageView('home_memory_reader');
+    _deckController.recordMemoryOpened(candidate);
     if (candidate.quote.id != null &&
         _invalidatedMemoryIdNotifier.value == candidate.quote.id) {
       _invalidatedMemoryIdNotifier.value = null;
@@ -677,7 +714,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         liveCandidateListenable: _activeMemoryNotifier,
         invalidatedNoteIdListenable: _invalidatedMemoryIdNotifier,
         showFavoriteButton: showFavoriteButton,
-        onFavoriteTap: () => _handleFavoriteClick(latestQuote()),
+        onFavoriteTap: () {
+          _deckController.recordMemoryFavorited(candidate);
+          _handleFavoriteClick(latestQuote());
+        },
         onFavoriteLongPress: () => _handleLongPressFavorite(latestQuote()),
         onEdit: () => _showEditQuoteDialog(latestQuote()),
         onCopy: () => unawaited(_copyMemoryQuote(latestQuote())),
@@ -1557,7 +1597,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             sourceRect: sourceRect,
             showFavoriteButton: showFavoriteButton,
           ),
-          onFavoriteTap: () => _handleFavoriteClick(candidate.quote),
+          onFavoriteTap: () {
+            _deckController.recordMemoryFavorited(candidate);
+            _handleFavoriteClick(candidate.quote);
+          },
           onFavoriteLongPress: () => _handleLongPressFavorite(candidate.quote),
         );
       case HomeCardSlotId.dailyQuote:

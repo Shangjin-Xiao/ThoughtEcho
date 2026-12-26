@@ -32,8 +32,11 @@ import '../utils/localization_resolver.dart';
 import '../utils/platform_helper.dart';
 import '../utils/string_utils.dart';
 import 'background_push_handler.dart';
+import 'memory_interaction_ledger.dart';
+import 'memory_recommendation_engine.dart';
 import 'smart_push_analytics.dart';
 import 'smart_push_computation.dart';
+import '../models/home_card_slot.dart';
 import 'pico_ble_service.dart'; // 引入以支持自动推送到硬件
 import '../core/config/distribution_config.dart';
 
@@ -66,6 +69,9 @@ class SmartPushService extends ChangeNotifier {
 
   /// SOTA 智能推送分析器
   late final SmartPushAnalytics _analytics;
+
+  /// 跨端（智能推送 + 首页回忆卡组）统一互动冷却与偏好账本
+  late final MemoryInteractionLedger _interactionLedger;
 
   static const String _settingsKey = 'smart_push_settings_v2';
   static const String _legacySettingsKey = 'smart_push_settings';
@@ -142,6 +148,9 @@ class SmartPushService extends ChangeNotifier {
 
   /// 获取分析器实例
   SmartPushAnalytics get analytics => _analytics;
+
+  /// 获取跨端互动账本实例（供首页回忆卡组与智能推送共享冷却和偏好信号）
+  MemoryInteractionLedger get interactionLedger => _interactionLedger;
 
   /// 待在记录页（Tab 1）滚动定位的笔记 ID（一次性消费）
   ///
@@ -463,6 +472,10 @@ class SmartPushService extends ChangeNotifier {
         _scheduleLockFilePathOverride = scheduleLockFilePathOverride,
         _nowProvider = nowProvider ?? DateTime.now {
     _analytics = analytics ?? SmartPushAnalytics(mmkvService: _mmkv);
+    _interactionLedger = MemoryInteractionLedger(
+      storage: _mmkv,
+      nowProvider: _nowProvider,
+    );
     _attachDatabaseListener();
     _currentInstance = this;
   }
@@ -1567,29 +1580,6 @@ class _TimeSlotCandidate {
     required this.baseScore,
     this.avoidCreationPeak = true,
   }) : score = baseScore;
-}
-
-/// SOTA 内容候选辅助类
-///
-/// 用于 Thompson Sampling 选择时存储候选内容信息
-class _ContentCandidate {
-  final Quote note;
-  final String title;
-  final int priority;
-  final bool isDailyQuote;
-  final Map<String, dynamic>? dailyQuoteData;
-  final String? sourceNoteId;
-  final String? quoteSourceFingerprint;
-
-  _ContentCandidate({
-    required this.note,
-    required this.title,
-    required this.priority,
-    this.isDailyQuote = false,
-    this.dailyQuoteData,
-    this.sourceNoteId,
-    this.quoteSourceFingerprint,
-  });
 }
 
 /// 推送权限状态

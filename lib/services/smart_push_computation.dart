@@ -165,7 +165,7 @@ List<Quote> filterYearAgoToday(List<Quote> notes, DateTime now) {
   }).toList();
 }
 
-/// Filters quotes created within ±30 minutes of current time, excluding today.
+/// Filters quotes created within ±30 minutes of current time (circular 1440m), excluding today.
 List<Quote> filterSameTimeOfDay(List<Quote> notes, DateTime now) {
   final currentMinutes = now.hour * 60 + now.minute;
 
@@ -173,7 +173,7 @@ List<Quote> filterSameTimeOfDay(List<Quote> notes, DateTime now) {
     final noteDate = note.tryParsedDate;
     if (noteDate == null) return false;
     final noteMinutes = noteDate.hour * 60 + noteDate.minute;
-    final diff = (currentMinutes - noteMinutes).abs();
+    final diff = circularMinuteDiff(currentMinutes, noteMinutes);
     return diff <= 30 &&
         !(noteDate.year == now.year &&
             noteDate.month == now.month &&
@@ -181,11 +181,12 @@ List<Quote> filterSameTimeOfDay(List<Quote> notes, DateTime now) {
   }).toList();
 }
 
-/// Filters quotes from same day in previous months.
+/// Filters quotes from same day in previous months (excluding same-month cross-year anniversaries).
 List<Quote> filterMonthAgoToday(List<Quote> notes, DateTime now) {
   return notes.where((note) {
     final noteDate = note.tryParsedDate;
     if (noteDate == null) return false;
+    if (noteDate.month == now.month) return false;
     return noteDate.day == now.day &&
         (noteDate.year < now.year ||
             (noteDate.year == now.year && noteDate.month < now.month));
@@ -459,8 +460,9 @@ class SmartPushCandidateIndex {
     if (bucket == null || bucket.isEmpty) return const <Quote>[];
     return <Quote>[
       for (final d in bucket)
-        if (d.date.year < now.year ||
-            (d.date.year == now.year && d.date.month < now.month))
+        if (d.date.month != now.month &&
+            (d.date.year < now.year ||
+                (d.date.year == now.year && d.date.month < now.month)))
           d.note,
     ];
   }
@@ -519,7 +521,7 @@ class SmartPushCandidateIndex {
     final currentMinutes = now.hour * 60 + now.minute;
     return <Quote>[
       for (final d in _allDated)
-        if ((currentMinutes - d.minuteOfDay).abs() <= 30 &&
+        if (circularMinuteDiff(currentMinutes, d.minuteOfDay) <= 30 &&
             d.isHistoricalOn(now))
           d.note,
     ];
@@ -701,15 +703,58 @@ List<TypedSmartPushCandidate> _assembleTypedCandidates({
 
   if (enabledPastNoteTypes.contains(PastNoteType.sameLocation)) {
     final locationNotes = locationSource();
-    // 动态评分：该地点笔记占比越低（故地重游），priority 越高
-    final locationPriority =
+    // 动态评分：该地点笔记占比越低（故地重游），priority 越高；
+    // 与首页统一执行小库（>=20条）及笔记年龄（>=14天）保护，未达标封顶 50。
+    final rawLocationPriority =
         calcLocationPriority(locationNotes.length, totalNoteCount);
-    addCandidate(
-      'sameLocation',
-      locationNotes,
-      (_) => pickSameLocationTitle(random),
-      locationPriority,
+    final eligibleSource = requiredTagIds.isEmpty
+        ? locationNotes
+        : locationNotes
+            .where((note) => note.tagIds.any(requiredTagIds.contains))
+            .toList();
+    final selected = selectUnpushedNote(
+      eligibleSource,
+      recentPushedIds,
+      random,
+      strictExcludedIds: strictExcludedIds,
     );
+    if (selected != null && selected.id != null) {
+      final noteDate = selected.tryParsedDate;
+      final ageDays = noteDate == null ? 0 : now.difference(noteDate).inDays;
+      final canPromote =
+          totalNoteCount >= kSmallDbMinNotesForLocationPromotion &&
+              ageDays >= kMinNoteAgeDaysForLocationPromotion;
+      final effectiveLocationPriority = canPromote
+          ? rawLocationPriority
+          : min(rawLocationPriority, kCappedLocationPriority);
+      final existing = candidatesById[selected.id!];
+      final shouldReplace = existing == null ||
+          effectiveScore('sameLocation', effectiveLocationPriority, selected) >
+              effectiveScore(
+                existing.contentType,
+                existing.priority,
+                existing.note,
+              ) ||
+          (effectiveScore(
+                    'sameLocation',
+                    effectiveLocationPriority,
+                    selected,
+                  ) ==
+                  effectiveScore(
+                    existing.contentType,
+                    existing.priority,
+                    existing.note,
+                  ) &&
+              effectiveLocationPriority > existing.priority);
+      if (shouldReplace) {
+        candidatesById[selected.id!] = TypedSmartPushCandidate(
+          note: selected,
+          contentType: 'sameLocation',
+          title: pickSameLocationTitle(random),
+          priority: effectiveLocationPriority,
+        );
+      }
+    }
   }
 
   if (enabledPastNoteTypes.contains(PastNoteType.sameWeather)) {
@@ -852,41 +897,115 @@ String? extractNormalizedDistrict(String location) {
   return normalized;
 }
 
+/// 小库与近期笔记「故地重游」统一保护常量（首页卡组与智能推送共享）。
+const int kSmallDbMinNotesForLocationPromotion = 20;
+const int kMinNoteAgeDaysForLocationPromotion = 14;
+const int kCappedLocationPriority = 50;
+
+/// 1440 分钟环形差值，修复 `23:45` 与 `00:15` 跨午夜漏匹配问题。
+int circularMinuteDiff(int m1, int m2) {
+  final diff = (m1 - m2).abs();
+  return diff <= 720 ? diff : 1440 - diff;
+}
+
+const Map<String, String> _canonicalWeatherGroupMap = <String, String>{
+  'clear': 'clear',
+  'sunny': 'clear',
+  'partly_cloudy': 'cloudy',
+  'cloudy': 'cloudy',
+  'fog': 'fog',
+  'haze': 'fog',
+  'drizzle': 'rain',
+  'freezing_rain': 'rain',
+  'rain': 'rain',
+  'rain_shower': 'rain',
+  'thunderstorm': 'rain',
+  'thunderstorm_heavy': 'rain',
+  'snow': 'snow',
+  'snow_grains': 'snow',
+  'snow_shower': 'snow',
+};
+
+/// 将天气 key 或多语言文案规范化至 5 大核心天气分组（`clear`/`cloudy`/`rain`/`snow`/`fog`）。
+String? canonicalWeatherGroup(String? rawWeather) {
+  if (rawWeather == null) return null;
+  final low = rawWeather.trim().toLowerCase();
+  if (low.isEmpty || low == 'unknown' || low == 'error') return null;
+  final exact = _canonicalWeatherGroupMap[low];
+  if (exact != null) return exact;
+  if (low.contains('rain') ||
+      low.contains('drizzle') ||
+      low.contains('thunderstorm') ||
+      low.contains('shower') ||
+      low.contains('雨') ||
+      low.contains('雷')) {
+    return 'rain';
+  }
+  if (low.contains('snow') || low.contains('雪')) {
+    return 'snow';
+  }
+  if (low.contains('fog') ||
+      low.contains('haze') ||
+      low.contains('雾') ||
+      low.contains('霾')) {
+    return 'fog';
+  }
+  if (low.contains('cloud') ||
+      low.contains('overcast') ||
+      low.contains('阴') ||
+      low.contains('云')) {
+    return 'cloudy';
+  }
+  if (low.contains('clear') || low.contains('sun') || low.contains('晴')) {
+    return 'clear';
+  }
+  return null;
+}
+
 List<String> getWeatherKeywords(WeatherFilterType type) {
   switch (type) {
     case WeatherFilterType.clear:
       return ['晴', 'clear', 'sunny', '阳光'];
     case WeatherFilterType.cloudy:
-      return ['多云', 'cloudy', '阴', '云'];
+      return ['多云', 'partly_cloudy', 'cloudy', '少云', '阴', '云'];
     case WeatherFilterType.rain:
-      return ['雨', 'rain', '阵雨', '小雨', '大雨'];
+      return [
+        '雨',
+        'rain',
+        'drizzle',
+        'freezing_rain',
+        'rain_shower',
+        'thunderstorm',
+        'thunderstorm_heavy',
+        '毛毛雨',
+        '冻雨',
+        '阵雨',
+        '小雨',
+        '大雨',
+        '雷雨',
+        '雷暴雨',
+      ];
     case WeatherFilterType.snow:
-      return ['雪', 'snow', '小雪', '大雪'];
+      return [
+        '雪',
+        'snow',
+        'snow_grains',
+        'snow_shower',
+        '雪粒',
+        '阵雪',
+        '小雪',
+        '大雪'
+      ];
     case WeatherFilterType.fog:
       return ['雾', 'fog', '霾', 'haze'];
   }
 }
 
 bool weatherMatches(String current, String target) {
-  const coreWeatherTerms = [
-    '晴',
-    '阴',
-    '云',
-    '雨',
-    '雪',
-    '雾',
-    '霾',
-    'clear',
-    'cloudy',
-    'rain',
-    'snow',
-    'fog',
-  ];
-
-  for (final term in coreWeatherTerms) {
-    if (current.contains(term) && target.contains(term)) {
-      return true;
-    }
+  final cGroup = canonicalWeatherGroup(current);
+  final tGroup = canonicalWeatherGroup(target);
+  if (cGroup != null && tGroup != null) {
+    return cGroup == tGroup;
   }
   return false;
 }

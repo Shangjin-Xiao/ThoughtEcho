@@ -310,6 +310,24 @@ extension SmartPushNotification on SmartPushService {
             deferScoreUntilAccounted: isUnaccountedSmartRegularEntry ||
                 isInFlightImmediateSmartNotification,
           );
+          if (noteId != null &&
+              noteId.isNotEmpty &&
+              contentType != 'dailyQuote') {
+            List<String> tappedTagIds = const <String>[];
+            try {
+              final tappedQuote = await _databaseService.getQuoteById(noteId);
+              if (tappedQuote != null) {
+                tappedTagIds = tappedQuote.tagIds;
+              }
+            } catch (_) {}
+            await _interactionLedger.recordPushOutcome(
+              noteId: noteId,
+              contentType: contentType,
+              outcome: MemoryInteractionKind.pushOpen,
+              tagIds: tappedTagIds,
+              at: _now(),
+            );
+          }
           AppLogger.d(
             'SOTA: 记录通知点击交互 - $contentType (ID: $notificationId)',
           );
