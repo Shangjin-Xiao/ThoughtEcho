@@ -309,7 +309,190 @@ void main() {
         DatabaseService.clearTestDatabase();
       }
     });
+
+    test('refreshAllData keeps valid older snapshot when newer refresh fails',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('db_service_tags_fail_');
+      final originalDbPath = await databaseFactory.getDatabasesPath();
+      addTearDown(() async {
+        DatabaseService.clearTestDatabase();
+        await databaseFactory.setDatabasesPath(originalDbPath);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      await databaseFactory.setDatabasesPath(tempDir.path);
+      DatabaseService.clearTestDatabase();
+
+      final service = _ControllableTagsDatabaseService();
+      try {
+        await service.init();
+
+        final emissions = <List<NoteTag>>[];
+        final sub = service.watchTags().listen(emissions.add);
+        addTearDown(sub.cancel);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        final initialCount = emissions.length;
+
+        final olderValid = Completer<List<NoteTag>>();
+        final newerFail = Completer<List<NoteTag>>();
+        service.nextGetTags = [olderValid.future, newerFail.future];
+
+        service.refreshAllData();
+        service.refreshAllData();
+
+        newerFail.completeError(StateError('transient read failure'));
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(emissions.length, initialCount);
+
+        olderValid.complete([NoteTag(id: 'valid-old', name: '有效标签')]);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(emissions.length, initialCount + 1);
+        expect(emissions.last.map((t) => t.id), ['valid-old']);
+      } finally {
+        service.dispose();
+        await DatabaseService.closeDatabase();
+        DatabaseService.clearTestDatabase();
+      }
+    });
+
+    test('refreshAllData skips empty emission when base getTags query throws',
+        () async {
+      final service = DatabaseService.forTesting();
+      final fakeDb = _FakeCategoriesDatabase(
+        onQueryCategories: () async => throw StateError('db locked'),
+      );
+      DatabaseService.setTestDatabase(fakeDb);
+      try {
+        final emissions = <List<NoteTag>>[];
+        final sub = service.watchTags().listen(emissions.add);
+        addTearDown(sub.cancel);
+
+        service.refreshAllData();
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(emissions, isEmpty);
+
+        // 对外 getTags() 仍保持吞错返回 [] 的兼容性契约。
+        expect(await service.getTags(), isEmpty);
+      } finally {
+        service.dispose();
+        DatabaseService.clearTestDatabase();
+      }
+    });
+
+    test(
+        'startup fast path does not discard concurrent refreshAllData snapshot',
+        () async {
+      final compliantRows = <Map<String, dynamic>>[
+        for (final entry in [
+          (DatabaseService.defaultTagIdHitokoto, '每日一言', 'format_quote'),
+          (DatabaseService.defaultTagIdAnime, '动画', '🎬'),
+          (DatabaseService.defaultTagIdComic, '漫画', '📚'),
+          (DatabaseService.defaultTagIdGame, '游戏', '🎮'),
+          (DatabaseService.defaultTagIdNovel, '文学', '📖'),
+          (DatabaseService.defaultTagIdOriginal, '原创', '✨'),
+          (DatabaseService.defaultTagIdInternet, '来自网络', '🌐'),
+          (DatabaseService.defaultTagIdOther, '其他', '📦'),
+          (DatabaseService.defaultTagIdMovie, '影视', '🎞️'),
+          (DatabaseService.defaultTagIdPoem, '诗词', '🪶'),
+          (DatabaseService.defaultTagIdMusic, '网易云', '🎧'),
+          (DatabaseService.defaultTagIdPhilosophy, '哲学', '🤔'),
+        ])
+          {
+            'id': entry.$1,
+            'name': entry.$2,
+            'is_default': 1,
+            'icon_name': entry.$3,
+          },
+        {
+          'id': DatabaseService.hiddenTagId,
+          'name': '隐藏',
+          'is_default': 1,
+          'icon_name': DatabaseService.hiddenTagIconName,
+        },
+      ];
+
+      final startupQueryCompleter = Completer<List<Map<String, dynamic>>>();
+      final service = _ControllableTagsDatabaseService();
+      final fakeDb = _FakeCategoriesDatabase(
+        onQueryCategories: () => startupQueryCompleter.future,
+      );
+      DatabaseService.setTestDatabase(fakeDb);
+      try {
+        // 先放行 watchTags() 自身触发的首次刷新，避免它复用 startupQueryCompleter。
+        service.nextGetTags = [Future<List<NoteTag>>.value(const [])];
+        final emissions = <List<NoteTag>>[];
+        final sub = service.watchTags().listen(emissions.add);
+        addTearDown(sub.cancel);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        emissions.clear();
+
+        // 启动快速路径先发起 categories 查询（模拟读到旧快照）。
+        final startupFuture =
+            service.ensureStartupSystemTagsAndPublishStreamForTesting();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        // 并发写入触发的新刷新先发起（模拟即将返回 [A, B]）。
+        final writeRefreshCompleter = Completer<List<NoteTag>>();
+        service.nextGetTags = [
+          Future<List<NoteTag>>.value(const []),
+          writeRefreshCompleter.future,
+        ];
+        service.refreshAllData();
+
+        // 启动快速路径后返回旧快照：必须被丢弃，不能 bump 代次误杀新刷新。
+        startupQueryCompleter.complete(compliantRows);
+        await startupFuture;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(emissions, isEmpty);
+
+        // 写入触发的新刷新完成：必须正常发布 [A, B]。
+        writeRefreshCompleter.complete([
+          NoteTag(id: 'tag-a', name: 'A'),
+          NoteTag(id: 'tag-b', name: 'B'),
+        ]);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(emissions.length, 1);
+        expect(emissions.single.map((t) => t.id), ['tag-a', 'tag-b']);
+      } finally {
+        service.dispose();
+        DatabaseService.clearTestDatabase();
+      }
+    });
   });
+}
+
+class _FakeCategoriesDatabase implements Database {
+  _FakeCategoriesDatabase({required this.onQueryCategories});
+
+  final Future<List<Map<String, dynamic>>> Function() onQueryCategories;
+
+  @override
+  bool get isOpen => true;
+
+  @override
+  Future<List<Map<String, dynamic>>> query(
+    String table, {
+    bool? distinct,
+    List<String>? columns,
+    String? where,
+    List<Object?>? whereArgs,
+    String? groupBy,
+    String? having,
+    String? orderBy,
+    int? limit,
+    int? offset,
+  }) {
+    if (table == 'categories') {
+      return onQueryCategories();
+    }
+    return Future.value(const []);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _ControllableTagsDatabaseService extends DatabaseService {

@@ -1461,14 +1461,32 @@ extension _ThoughterUI on _ThoughterPageState {
         ),
       );
     } else {
+      final l10n = AppLocalizations.of(context);
+      Future<bool> saveUpdatedQuote(Quote quote) async {
+        final result = await db.updateQuote(quote);
+        if (result == QuoteUpdateResult.updated) {
+          savedId = quote.id;
+          return true;
+        }
+        if (mounted) {
+          AppSnackBar.error(
+            context,
+            switch (result) {
+              QuoteUpdateResult.notFound => l10n.noteNotFound,
+              QuoteUpdateResult.skippedDeleted => l10n.noteUpdateSkippedDeleted,
+              QuoteUpdateResult.updated => l10n.noteUpdated,
+            },
+          );
+        }
+        return false;
+      }
+
       await AddNoteDialog.show<void>(
         context: context,
         initialQuote: proposed,
         tags: tags,
-        onSave: (quote) async {
-          await db.updateQuote(quote);
-          savedId = quote.id;
-        },
+        onSave: saveUpdatedQuote,
+        onSaveWithResult: saveUpdatedQuote,
       );
     }
     return savedId;

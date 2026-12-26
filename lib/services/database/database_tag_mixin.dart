@@ -2,6 +2,8 @@ part of '../database_service.dart';
 
 /// Mixin providing category CRUD operations for DatabaseService.
 mixin _DatabaseTagMixin on _DatabaseServiceBase {
+  static final Object _rethrowTagErrorsZoneKey = Object();
+
   /// 获取所有标签列表
   @override
   Future<List<Map<String, dynamic>>> getAllTagMaps() async {
@@ -29,6 +31,9 @@ mixin _DatabaseTagMixin on _DatabaseServiceBase {
       final categories = maps.map((map) => NoteTag.fromMap(map)).toList();
       return _moveHiddenTagToBottom(categories);
     } catch (e, stack) {
+      if (Zone.current[_rethrowTagErrorsZoneKey] == true) {
+        rethrow;
+      }
       logError('获取标签错误: $e',
           error: e, stackTrace: stack, source: 'DatabaseService');
       return [];
@@ -475,13 +480,28 @@ mixin _DatabaseTagMixin on _DatabaseServiceBase {
     if (_isDisposed || _tagsController.isClosed) return;
     final controller = _tagsController;
     final generation = ++_tagsStreamGeneration;
-    final categories = await getTags();
+    final List<NoteTag> categories;
+    try {
+      categories = await runZoned(
+        getTags,
+        zoneValues: {_rethrowTagErrorsZoneKey: true},
+      );
+    } catch (e, stack) {
+      logError(
+        '刷新标签流失败: $e',
+        error: e,
+        stackTrace: stack,
+        source: 'DatabaseService',
+      );
+      return;
+    }
     if (_isDisposed ||
         controller.isClosed ||
         !identical(controller, _tagsController) ||
-        generation != _tagsStreamGeneration) {
+        generation <= _tagsStreamPublishedGeneration) {
       return;
     }
+    _tagsStreamPublishedGeneration = generation;
     controller.add(categories);
   }
 

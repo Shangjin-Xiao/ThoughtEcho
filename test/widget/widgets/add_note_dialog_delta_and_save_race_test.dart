@@ -106,11 +106,12 @@ class _TestWeatherService extends ChangeNotifier implements WeatherService {
 class _TestDatabaseService extends ChangeNotifier implements DatabaseService {
   _TestDatabaseService(this._quote);
 
-  final Quote _quote;
+  final Quote? _quote;
 
   @override
   Future<Quote?> getQuoteById(String id, {bool includeDeleted = false}) async {
-    return id == _quote.id ? _quote : null;
+    final quote = _quote;
+    return quote != null && id == quote.id ? quote : null;
   }
 
   @override
@@ -165,7 +166,8 @@ class _RecordingNavigatorObserver extends NavigatorObserver {
 }
 
 Widget _buildDialogApp({
-  required Quote initialQuote,
+  Quote? initialQuote,
+  Quote? hydratedQuote,
   required FutureOr<void> Function(Quote) onSave,
   Future<bool> Function(Quote)? onSaveWithResult,
   required _RecordingNavigatorObserver observer,
@@ -182,7 +184,7 @@ Widget _buildDialogApp({
         value: _TestWeatherService(),
       ),
       ChangeNotifierProvider<DatabaseService>.value(
-        value: _TestDatabaseService(initialQuote),
+        value: _TestDatabaseService(hydratedQuote ?? initialQuote),
       ),
       ChangeNotifierProvider<FeatureGuideService>.value(
         value: _TestFeatureGuideService(),
@@ -451,6 +453,261 @@ void main() {
       1,
     );
 
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  testWidgets('AddNoteDialog hydration 返回不同正文时不会错配其 deltaContent',
+      (WidgetTester tester) async {
+    Quote? saved;
+    final observer = _RecordingNavigatorObserver();
+    final initial = Quote(
+      id: 'hydrated-mismatch-1',
+      content: '正文A',
+      date: '2026-12-01T08:00:00.000Z',
+    );
+    final hydrated = Quote(
+      id: 'hydrated-mismatch-1',
+      content: '正文B',
+      date: '2026-12-01T08:00:00.000Z',
+      deltaContent: '[{insert:正文B,attributes:{bold:true}},{insert:\n}]',
+    );
+
+    await tester.pumpWidget(
+      _buildDialogApp(
+        initialQuote: initial,
+        hydratedQuote: hydrated,
+        onSave: (q) => saved = q,
+        observer: observer,
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('全屏编辑'));
+    await tester.pumpAndSettle();
+    final editor =
+        tester.widget<NoteFullEditorPage>(find.byType(NoteFullEditorPage));
+    expect(editor.initialContent, '正文A');
+    expect(editor.initialQuote?.deltaContent, isNull);
+
+    Navigator.of(tester.element(find.byType(NoteFullEditorPage))).pop(false);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('add_note_save_button')));
+    await tester.pumpAndSettle();
+
+    expect(saved, isNotNull);
+    expect(saved!.content, '正文A');
+    expect(saved!.deltaContent, isNull);
+  });
+
+  testWidgets('AddNoteDialog hydration 正文不匹配时仍保留与当前正文一致的初始 deltaContent',
+      (WidgetTester tester) async {
+    Quote? saved;
+    final observer = _RecordingNavigatorObserver();
+    const deltaA = '[{insert:正文A,attributes:{italic:true}},{insert:\n}]';
+    const deltaB = '[{insert:正文B,attributes:{bold:true}},{insert:\n}]';
+    final initial = Quote(
+      id: 'hydrated-mismatch-2',
+      content: '正文A',
+      date: '2026-12-01T08:00:00.000Z',
+      deltaContent: deltaA,
+    );
+    final hydrated = Quote(
+      id: 'hydrated-mismatch-2',
+      content: '正文B',
+      date: '2026-12-01T08:00:00.000Z',
+      deltaContent: deltaB,
+    );
+
+    await tester.pumpWidget(
+      _buildDialogApp(
+        initialQuote: initial,
+        hydratedQuote: hydrated,
+        onSave: (q) => saved = q,
+        observer: observer,
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('add_note_save_button')));
+    await tester.pumpAndSettle();
+
+    expect(saved, isNotNull);
+    expect(saved!.content, '正文A');
+    expect(saved!.deltaContent, deltaA);
+  });
+
+  testWidgets('waitForSave 期间锁定编辑并在失败后恢复，且不误 pop 顶层路由',
+      (WidgetTester tester) async {
+    final saveCompleter = Completer<bool>();
+    var callCount = 0;
+    final observer = _RecordingNavigatorObserver();
+
+    await tester.pumpWidget(
+      _buildDialogApp(
+        initialQuote: _richQuote(),
+        onSave: (_) {},
+        onSaveWithResult: (_) {
+          callCount++;
+          if (callCount == 1) {
+            return saveCompleter.future;
+          }
+          return Future<bool>.value(false);
+        },
+        observer: observer,
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '提交快照正文');
+    await tester.pump();
+
+    final aiMenu = tester.widget<AddNoteAIMenu>(find.byType(AddNoteAIMenu));
+    unawaited(aiMenu.onOpenAiAssistant('润色一下'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('保存并继续'));
+    await tester.pump();
+    await tester.pump();
+
+    // 等待落库期间：全部输入框只读，取消/系统返回/全屏入口被拦截。
+    for (final field in tester.widgetList<TextField>(find.byType(TextField))) {
+      expect(field.readOnly, isTrue);
+    }
+    final popScope = tester.widget<PopScope<dynamic>>(
+      find.descendant(
+        of: find.byType(AddNoteDialog),
+        matching: find.byWidgetPredicate((w) => w is PopScope),
+      ),
+    );
+    popScope.onPopInvokedWithResult?.call(false, null);
+    await tester.pump();
+    expect(find.text('放弃更改'), findsNothing);
+
+    final fullscreenButton = tester.widget<IconButton>(
+      find.widgetWithIcon(IconButton, Icons.fullscreen),
+    );
+    fullscreenButton.onPressed?.call();
+    await tester.pump();
+    expect(find.byType(NoteFullEditorPage), findsNothing);
+
+    saveCompleter.complete(false);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AddNoteDialog), findsOneWidget);
+    for (final field in tester.widgetList<TextField>(find.byType(TextField))) {
+      expect(field.readOnly, isFalse);
+    }
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  testWidgets('waitForSave 成功完成时只移除弹窗自身路由而不误 pop 顶层路由',
+      (WidgetTester tester) async {
+    final saveCompleter = Completer<bool>();
+    final observer = _RecordingNavigatorObserver();
+
+    await tester.pumpWidget(
+      _buildDialogApp(
+        initialQuote: _richQuote(),
+        onSave: (_) {},
+        onSaveWithResult: (_) => saveCompleter.future,
+        observer: observer,
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '顶层路由保护测试');
+    await tester.pump();
+
+    final aiMenu = tester.widget<AddNoteAIMenu>(find.byType(AddNoteAIMenu));
+    unawaited(aiMenu.onOpenAiAssistant('润色一下'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('保存并继续'));
+    await tester.pump();
+    await tester.pump();
+
+    final dialogElement = tester.element(find.byType(AddNoteDialog));
+    final navigator = Navigator.of(dialogElement);
+    unawaited(
+      navigator.push<void>(
+        MaterialPageRoute<void>(
+          settings: const RouteSettings(name: 'overlay_route'),
+          builder: (_) => const Scaffold(body: Text('overlay_page')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('overlay_page'), findsOneWidget);
+
+    saveCompleter.complete(true);
+    await tester.pump();
+    await tester.pump();
+
+    // 弹窗自身被移除，而顶层 overlay 路由未被误 pop。
+    expect(find.byType(AddNoteDialog), findsNothing);
+    expect(find.text('overlay_page'), findsOneWidget);
+
+    tester.takeException();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  testWidgets('新建笔记 AI 保存失败重试复用同一 UUID 避免重复笔记', (WidgetTester tester) async {
+    final submittedIds = <String?>[];
+    final observer = _RecordingNavigatorObserver();
+
+    await tester.pumpWidget(
+      _buildDialogApp(
+        initialQuote: null,
+        onSave: (_) {},
+        onSaveWithResult: (quote) async {
+          submittedIds.add(quote.id);
+          return submittedIds.length >= 2;
+        },
+        observer: observer,
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '新建待重试笔记');
+    await tester.pump();
+
+    // 第一次尝试失败
+    final aiMenu1 = tester.widget<AddNoteAIMenu>(find.byType(AddNoteAIMenu));
+    unawaited(aiMenu1.onOpenAiAssistant('润色一下'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存并继续'));
+    await tester.pumpAndSettle();
+
+    expect(submittedIds.length, 1);
+    expect(submittedIds.first, isNotNull);
+    expect(submittedIds.first, isNotEmpty);
+    expect(find.byType(AddNoteDialog), findsOneWidget);
+
+    // 修改内容后第二次重试：必须复用第一次分配的同一 UUID。
+    await tester.enterText(find.byType(TextField).first, '新建待重试笔记-已修订');
+    await tester.pump();
+
+    final aiMenu2 = tester.widget<AddNoteAIMenu>(find.byType(AddNoteAIMenu));
+    unawaited(aiMenu2.onOpenAiAssistant('润色一下'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存并继续'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(submittedIds.length, 2);
+    expect(submittedIds[1], submittedIds[0]);
+
+    tester.takeException();
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 600));
   });

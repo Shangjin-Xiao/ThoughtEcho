@@ -685,6 +685,10 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
   // 当前标签流刷新代次。每次发起刷新或生命周期结束时递增，用于丢弃晚归的旧快照。
   int _tagsStreamGeneration = 0;
 
+  // 最近一次成功发布的标签流代次；用于仅丢弃早于已发布结果的旧快照，
+  // 避免较新刷新失败时把尚有效的较早结果一并丢弃。
+  int _tagsStreamPublishedGeneration = 0;
+
   // 添加存储当前加载的笔记列表的变量
   List<Quote> _currentQuotes = [];
 
@@ -1275,6 +1279,7 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
 
     _isDisposed = true;
     _tagsStreamGeneration++;
+    _tagsStreamPublishedGeneration = _tagsStreamGeneration;
     _coordinatorState.reset();
 
     // 关闭所有StreamController
@@ -1313,6 +1318,7 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
   void reinitialize() {
     _isDisposed = false;
     _tagsStreamGeneration++;
+    _tagsStreamPublishedGeneration = _tagsStreamGeneration;
     _isInitialized = false;
     _isInitializing = false;
     _isReadOnlyConnection = false;
@@ -1630,6 +1636,10 @@ class DatabaseService extends _DatabaseServiceBase
   static void clearTestDatabase() {
     _DatabaseServiceBase.clearTestDatabase();
   }
+
+  @visibleForTesting
+  Future<void> ensureStartupSystemTagsAndPublishStreamForTesting() =>
+      _ensureStartupSystemTagsAndPublishStream();
 
   static Future<void> closeDatabase({bool forMigration = false}) async {
     await _DatabaseServiceBase.closeDatabase(forMigration: forMigration);
