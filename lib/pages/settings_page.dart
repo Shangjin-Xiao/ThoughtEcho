@@ -54,6 +54,13 @@ class SettingsPage extends StatefulWidget {
 }
 
 class SettingsPageState extends State<SettingsPage> {
+  static const int _sectionCount = 6;
+
+  /// Debug-only callback invoked when `SettingsPage` or its isolated subtrees
+  /// build, used by widget tests to assert rebuild isolation.
+  @visibleForTesting
+  static void Function(String target)? debugOnBuild;
+
   // --- 定义链接地址 ---
   final String _projectUrl = 'https://github.com/Shangjin-Xiao/ThoughtEcho';
   final String _websiteUrl = 'https://note.shangjinyun.cn/';
@@ -275,8 +282,10 @@ class SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
+    assert(() {
+      debugOnBuild?.call('root');
+      return true;
+    }());
     final l10n = AppLocalizations.of(context);
     return Scaffold(
       appBar: AppBar(
@@ -285,724 +294,744 @@ class SettingsPageState extends State<SettingsPage> {
       body: wrapWithDesktopScrollbar(
         context,
         controller: _scrollController,
-        child: ListView(
+        child: ListView.builder(
           controller: _scrollController,
+          itemCount: _sectionCount,
+          itemBuilder: _buildSection,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSection(BuildContext context, int index) {
+    switch (index) {
+      case 0:
+        // 周年庆典横幅（每届 3-23 至 4-30 期间显示，开发者模式可模拟）
+        return _buildAnniversaryBanner(context);
+      case 1:
+        return _buildLocationWeatherCard(context);
+      case 2:
+        return _buildAppSettingsCard(context);
+      case 3:
+        return _buildContentManagementCard(context);
+      case 4:
+        return _buildAboutCard(context);
+      case 5:
+        return _buildLabSectionWithBottomSpacing(context);
+      default:
+        return const SizedBox.shrink();
+    }
+  }
+
+  Widget _buildLocationWeatherCard(BuildContext context) {
+    assert(() {
+      debugOnBuild?.call('section_location');
+      return true;
+    }());
+    final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
+    // 位置和天气设置 Card
+    return Consumer<LocationService>(
+      builder: (context, locationService, _) => Card(
+        margin: const EdgeInsets.all(8.0),
+        child: Column(
           children: [
-            // 周年庆典横幅（每届 3-23 至 4-30 期间显示，开发者模式可模拟）
-            _buildAnniversaryBanner(context),
-
-            // 位置和天气设置 Card
-            Consumer<LocationService>(
-              builder: (context, locationService, _) => Card(
-                margin: const EdgeInsets.all(8.0),
-                child: Column(
-                  children: [
-                    ListTile(
-                      title: Text(l10n.settingsLocationWeather),
-                      leading: const Icon(Icons.location_on),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                      child: Divider(
-                        color: theme.colorScheme.outline.withAlpha(
-                          (0.2 * 255).round(),
-                        ),
-                      ),
-                    ),
-                    SwitchListTile(
-                      title: Text(l10n.settingsUseLocationService),
-                      subtitle: Text(
-                        locationService.hasLocationPermission
-                            ? (locationService.isLocationServiceEnabled
-                                ? l10n.settingsLocationEnabled
-                                : l10n.settingsLocationPermissionOnly)
-                            : l10n.settingsLocationNoPermission,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: locationService.hasLocationPermission &&
-                                  locationService.isLocationServiceEnabled
-                              ? theme.colorScheme.primary
-                              : theme.colorScheme.error,
-                        ),
-                      ),
-                      value: locationService.hasLocationPermission &&
-                          locationService.isLocationServiceEnabled,
-                      onChanged: (value) async {
-                        if (value) {
-                          bool permissionGranted =
-                              await locationService.requestLocationPermission();
-                          if (!permissionGranted) {
-                            if (mounted && context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(l10n.locationPermissionDenied),
-                                  duration: AppConstants.snackBarDurationError,
-                                ),
-                              );
-                            }
-                            return;
-                          }
-
-                          bool serviceEnabled =
-                              await Geolocator.isLocationServiceEnabled();
-                          if (!mounted) return; // Add this check
-                          if (!serviceEnabled) {
-                            if (mounted && context.mounted) {
-                              final currentContext =
-                                  context; // Capture context before async gap
-                              showDialog(
-                                context: currentContext,
-                                builder: (context) => AlertDialog(
-                                  title: Text(l10n.enableLocationService),
-                                  content: Text(l10n.enableLocationServiceDesc),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () =>
-                                          Navigator.pop(currentContext),
-                                      child: Text(l10n.cancel),
-                                    ),
-                                    TextButton(
-                                      onPressed: () async {
-                                        if (!currentContext.mounted) {
-                                          return; // Check mounted before pop
-                                        }
-                                        Navigator.pop(currentContext);
-                                        await Geolocator.openLocationSettings();
-                                        if (!mounted) return; // Add this check
-                                      },
-                                      child: Text(l10n.goToSettings),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            }
-                            return;
-                          }
-
-                          if (mounted && context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(l10n.gettingLocation),
-                                duration: const Duration(seconds: 2),
-                              ),
-                            );
-                          }
-                          final position =
-                              await locationService.getCurrentLocation();
-                          if (!mounted) return; // Add this check
-                          if (position != null) {
-                            if (context.mounted) {
-                              final scaffoldMessenger = ScaffoldMessenger.of(
-                                context,
-                              );
-                              scaffoldMessenger.removeCurrentSnackBar();
-                              scaffoldMessenger.showSnackBar(
-                                SnackBar(
-                                  content: Text(l10n.locationServiceEnabled),
-                                  duration:
-                                      AppConstants.snackBarDurationImportant,
-                                ),
-                              );
-                            }
-                            setState(() {
-                              _locationController.text =
-                                  locationService.getFormattedLocation();
-                            });
-                          } else {
-                            if (!mounted) return;
-                            if (context.mounted) {
-                              final scaffoldMessenger = ScaffoldMessenger.of(
-                                context,
-                              );
-                              scaffoldMessenger.removeCurrentSnackBar();
-                              scaffoldMessenger.showSnackBar(
-                                SnackBar(
-                                  content: Text(l10n.cannotGetLocation),
-                                  duration: AppConstants.snackBarDurationError,
-                                ),
-                              );
-                            }
-                          }
-                        } else {
-                          if (!mounted) return;
-                          if (context.mounted) {
-                            final scaffoldMessenger =
-                                ScaffoldMessenger.of(context);
-                            scaffoldMessenger.showSnackBar(
-                              SnackBar(
-                                content: Text(l10n.locationServiceDisabled),
-                                duration: AppConstants.snackBarDurationNormal,
-                              ),
-                            );
-                          }
-                        }
-                        if (mounted) {
-                          setState(() {});
-                        }
-                      },
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16.0,
-                        vertical: 8.0,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            l10n.settingsSetLocation,
-                            style: theme.textTheme.titleSmall,
-                          ),
-                          const SizedBox(height: 8.0),
-                          FilledButton.tonalIcon(
-                            icon: const Icon(Icons.search),
-                            label: Text(l10n.settingsSearchCity),
-                            style: FilledButton.styleFrom(
-                              minimumSize: const Size.fromHeight(50),
-                            ),
-                            onPressed: () {
-                              _showCitySearchDialog(context);
-                            },
-                          ),
-                          const SizedBox(height: 8.0),
-                          Text(
-                            '${l10n.settingsCurrentLocation}: ${locationService.currentAddress ?? l10n.settingsNotSet}',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                          const SizedBox(height: 8.0),
-                        ],
-                      ),
-                    ),
-                    // 当前天气信息已移动到"搜索并选择城市"对话框内
-                  ],
+            ListTile(
+              title: Text(l10n.settingsLocationWeather),
+              leading: const Icon(Icons.location_on),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16.0),
+              child: Divider(
+                color: theme.colorScheme.outline.withAlpha(
+                  (0.2 * 255).round(),
                 ),
               ),
             ),
-
-            // 应用设置 Card (保持不变)
-            Card(
-              margin: const EdgeInsets.all(8.0),
-              child: Column(
-                children: [
-                  ListTile(
-                    title: Text(l10n.settingsAppSettings),
-                    leading: const Icon(Icons.settings),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                    child: Divider(
-                      color: theme.colorScheme.outline.withAlpha(
-                        (0.2 * 255).round(),
-                      ),
-                    ),
-                  ),
-                  // 语言设置
-                  _buildLanguageItem(context),
-                  // 二级页面入口：偏好设置
-                  ListTile(
-                    key: _preferencesGuideKey, // 功能引导 key
-                    title: Text(l10n.settingsPreferences),
-                    subtitle: Text(l10n.settingsPreferencesDesc),
-                    leading: const Icon(Icons.tune),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const PreferencesDetailPage(),
-                        ),
-                      );
-                    },
-                  ),
-
-                  // 添加默认启动页面设置
-                  _buildDefaultStartPageItem(context),
-
-                  ListTile(
-                    key: _themeGuideKey, // 功能引导 key
-                    title: Text(l10n.settingsTheme),
-                    subtitle: Text(l10n.settingsThemeDesc),
-                    leading: const Icon(Icons.color_lens_outlined),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const ThemeSettingsPage(),
-                        ),
-                      );
-                    },
-                  ),
-                  ListTile(
-                    title: Text(l10n.settingsAI),
-                    subtitle: Text(l10n.settingsAIDesc),
-                    leading: const Icon(Icons.auto_awesome),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const AISettingsPage(),
-                        ),
-                      );
-                    },
-                  ),
-                  // 智能推送
-                  Builder(
-                    builder: (context) {
-                      return ListTile(
-                        title: Text(l10n.smartPushTitle),
-                        subtitle: Text(l10n.smartPushDesc),
-                        leading:
-                            const Icon(Icons.notifications_active_outlined),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (context) =>
-                                  const SmartPushSettingsPage(),
-                            ),
-                          );
-                        },
-                      );
-                    },
-                  ),
-                  ListTile(
-                    title: Text(l10n.settingsHitokoto),
-                    subtitle: Text(l10n.settingsHitokotoDesc),
-                    leading: const Icon(Icons.format_quote_outlined),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const HitokotoSettingsPage(),
-                        ),
-                      );
-                    },
-                  ),
-                  // 日志和实验性开关已移至「实验室」Card（_buildLabSection）
-                  // 存储管理
-                  ListTile(
-                    title: Text(l10n.settingsStorage),
-                    subtitle: Text(l10n.settingsStorageDesc),
-                    leading: const Icon(Icons.storage_outlined),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const StorageManagementPage(),
-                        ),
-                      );
-                    },
-                  ),
-                ],
+            SwitchListTile(
+              title: Text(l10n.settingsUseLocationService),
+              subtitle: Text(
+                locationService.hasLocationPermission
+                    ? (locationService.isLocationServiceEnabled
+                        ? l10n.settingsLocationEnabled
+                        : l10n.settingsLocationPermissionOnly)
+                    : l10n.settingsLocationNoPermission,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: locationService.hasLocationPermission &&
+                          locationService.isLocationServiceEnabled
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.error,
+                ),
               ),
-            ),
+              value: locationService.hasLocationPermission &&
+                  locationService.isLocationServiceEnabled,
+              onChanged: (value) async {
+                if (value) {
+                  bool permissionGranted =
+                      await locationService.requestLocationPermission();
+                  if (!permissionGranted) {
+                    if (mounted && context.mounted) {
+                      AppSnackBar.error(
+                        context,
+                        l10n.locationPermissionDenied,
+                      );
+                    }
+                    return;
+                  }
 
-            // 内容管理 Card (保持不变)
-            Card(
-              margin: const EdgeInsets.all(8.0),
-              child: Column(
-                children: [
-                  ListTile(
-                    title: Text(l10n.settingsContentManagement),
-                    leading: const Icon(Icons.category),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                    child: Divider(
-                      color: theme.colorScheme.outline.withAlpha(
-                        (0.2 * 255).round(),
-                      ),
-                    ),
-                  ),
-                  ListTile(
-                    title: Text(l10n.settingsTags),
-                    subtitle: Text(l10n.settingsTagsDesc),
-                    leading: const Icon(Icons.label_outline),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const TagSettingsPage(),
-                        ),
-                      );
-                    },
-                  ),
-                  ListTile(
-                    title: Text(l10n.settingsBackup),
-                    subtitle: Text(l10n.settingsBackupDesc),
-                    leading: const Icon(Icons.backup_outlined),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const BackupRestorePage(),
-                        ),
-                      );
-                    },
-                  ),
-                  ListTile(
-                    title: Text(l10n.trash),
-                    subtitle: Consumer<SettingsService>(
-                      builder: (context, settingsService, _) => Text(
-                        _retentionLabel(
-                          l10n,
-                          settingsService.trashRetentionDays,
-                        ),
-                      ),
-                    ),
-                    leading: const Icon(Icons.delete_outline),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const TrashPage(),
-                        ),
-                      );
-                    },
-                  ),
-                  ListTile(
-                    title: Text(l10n.settingsSync),
-                    subtitle: Text(l10n.settingsSyncDesc),
-                    leading: const Icon(Icons.sync),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const NoteSyncPage(),
-                        ),
-                      );
-                    },
-                  ),
-                  ListTile(
-                    title: Row(
-                      children: [
-                        Text(l10n.webdavSyncTitle),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.tertiaryContainer,
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            'Preview',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                                color: theme.colorScheme.onTertiaryContainer),
-                          ),
-                        ),
-                      ],
-                    ),
-                    subtitle: Consumer<WebDAVSyncService>(
-                      builder: (context, webdavSync, _) {
-                        if (!webdavSync.enabled) {
-                          return Text(l10n.webdavSyncSubtitle);
-                        }
-                        String statusStr = '';
-                        if (webdavSync.syncStatus == WebDAVSyncStatus.syncing) {
-                          statusStr = l10n.webdavStatusSyncing;
-                        } else if (webdavSync.syncStatus ==
-                            WebDAVSyncStatus.success) {
-                          statusStr = l10n.webdavStatusSuccess;
-                        } else if (webdavSync.syncStatus ==
-                            WebDAVSyncStatus.failed) {
-                          statusStr = l10n.webdavStatusFailed;
-                        }
-
-                        final timeStr = webdavSync.lastSyncTime.isNotEmpty
-                            ? LWWUtils.formatTimestamp(webdavSync.lastSyncTime)
-                            : l10n.webdavNeverSynced;
-
-                        return Text(statusStr.isNotEmpty
-                            ? l10n.settingsWebdavStatusWithTime(
-                                statusStr, timeStr)
-                            : l10n.settingsWebdavEnabledWithTime(timeStr));
-                      },
-                    ),
-                    leading: const Icon(Icons.cloud_sync_outlined),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const WebDAVSyncPage(),
-                        ),
-                      );
-                    },
-                  ),
-                ],
-              ),
-            ),
-
-            // --- 修改后的关于信息 Card ---
-            Card(
-              margin: const EdgeInsets.all(8.0),
-              child: Column(
-                children: [
-                  // --- 修改：关于标题 ListTile，点击弹出包含链接的对话框 ---
-                  ListTile(
-                    title: Text(l10n.settingsAbout),
-                    leading: const Icon(Icons.info_outline),
-                    trailing: const Icon(Icons.chevron_right), // 添加箭头指示可点击
-                    onTap: () {
-                      // 使用自定义关于对话框替代 showAboutDialog，以避免系统自动添加 "查看许可证" 按钮
+                  bool serviceEnabled =
+                      await Geolocator.isLocationServiceEnabled();
+                  if (!mounted) return; // Add this check
+                  if (!serviceEnabled) {
+                    if (mounted && context.mounted) {
+                      final currentContext =
+                          context; // Capture context before async gap
                       showDialog(
-                        context: context,
-                        builder: (dialogContext) => AlertDialog(
-                          // **不给 title。** 「关于 心迹 (ThoughtEcho)」在对话框那点
-                          // 宽度里必然折行，折出来的第二行是孤零零一个
-                          // 「(ThoughtEcho)」压在图标上方。应用名本来就该在图标
-                          // 底下——那是关于页的读法，也不用再重复一遍「关于」。
-                          contentPadding: const EdgeInsets.only(top: 28),
-                          content: SizedBox(
-                            width: double.maxFinite,
-                            child: SingleChildScrollView(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  GestureDetector(
-                                    onTap: _handleLogoTap,
-                                    child: Image.asset(
-                                      'assets/icon.png',
-                                      width: 64,
-                                      height: 64,
-                                      errorBuilder:
-                                          (context, error, stackTrace) {
-                                        return Container(
-                                          width: 64,
-                                          height: 64,
-                                          decoration: BoxDecoration(
-                                            color: Theme.of(
-                                              context,
-                                            ).colorScheme.primary,
-                                            borderRadius: BorderRadius.circular(
-                                              AppShapeTokens.of(context)
-                                                  .buttonRadius,
-                                            ),
-                                          ),
-                                          // 前景取 onPrimary 而不是白：动态取色下
-                                          // primary 可能是浅色，白图标会糊在上面。
-                                          child: Center(
-                                            child: Icon(
-                                              Icons.apps,
-                                              color: Theme.of(
-                                                context,
-                                              ).colorScheme.onPrimary,
-                                              size: 36,
-                                            ),
-                                          ),
-                                        );
-                                      },
-                                    ),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  Text(
-                                    l10n.appTitle,
-                                    textAlign: TextAlign.center,
-                                    style: theme.textTheme.titleLarge,
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    l10n.settingsAboutSlogan,
-                                    textAlign: TextAlign.center,
-                                    style: theme.textTheme.bodyMedium?.copyWith(
-                                      color: theme.colorScheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 20),
-                                  // 五个入口过去是五颗等宽的实心主按钮，从上到下
-                                  // 摞成一堵棕色的墙：全都长得像「主操作」，等于
-                                  // 一个都不是，对话框也被撑得比屏幕还高。
-                                  // 它们本来就是导航项，按导航项排——一行一条，
-                                  // 图标 + 文字 + 去向指示。
-                                  Divider(
-                                    height: 1,
-                                    color: theme.colorScheme.outlineVariant,
-                                  ),
-                                  _buildAboutEntry(
-                                    context: context,
-                                    icon: Icons.language_outlined,
-                                    text: l10n.settingsVisitWebsite,
-                                    onTap: () => _launchUrl(_websiteUrl),
-                                    isExternal: true,
-                                  ),
-                                  _buildAboutEntry(
-                                    context: context,
-                                    icon: Icons.code_outlined,
-                                    text: l10n.settingsViewSource,
-                                    onTap: () => _launchUrl(_projectUrl),
-                                    isExternal: true,
-                                  ),
-                                  _buildAboutEntry(
-                                    context: context,
-                                    icon: Icons.help_outline,
-                                    text: l10n.userGuide,
-                                    onTap: () {
-                                      Navigator.pop(dialogContext);
-                                      Navigator.push(
-                                        context,
-                                        MaterialPageRoute(
-                                          builder: (context) =>
-                                              const UserGuidePage(),
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                  _buildAboutEntry(
-                                    context: context,
-                                    icon: Icons.article_outlined,
-                                    text: l10n.settingsViewLicenses,
-                                    onTap: () {
-                                      Navigator.pop(dialogContext);
-                                      Navigator.push(
-                                        context,
-                                        MaterialPageRoute(
-                                          builder: (context) =>
-                                              const license.LicensePage(),
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                  _buildAboutEntry(
-                                    context: context,
-                                    icon: Icons.privacy_tip_outlined,
-                                    text: l10n.settingsPrivacyPolicy,
-                                    onTap: () => _launchUrl(_privacyUrl),
-                                    isExternal: true,
-                                  ),
-                                  _buildAboutEntry(
-                                    context: context,
-                                    icon: Icons.description_outlined,
-                                    text: l10n.settingsTermsOfService,
-                                    onTap: () => _launchUrl(_termsUrl),
-                                    isExternal: true,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
+                        context: currentContext,
+                        builder: (context) => AlertDialog(
+                          title: Text(l10n.enableLocationService),
+                          content: Text(l10n.enableLocationServiceDesc),
                           actions: [
                             TextButton(
-                              style: _textButtonStyle(dialogContext),
-                              onPressed: () => Navigator.pop(dialogContext),
-                              child: Text(l10n.close),
+                              onPressed: () => Navigator.pop(currentContext),
+                              child: Text(l10n.cancel),
+                            ),
+                            TextButton(
+                              onPressed: () async {
+                                if (!currentContext.mounted) {
+                                  return; // Check mounted before pop
+                                }
+                                Navigator.pop(currentContext);
+                                await Geolocator.openLocationSettings();
+                                if (!mounted) return; // Add this check
+                              },
+                              child: Text(l10n.goToSettings),
                             ),
                           ],
                         ),
                       );
-                    },
-                  ),
-                  // --- 关于标题 ListTile 结束 ---
+                    }
+                    return;
+                  }
 
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                    child: Divider(
-                      color: theme.colorScheme.outline.withAlpha(
-                        (0.2 * 255).round(),
-                      ),
-                    ),
-                  ),
-                  ListTile(
-                    title: Text(l10n.feedbackAndContact),
-                    leading: const Icon(Icons.feedback_outlined),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () {
-                      Navigator.push(
+                  if (mounted && context.mounted) {
+                    AppSnackBar.info(context, l10n.gettingLocation);
+                  }
+                  final position = await locationService.getCurrentLocation();
+                  if (!mounted) return; // Add this check
+                  if (position != null) {
+                    if (context.mounted) {
+                      AppSnackBar.success(
                         context,
-                        MaterialPageRoute(
-                          builder: (context) => const FeedbackContactPage(),
-                        ),
+                        l10n.locationServiceEnabled,
                       );
+                    }
+                    setState(() {
+                      _locationController.text =
+                          locationService.getFormattedLocation();
+                    });
+                  } else {
+                    if (!mounted) return;
+                    if (context.mounted) {
+                      AppSnackBar.error(context, l10n.cannotGetLocation);
+                    }
+                  }
+                } else {
+                  if (!mounted) return;
+                  if (context.mounted) {
+                    AppSnackBar.info(context, l10n.locationServiceDisabled);
+                  }
+                }
+                if (mounted) {
+                  setState(() {});
+                }
+              },
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 16.0,
+                vertical: 8.0,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    l10n.settingsSetLocation,
+                    style: theme.textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 8.0),
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.search),
+                    label: Text(l10n.settingsSearchCity),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(50),
+                    ),
+                    onPressed: () {
+                      _showCitySearchDialog(context);
                     },
                   ),
-
-                  // 添加分隔线
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                    child: Divider(
-                      color: Theme.of(
-                        context,
-                      ).colorScheme.outline.withAlpha((0.2 * 255).round()),
+                  const SizedBox(height: 8.0),
+                  Text(
+                    '${l10n.settingsCurrentLocation}: ${locationService.currentAddress ?? l10n.settingsNotSet}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
-
-                  // 更新内容 ListTile：升级时自动弹过一次，这里是回头再看的入口
-                  ListTile(
-                    title: Text(l10n.settingsReleaseNotes),
-                    subtitle: Text(l10n.settingsReleaseNotesDesc),
-                    leading: const Icon(Icons.auto_stories_outlined),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) =>
-                              const ReleaseNotesPage.currentRelease(),
-                        ),
-                      );
-                    },
-                  ),
-
-                  // 添加分隔线
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                    child: Divider(
-                      color: Theme.of(
-                        context,
-                      ).colorScheme.outline.withAlpha((0.2 * 255).round()),
-                    ),
-                  ),
-
-                  // 检查更新 ListTile
-                  ListTile(
-                    title: Text(l10n.settingsCheckUpdate),
-                    subtitle: _updateCheckMessage != null
-                        ? Text(
-                            _updateCheckMessage!,
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.error,
-                            ),
-                          )
-                        : Text(l10n.settingsCheckUpdateDesc),
-                    leading: _isCheckingUpdate
-                        ? const SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.system_update),
-                    trailing: _isCheckingUpdate
-                        ? null
-                        : const Icon(Icons.chevron_right),
-                    onTap: _isCheckingUpdate ? null : () => _checkForUpdates(),
-                  ),
+                  const SizedBox(height: 8.0),
                 ],
               ),
             ),
-
-            // --- 关于信息 Card 结束 ---
-
-            // 实验室 Card（仅开发者模式可见，放在最后避免干扰普通用户）
-            _buildLabSection(context),
-
-            const SizedBox(height: 20), // 底部增加一些间距
+            // 当前天气信息已移动到"搜索并选择城市"对话框内
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildAppSettingsCard(BuildContext context) {
+    assert(() {
+      debugOnBuild?.call('section_app_settings');
+      return true;
+    }());
+    final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
+    // 应用设置 Card (保持不变)
+    return Card(
+      margin: const EdgeInsets.all(8.0),
+      child: Column(
+        children: [
+          ListTile(
+            title: Text(l10n.settingsAppSettings),
+            leading: const Icon(Icons.settings),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16.0),
+            child: Divider(
+              color: theme.colorScheme.outline.withAlpha(
+                (0.2 * 255).round(),
+              ),
+            ),
+          ),
+          // 语言设置
+          _buildLanguageItem(context),
+          // 二级页面入口：偏好设置
+          ListTile(
+            key: _preferencesGuideKey, // 功能引导 key
+            title: Text(l10n.settingsPreferences),
+            subtitle: Text(l10n.settingsPreferencesDesc),
+            leading: const Icon(Icons.tune),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const PreferencesDetailPage(),
+                ),
+              );
+            },
+          ),
+
+          // 添加默认启动页面设置
+          _buildDefaultStartPageItem(context),
+
+          ListTile(
+            key: _themeGuideKey, // 功能引导 key
+            title: Text(l10n.settingsTheme),
+            subtitle: Text(l10n.settingsThemeDesc),
+            leading: const Icon(Icons.color_lens_outlined),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const ThemeSettingsPage(),
+                ),
+              );
+            },
+          ),
+          ListTile(
+            title: Text(l10n.settingsAI),
+            subtitle: Text(l10n.settingsAIDesc),
+            leading: const Icon(Icons.auto_awesome),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const AISettingsPage(),
+                ),
+              );
+            },
+          ),
+          // 智能推送
+          Builder(
+            builder: (context) {
+              return ListTile(
+                title: Text(l10n.smartPushTitle),
+                subtitle: Text(l10n.smartPushDesc),
+                leading: const Icon(Icons.notifications_active_outlined),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const SmartPushSettingsPage(),
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+          ListTile(
+            title: Text(l10n.settingsHitokoto),
+            subtitle: Text(l10n.settingsHitokotoDesc),
+            leading: const Icon(Icons.format_quote_outlined),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const HitokotoSettingsPage(),
+                ),
+              );
+            },
+          ),
+          // 日志和实验性开关已移至「实验室」Card（_buildLabSection）
+          // 存储管理
+          ListTile(
+            title: Text(l10n.settingsStorage),
+            subtitle: Text(l10n.settingsStorageDesc),
+            leading: const Icon(Icons.storage_outlined),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const StorageManagementPage(),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildContentManagementCard(BuildContext context) {
+    assert(() {
+      debugOnBuild?.call('section_content_management');
+      return true;
+    }());
+    final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
+    // 内容管理 Card (保持不变)
+    return Card(
+      margin: const EdgeInsets.all(8.0),
+      child: Column(
+        children: [
+          ListTile(
+            title: Text(l10n.settingsContentManagement),
+            leading: const Icon(Icons.category),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16.0),
+            child: Divider(
+              color: theme.colorScheme.outline.withAlpha(
+                (0.2 * 255).round(),
+              ),
+            ),
+          ),
+          ListTile(
+            title: Text(l10n.settingsTags),
+            subtitle: Text(l10n.settingsTagsDesc),
+            leading: const Icon(Icons.label_outline),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const TagSettingsPage(),
+                ),
+              );
+            },
+          ),
+          ListTile(
+            title: Text(l10n.settingsBackup),
+            subtitle: Text(l10n.settingsBackupDesc),
+            leading: const Icon(Icons.backup_outlined),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const BackupRestorePage(),
+                ),
+              );
+            },
+          ),
+          ListTile(
+            title: Text(l10n.trash),
+            subtitle: Selector<SettingsService, int>(
+              selector: (_, service) => service.trashRetentionDays,
+              builder: (context, retentionDays, _) {
+                assert(() {
+                  debugOnBuild?.call('trash_subtitle');
+                  return true;
+                }());
+                return Text(
+                  _retentionLabel(
+                    l10n,
+                    retentionDays,
+                  ),
+                );
+              },
+            ),
+            leading: const Icon(Icons.delete_outline),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const TrashPage(),
+                ),
+              );
+            },
+          ),
+          ListTile(
+            title: Text(l10n.settingsSync),
+            subtitle: Text(l10n.settingsSyncDesc),
+            leading: const Icon(Icons.sync),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const NoteSyncPage(),
+                ),
+              );
+            },
+          ),
+          ListTile(
+            title: Row(
+              children: [
+                Text(l10n.webdavSyncTitle),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.tertiaryContainer,
+                    borderRadius: BorderRadius.circular(
+                      AppShapeTokens.of(context).buttonRadius,
+                    ),
+                  ),
+                  child: Text(
+                    'Preview',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onTertiaryContainer),
+                  ),
+                ),
+              ],
+            ),
+            subtitle: Consumer<WebDAVSyncService>(
+              builder: (context, webdavSync, _) {
+                if (!webdavSync.enabled) {
+                  return Text(l10n.webdavSyncSubtitle);
+                }
+                String statusStr = '';
+                if (webdavSync.syncStatus == WebDAVSyncStatus.syncing) {
+                  statusStr = l10n.webdavStatusSyncing;
+                } else if (webdavSync.syncStatus == WebDAVSyncStatus.success) {
+                  statusStr = l10n.webdavStatusSuccess;
+                } else if (webdavSync.syncStatus == WebDAVSyncStatus.failed) {
+                  statusStr = l10n.webdavStatusFailed;
+                }
+
+                final timeStr = webdavSync.lastSyncTime.isNotEmpty
+                    ? LWWUtils.formatTimestamp(webdavSync.lastSyncTime)
+                    : l10n.webdavNeverSynced;
+
+                return Text(statusStr.isNotEmpty
+                    ? l10n.settingsWebdavStatusWithTime(statusStr, timeStr)
+                    : l10n.settingsWebdavEnabledWithTime(timeStr));
+              },
+            ),
+            leading: const Icon(Icons.cloud_sync_outlined),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const WebDAVSyncPage(),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAboutCard(BuildContext context) {
+    assert(() {
+      debugOnBuild?.call('section_about');
+      return true;
+    }());
+    final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
+    // --- 修改后的关于信息 Card ---
+    return Card(
+      margin: const EdgeInsets.all(8.0),
+      child: Column(
+        children: [
+          // --- 修改：关于标题 ListTile，点击弹出包含链接的对话框 ---
+          ListTile(
+            title: Text(l10n.settingsAbout),
+            leading: const Icon(Icons.info_outline),
+            trailing: const Icon(Icons.chevron_right), // 添加箭头指示可点击
+            onTap: () {
+              // 使用自定义关于对话框替代 showAboutDialog，以避免系统自动添加 "查看许可证" 按钮
+              showDialog(
+                context: context,
+                builder: (dialogContext) => AlertDialog(
+                  // **不给 title。** 「关于 心迹 (ThoughtEcho)」在对话框那点
+                  // 宽度里必然折行，折出来的第二行是孤零零一个
+                  // 「(ThoughtEcho)」压在图标上方。应用名本来就该在图标
+                  // 底下——那是关于页的读法，也不用再重复一遍「关于」。
+                  contentPadding: const EdgeInsets.only(top: 28),
+                  content: SizedBox(
+                    width: double.maxFinite,
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          GestureDetector(
+                            onTap: _handleLogoTap,
+                            child: Image.asset(
+                              'assets/icon.png',
+                              width: 64,
+                              height: 64,
+                              errorBuilder: (context, error, stackTrace) {
+                                return Container(
+                                  width: 64,
+                                  height: 64,
+                                  decoration: BoxDecoration(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.primary,
+                                    borderRadius: BorderRadius.circular(
+                                      AppShapeTokens.of(context).buttonRadius,
+                                    ),
+                                  ),
+                                  // 前景取 onPrimary 而不是白：动态取色下
+                                  // primary 可能是浅色，白图标会糊在上面。
+                                  child: Center(
+                                    child: Icon(
+                                      Icons.apps,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.onPrimary,
+                                      size: 36,
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            l10n.appTitle,
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.titleLarge,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            l10n.settingsAboutSlogan,
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                          // 五个入口过去是五颗等宽的实心主按钮，从上到下
+                          // 摞成一堵棕色的墙：全都长得像「主操作」，等于
+                          // 一个都不是，对话框也被撑得比屏幕还高。
+                          // 它们本来就是导航项，按导航项排——一行一条，
+                          // 图标 + 文字 + 去向指示。
+                          Divider(
+                            height: 1,
+                            color: theme.colorScheme.outlineVariant,
+                          ),
+                          _buildAboutEntry(
+                            context: context,
+                            icon: Icons.language_outlined,
+                            text: l10n.settingsVisitWebsite,
+                            onTap: () => _launchUrl(_websiteUrl),
+                            isExternal: true,
+                          ),
+                          _buildAboutEntry(
+                            context: context,
+                            icon: Icons.code_outlined,
+                            text: l10n.settingsViewSource,
+                            onTap: () => _launchUrl(_projectUrl),
+                            isExternal: true,
+                          ),
+                          _buildAboutEntry(
+                            context: context,
+                            icon: Icons.help_outline,
+                            text: l10n.userGuide,
+                            onTap: () {
+                              Navigator.pop(dialogContext);
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => const UserGuidePage(),
+                                ),
+                              );
+                            },
+                          ),
+                          _buildAboutEntry(
+                            context: context,
+                            icon: Icons.article_outlined,
+                            text: l10n.settingsViewLicenses,
+                            onTap: () {
+                              Navigator.pop(dialogContext);
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) =>
+                                      const license.LicensePage(),
+                                ),
+                              );
+                            },
+                          ),
+                          _buildAboutEntry(
+                            context: context,
+                            icon: Icons.privacy_tip_outlined,
+                            text: l10n.settingsPrivacyPolicy,
+                            onTap: () => _launchUrl(_privacyUrl),
+                            isExternal: true,
+                          ),
+                          _buildAboutEntry(
+                            context: context,
+                            icon: Icons.description_outlined,
+                            text: l10n.settingsTermsOfService,
+                            onTap: () => _launchUrl(_termsUrl),
+                            isExternal: true,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      style: _textButtonStyle(dialogContext),
+                      onPressed: () => Navigator.pop(dialogContext),
+                      child: Text(l10n.close),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+          // --- 关于标题 ListTile 结束 ---
+
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16.0),
+            child: Divider(
+              color: theme.colorScheme.outline.withAlpha(
+                (0.2 * 255).round(),
+              ),
+            ),
+          ),
+          ListTile(
+            title: Text(l10n.feedbackAndContact),
+            leading: const Icon(Icons.feedback_outlined),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const FeedbackContactPage(),
+                ),
+              );
+            },
+          ),
+
+          // 添加分隔线
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16.0),
+            child: Divider(
+              color: Theme.of(
+                context,
+              ).colorScheme.outline.withAlpha((0.2 * 255).round()),
+            ),
+          ),
+
+          // 更新内容 ListTile：升级时自动弹过一次，这里是回头再看的入口
+          ListTile(
+            title: Text(l10n.settingsReleaseNotes),
+            subtitle: Text(l10n.settingsReleaseNotesDesc),
+            leading: const Icon(Icons.auto_stories_outlined),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const ReleaseNotesPage.currentRelease(),
+                ),
+              );
+            },
+          ),
+
+          // 添加分隔线
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16.0),
+            child: Divider(
+              color: Theme.of(
+                context,
+              ).colorScheme.outline.withAlpha((0.2 * 255).round()),
+            ),
+          ),
+
+          // 检查更新 ListTile
+          ListTile(
+            title: Text(l10n.settingsCheckUpdate),
+            subtitle: _updateCheckMessage != null
+                ? Text(
+                    _updateCheckMessage!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  )
+                : Text(l10n.settingsCheckUpdateDesc),
+            leading: _isCheckingUpdate
+                ? const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.system_update),
+            trailing:
+                _isCheckingUpdate ? null : const Icon(Icons.chevron_right),
+            onTap: _isCheckingUpdate ? null : () => _checkForUpdates(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLabSectionWithBottomSpacing(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // 实验室 Card（仅开发者模式可见，放在最后避免干扰普通用户）
+        _buildLabSection(context),
+        const SizedBox(height: 20), // 底部增加一些间距
+      ],
     );
   }
 
@@ -1069,238 +1098,301 @@ class SettingsPageState extends State<SettingsPage> {
   /// `Consumer<SettingsService>` 重复判断 `developerMode`，普通用户看到的是一张
   /// 混了实验开关的设置卡。现在整张 Card 只判断一次，非开发者模式完全不渲染。
   Widget _buildLabSection(BuildContext context) {
-    return Consumer<SettingsService>(
-      builder: (context, settingsService, _) {
-        if (!settingsService.appSettings.developerMode) {
+    return Selector<SettingsService, bool>(
+      selector: (_, service) => service.appSettings.developerMode,
+      builder: (context, developerMode, _) {
+        assert(() {
+          debugOnBuild?.call('lab_section_outer');
+          return true;
+        }());
+        if (!developerMode) {
           return const SizedBox.shrink();
         }
-        final l10n = AppLocalizations.of(context);
-        final theme = Theme.of(context);
-
-        return Card(
-          margin: const EdgeInsets.all(8.0),
-          child: Column(
-            children: [
-              ListTile(
-                title: Text(l10n.settingsLab),
-                subtitle: Text(l10n.settingsLabDesc),
-                leading: const Icon(Icons.science_outlined),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                child: Divider(
-                  color: theme.colorScheme.outline.withValues(alpha: 0.2),
-                ),
-              ),
-
-              // 日志设置入口
-              ListTile(
-                title: Text(l10n.settingsLogs),
-                subtitle: Text(l10n.settingsLogsDesc),
-                leading: const Icon(Icons.article_outlined),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const LogsSettingsPage(),
-                    ),
-                  );
-                },
-              ),
-
-              // MMKV 迁移与解析诊断入口
-              ListTile(
-                key: const Key('settings_lab_mmkv_diagnostic_tile'),
-                title: Text(l10n.mmkvDiagnosticTitle),
-                subtitle: Text(l10n.mmkvDiagnosticSubtitle),
-                leading: const Icon(Icons.storage_outlined),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const MmkvMigrationDiagnosticPage(),
-                    ),
-                  );
-                },
-              ),
-
-              // 本地 AI 功能入口（实验室统一收口开发者模式可见性）
-              ListTile(
-                title: Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        l10n.localAiFeatures,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.tertiary.withValues(
-                          alpha: 0.2,
-                        ),
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(
-                          color: theme.colorScheme.tertiary.withValues(
-                            alpha: 0.5,
-                          ),
-                        ),
-                      ),
-                      child: Text(
-                        l10n.localAiFeaturesPreview,
-                        style: Theme.of(context)
-                            .textTheme
-                            .labelSmall
-                            ?.copyWith(color: theme.colorScheme.tertiary),
-                      ),
-                    ),
-                  ],
-                ),
-                subtitle: Text(l10n.localAiFeaturesDesc),
-                leading: const Icon(Icons.device_hub),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const LocalAISettingsPage(),
-                    ),
-                  );
-                },
-              ),
-
-              // 记录页禁用卡片阴影
-              SwitchListTile(
-                title: Text(l10n.noteListDisableCardShadowsExperiment),
-                subtitle: Text(l10n.noteListDisableCardShadowsExperimentDesc),
-                secondary: const Icon(Icons.layers_clear_outlined),
-                value: settingsService.noteListDisableCardShadows,
-                onChanged: settingsService.setNoteListDisableCardShadows,
-              ),
-
-              // 首屏滚动性能监测
-              // 注意：这一项过去错误复用了 l10n.logDebugInfo（「日志调试信息」），
-              // 和下面真正的调试信息入口标题完全相同，现已改用专属文案。
-              SwitchListTile(
-                title: Text(l10n.firstOpenScrollPerfMonitorExperiment),
-                subtitle: Text(l10n.firstOpenScrollPerfMonitorExperimentDesc),
-                secondary: const Icon(Icons.speed_outlined),
-                value: settingsService.enableFirstOpenScrollPerfMonitor,
-                onChanged: settingsService.setEnableFirstOpenScrollPerfMonitor,
-              ),
-
-              // AddNote 自动聚焦
-              SwitchListTile(
-                title: Text(l10n.addNoteAutoFocusExperiment),
-                subtitle: Text(l10n.addNoteAutoFocusExperimentDesc),
-                secondary: const Icon(Icons.keyboard_outlined),
-                value: settingsService.addNoteDialogAutoFocus,
-                onChanged: settingsService.setAddNoteDialogAutoFocus,
-              ),
-
-              // AddNote 延迟获取元数据
-              SwitchListTile(
-                title: Text(l10n.addNoteDeferMetadataExperiment),
-                subtitle: Text(l10n.addNoteDeferMetadataExperimentDesc),
-                secondary: const Icon(Icons.timer_outlined),
-                value: settingsService.addNoteDialogDeferAutoMetadata,
-                onChanged: settingsService.setAddNoteDialogDeferAutoMetadata,
-              ),
-
-              // 记录页图片显示方式
-              ListTile(
-                isThreeLine: true,
-                title: Text(l10n.noteCardMediaStyleExperiment),
-                subtitle: Text(
-                  _noteCardMediaStyleDesc(
-                    l10n,
-                    settingsService.noteCardMediaStyle,
-                  ),
-                ),
-                leading: const Icon(Icons.photo_size_select_large_outlined),
-                trailing: DropdownButton<String>(
-                  value: settingsService.noteCardMediaStyle,
-                  items: [
-                    DropdownMenuItem(
-                      value: NoteCardMediaStyle.thumbnail,
-                      child: Text(l10n.noteCardMediaStyleThumbnail),
-                    ),
-                    DropdownMenuItem(
-                      value: NoteCardMediaStyle.inline,
-                      child: Text(l10n.noteCardMediaStyleInline),
-                    ),
-                    DropdownMenuItem(
-                      value: NoteCardMediaStyle.banner,
-                      child: Text(l10n.noteCardMediaStyleBanner),
-                    ),
-                  ],
-                  onChanged: (value) {
-                    if (value != null) {
-                      settingsService.setNoteCardMediaStyle(value);
-                    }
-                  },
-                ),
-              ),
-
-              // 记录页添加笔记动画
-              ListTile(
-                title: Text(l10n.noteInsertAnimationExperiment),
-                subtitle: Text(
-                  l10n.noteInsertAnimationCurrent(
-                    _noteInsertAnimationLabel(
-                      l10n,
-                      settingsService.noteInsertAnimationType,
-                    ),
-                  ),
-                ),
-                leading: const Icon(Icons.animation_outlined),
-                trailing: DropdownButton<String>(
-                  value: settingsService.noteInsertAnimationType,
-                  items: [
-                    DropdownMenuItem(
-                      value: 'scale',
-                      child: Text(l10n.noteInsertAnimationScale),
-                    ),
-                    DropdownMenuItem(
-                      value: 'slide',
-                      child: Text(l10n.noteInsertAnimationSlide),
-                    ),
-                    DropdownMenuItem(
-                      value: 'none',
-                      child: Text(l10n.noteInsertAnimationNone),
-                    ),
-                  ],
-                  onChanged: (value) {
-                    if (value != null) {
-                      settingsService.setNoteInsertAnimationType(value);
-                    }
-                  },
-                ),
-              ),
-
-              // 周年庆典模拟
-              _buildAnniversarySimulationTile(settingsService, l10n),
-
-              // 日志调试信息（仅 Debug 构建）
-              if (kDebugMode)
-                ListTile(
-                  title: Text(l10n.logDebugInfo),
-                  subtitle: Text(l10n.logDebugInfoDesc),
-                  leading: const Icon(Icons.bug_report),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _showLogDebugInfo(context),
-                ),
-            ],
+        return Selector<
+            SettingsService,
+            ({
+              bool noteListDisableCardShadows,
+              bool enableFirstOpenScrollPerfMonitor,
+              bool addNoteDialogAutoFocus,
+              bool addNoteDialogDeferAutoMetadata,
+              String noteCardMediaStyle,
+              String noteInsertAnimationType,
+              int anniversarySimulatedYear,
+            })>(
+          selector: (_, service) => (
+            noteListDisableCardShadows: service.noteListDisableCardShadows,
+            enableFirstOpenScrollPerfMonitor:
+                service.enableFirstOpenScrollPerfMonitor,
+            addNoteDialogAutoFocus: service.addNoteDialogAutoFocus,
+            addNoteDialogDeferAutoMetadata:
+                service.addNoteDialogDeferAutoMetadata,
+            noteCardMediaStyle: service.noteCardMediaStyle,
+            noteInsertAnimationType: service.noteInsertAnimationType,
+            anniversarySimulatedYear: service.anniversarySimulatedYear,
+          ),
+          builder: (context, labState, _) => _buildLabCard(
+            context,
+            noteListDisableCardShadows: labState.noteListDisableCardShadows,
+            enableFirstOpenScrollPerfMonitor:
+                labState.enableFirstOpenScrollPerfMonitor,
+            addNoteDialogAutoFocus: labState.addNoteDialogAutoFocus,
+            addNoteDialogDeferAutoMetadata:
+                labState.addNoteDialogDeferAutoMetadata,
+            noteCardMediaStyle: labState.noteCardMediaStyle,
+            noteInsertAnimationType: labState.noteInsertAnimationType,
+            anniversarySimulatedYear: labState.anniversarySimulatedYear,
           ),
         );
       },
+    );
+  }
+
+  Widget _buildLabCard(
+    BuildContext context, {
+    required bool noteListDisableCardShadows,
+    required bool enableFirstOpenScrollPerfMonitor,
+    required bool addNoteDialogAutoFocus,
+    required bool addNoteDialogDeferAutoMetadata,
+    required String noteCardMediaStyle,
+    required String noteInsertAnimationType,
+    required int anniversarySimulatedYear,
+  }) {
+    assert(() {
+      debugOnBuild?.call('lab_section_inner');
+      return true;
+    }());
+    final settingsService = context.read<SettingsService>();
+    final l10n = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+
+    return Card(
+      margin: const EdgeInsets.all(8.0),
+      child: Column(
+        children: [
+          ListTile(
+            title: Text(l10n.settingsLab),
+            subtitle: Text(l10n.settingsLabDesc),
+            leading: const Icon(Icons.science_outlined),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16.0),
+            child: Divider(
+              color: theme.colorScheme.outline.withValues(alpha: 0.2),
+            ),
+          ),
+
+          // 日志设置入口
+          ListTile(
+            title: Text(l10n.settingsLogs),
+            subtitle: Text(l10n.settingsLogsDesc),
+            leading: const Icon(Icons.article_outlined),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const LogsSettingsPage(),
+                ),
+              );
+            },
+          ),
+
+          // MMKV 迁移与解析诊断入口
+          ListTile(
+            key: const Key('settings_lab_mmkv_diagnostic_tile'),
+            title: Text(l10n.mmkvDiagnosticTitle),
+            subtitle: Text(l10n.mmkvDiagnosticSubtitle),
+            leading: const Icon(Icons.storage_outlined),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const MmkvMigrationDiagnosticPage(),
+                ),
+              );
+            },
+          ),
+
+          // 本地 AI 功能入口（实验室统一收口开发者模式可见性）
+          ListTile(
+            title: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    l10n.localAiFeatures,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.tertiary.withValues(
+                      alpha: 0.2,
+                    ),
+                    borderRadius: BorderRadius.circular(
+                      AppShapeTokens.of(context).buttonRadius,
+                    ),
+                    border: Border.all(
+                      color: theme.colorScheme.tertiary.withValues(
+                        alpha: 0.5,
+                      ),
+                    ),
+                  ),
+                  child: Text(
+                    l10n.localAiFeaturesPreview,
+                    style: Theme.of(context)
+                        .textTheme
+                        .labelSmall
+                        ?.copyWith(color: theme.colorScheme.tertiary),
+                  ),
+                ),
+              ],
+            ),
+            subtitle: Text(l10n.localAiFeaturesDesc),
+            leading: const Icon(Icons.device_hub),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const LocalAISettingsPage(),
+                ),
+              );
+            },
+          ),
+
+          // 记录页禁用卡片阴影
+          SwitchListTile(
+            title: Text(l10n.noteListDisableCardShadowsExperiment),
+            subtitle: Text(l10n.noteListDisableCardShadowsExperimentDesc),
+            secondary: const Icon(Icons.layers_clear_outlined),
+            value: noteListDisableCardShadows,
+            onChanged: settingsService.setNoteListDisableCardShadows,
+          ),
+
+          // 首屏滚动性能监测
+          // 注意：这一项过去错误复用了 l10n.logDebugInfo（「日志调试信息」），
+          // 和下面真正的调试信息入口标题完全相同，现已改用专属文案。
+          SwitchListTile(
+            title: Text(l10n.firstOpenScrollPerfMonitorExperiment),
+            subtitle: Text(l10n.firstOpenScrollPerfMonitorExperimentDesc),
+            secondary: const Icon(Icons.speed_outlined),
+            value: enableFirstOpenScrollPerfMonitor,
+            onChanged: settingsService.setEnableFirstOpenScrollPerfMonitor,
+          ),
+
+          // AddNote 自动聚焦
+          SwitchListTile(
+            title: Text(l10n.addNoteAutoFocusExperiment),
+            subtitle: Text(l10n.addNoteAutoFocusExperimentDesc),
+            secondary: const Icon(Icons.keyboard_outlined),
+            value: addNoteDialogAutoFocus,
+            onChanged: settingsService.setAddNoteDialogAutoFocus,
+          ),
+
+          // AddNote 延迟获取元数据
+          SwitchListTile(
+            title: Text(l10n.addNoteDeferMetadataExperiment),
+            subtitle: Text(l10n.addNoteDeferMetadataExperimentDesc),
+            secondary: const Icon(Icons.timer_outlined),
+            value: addNoteDialogDeferAutoMetadata,
+            onChanged: settingsService.setAddNoteDialogDeferAutoMetadata,
+          ),
+
+          // 记录页图片显示方式
+          ListTile(
+            isThreeLine: true,
+            title: Text(l10n.noteCardMediaStyleExperiment),
+            subtitle: Text(
+              _noteCardMediaStyleDesc(
+                l10n,
+                noteCardMediaStyle,
+              ),
+            ),
+            leading: const Icon(Icons.photo_size_select_large_outlined),
+            trailing: DropdownButton<String>(
+              value: noteCardMediaStyle,
+              items: [
+                DropdownMenuItem(
+                  value: NoteCardMediaStyle.thumbnail,
+                  child: Text(l10n.noteCardMediaStyleThumbnail),
+                ),
+                DropdownMenuItem(
+                  value: NoteCardMediaStyle.inline,
+                  child: Text(l10n.noteCardMediaStyleInline),
+                ),
+                DropdownMenuItem(
+                  value: NoteCardMediaStyle.banner,
+                  child: Text(l10n.noteCardMediaStyleBanner),
+                ),
+              ],
+              onChanged: (value) {
+                if (value != null) {
+                  settingsService.setNoteCardMediaStyle(value);
+                }
+              },
+            ),
+          ),
+
+          // 记录页添加笔记动画
+          ListTile(
+            title: Text(l10n.noteInsertAnimationExperiment),
+            subtitle: Text(
+              l10n.noteInsertAnimationCurrent(
+                _noteInsertAnimationLabel(
+                  l10n,
+                  noteInsertAnimationType,
+                ),
+              ),
+            ),
+            leading: const Icon(Icons.animation_outlined),
+            trailing: DropdownButton<String>(
+              value: noteInsertAnimationType,
+              items: [
+                DropdownMenuItem(
+                  value: 'scale',
+                  child: Text(l10n.noteInsertAnimationScale),
+                ),
+                DropdownMenuItem(
+                  value: 'slide',
+                  child: Text(l10n.noteInsertAnimationSlide),
+                ),
+                DropdownMenuItem(
+                  value: 'none',
+                  child: Text(l10n.noteInsertAnimationNone),
+                ),
+              ],
+              onChanged: (value) {
+                if (value != null) {
+                  settingsService.setNoteInsertAnimationType(value);
+                }
+              },
+            ),
+          ),
+
+          // 周年庆典模拟
+          _buildAnniversarySimulationTile(
+            settingsService,
+            l10n,
+            simulatedYear: anniversarySimulatedYear,
+          ),
+
+          // 日志调试信息（仅 Debug 构建）
+          if (kDebugMode)
+            ListTile(
+              title: Text(l10n.logDebugInfo),
+              subtitle: Text(l10n.logDebugInfoDesc),
+              leading: const Icon(Icons.bug_report),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _showLogDebugInfo(context),
+            ),
+        ],
+      ),
     );
   }
 
@@ -1312,9 +1404,9 @@ class SettingsPageState extends State<SettingsPage> {
   /// 关掉回到按真实日期判断。全程不碰参与记录，勋章是用户自己的东西。
   Widget _buildAnniversarySimulationTile(
     SettingsService settingsService,
-    AppLocalizations l10n,
-  ) {
-    final simulatedYear = settingsService.anniversarySimulatedYear;
+    AppLocalizations l10n, {
+    required int simulatedYear,
+  }) {
     final enabled = simulatedYear > 0;
     final targetYear = AnniversaryDisplayUtils.nextEditionYear(DateTime.now());
 
@@ -1444,108 +1536,113 @@ class SettingsPageState extends State<SettingsPage> {
 
   // 构建语言设置项
   Widget _buildLanguageItem(BuildContext context) {
-    final settingsService = Provider.of<SettingsService>(context);
-    final locationService = Provider.of<LocationService>(
-      context,
-      listen: false,
-    );
-    final currentLocale = settingsService.localeCode;
-    final l10n = AppLocalizations.of(context);
+    return Selector<SettingsService, String?>(
+      selector: (_, service) => service.localeCode,
+      builder: (context, currentLocale, _) {
+        assert(() {
+          debugOnBuild?.call('language_item');
+          return true;
+        }());
+        final l10n = AppLocalizations.of(context);
 
-    String getLanguageName(String? code) {
-      switch (code) {
-        case 'zh':
-          return l10n.languageChinese;
-        case 'zh-Hant':
-          return l10n.languageTraditionalChinese;
-        case 'en':
-          return l10n.languageEnglish;
-        case 'ja':
-          return l10n.languageJapanese;
-        case 'ko':
-          return l10n.languageKorean;
-        case 'es':
-          return l10n.languageSpanish;
-        case 'fr':
-          return l10n.languageFrench;
-        case 'de':
-          return l10n.languageGerman;
-        default:
-          return l10n.languageFollowSystem;
-      }
-    }
+        String getLanguageName(String? code) {
+          switch (code) {
+            case 'zh':
+              return l10n.languageChinese;
+            case 'zh-Hant':
+              return l10n.languageTraditionalChinese;
+            case 'en':
+              return l10n.languageEnglish;
+            case 'ja':
+              return l10n.languageJapanese;
+            case 'ko':
+              return l10n.languageKorean;
+            case 'es':
+              return l10n.languageSpanish;
+            case 'fr':
+              return l10n.languageFrench;
+            case 'de':
+              return l10n.languageGerman;
+            default:
+              return l10n.languageFollowSystem;
+          }
+        }
 
-    return ListTile(
-      title: Text(l10n.languageSettings),
-      subtitle: Text(getLanguageName(currentLocale)),
-      leading: const Icon(Icons.translate),
-      onTap: () {
-        showDialog(
-          context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: Text(l10n.selectLanguage),
-            scrollable: true,
-            content: StatefulBuilder(
-              builder: (context, setState) {
-                return RadioGroup<String?>(
-                  groupValue: currentLocale,
-                  onChanged: (value) async {
-                    await settingsService.setLocale(value);
-                    // 同步更新位置服务的语言设置
-                    locationService.currentLocaleCode = value;
-                    if (dialogContext.mounted) Navigator.pop(dialogContext);
+        return ListTile(
+          title: Text(l10n.languageSettings),
+          subtitle: Text(getLanguageName(currentLocale)),
+          leading: const Icon(Icons.translate),
+          onTap: () {
+            final settingsService = context.read<SettingsService>();
+            final locationService = context.read<LocationService>();
+            showDialog(
+              context: context,
+              builder: (dialogContext) => AlertDialog(
+                title: Text(l10n.selectLanguage),
+                scrollable: true,
+                content: StatefulBuilder(
+                  builder: (context, setState) {
+                    return RadioGroup<String?>(
+                      groupValue: currentLocale,
+                      onChanged: (value) async {
+                        await settingsService.setLocale(value);
+                        // 同步更新位置服务的语言设置
+                        locationService.currentLocaleCode = value;
+                        if (dialogContext.mounted) Navigator.pop(dialogContext);
+                      },
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          RadioListTile<String?>(
+                            title: Text(l10n.languageFollowSystem),
+                            value: null,
+                          ),
+                          RadioListTile<String?>(
+                            title: Text(l10n.languageChinese),
+                            value: 'zh',
+                          ),
+                          RadioListTile<String?>(
+                            title: Text(l10n.languageTraditionalChinese),
+                            value: 'zh-Hant',
+                          ),
+                          RadioListTile<String?>(
+                            title: Text(l10n.languageEnglish),
+                            value: 'en',
+                          ),
+                          RadioListTile<String?>(
+                            title: Text(l10n.languageJapanese),
+                            value: 'ja',
+                          ),
+                          RadioListTile<String?>(
+                            title: Text(l10n.languageKorean),
+                            value: 'ko',
+                          ),
+                          RadioListTile<String?>(
+                            title: Text(l10n.languageSpanish),
+                            value: 'es',
+                          ),
+                          RadioListTile<String?>(
+                            title: Text(l10n.languageFrench),
+                            value: 'fr',
+                          ),
+                          RadioListTile<String?>(
+                            title: Text(l10n.languageGerman),
+                            value: 'de',
+                          ),
+                        ],
+                      ),
+                    );
                   },
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      RadioListTile<String?>(
-                        title: Text(l10n.languageFollowSystem),
-                        value: null,
-                      ),
-                      RadioListTile<String?>(
-                        title: Text(l10n.languageChinese),
-                        value: 'zh',
-                      ),
-                      RadioListTile<String?>(
-                        title: Text(l10n.languageTraditionalChinese),
-                        value: 'zh-Hant',
-                      ),
-                      RadioListTile<String?>(
-                        title: Text(l10n.languageEnglish),
-                        value: 'en',
-                      ),
-                      RadioListTile<String?>(
-                        title: Text(l10n.languageJapanese),
-                        value: 'ja',
-                      ),
-                      RadioListTile<String?>(
-                        title: Text(l10n.languageKorean),
-                        value: 'ko',
-                      ),
-                      RadioListTile<String?>(
-                        title: Text(l10n.languageSpanish),
-                        value: 'es',
-                      ),
-                      RadioListTile<String?>(
-                        title: Text(l10n.languageFrench),
-                        value: 'fr',
-                      ),
-                      RadioListTile<String?>(
-                        title: Text(l10n.languageGerman),
-                        value: 'de',
-                      ),
-                    ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: Text(l10n.cancel),
                   ),
-                );
-              },
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: Text(l10n.cancel),
+                ],
               ),
-            ],
-          ),
+            );
+          },
         );
       },
     );
@@ -1553,63 +1650,70 @@ class SettingsPageState extends State<SettingsPage> {
 
   // 构建默认启动页面设置项
   Widget _buildDefaultStartPageItem(BuildContext context) {
-    // 从 SettingsService 获取设置
-    final settingsService = Provider.of<SettingsService>(context);
-    final currentValue = settingsService.appSettings.defaultStartPage;
-    final l10n = AppLocalizations.of(context);
+    return Selector<SettingsService, int>(
+      selector: (_, service) => service.appSettings.defaultStartPage,
+      builder: (context, currentValue, _) {
+        assert(() {
+          debugOnBuild?.call('default_start_page_item');
+          return true;
+        }());
+        final l10n = AppLocalizations.of(context);
 
-    return ListTile(
-      key: _startupPageGuideKey, // 功能引导 key
-      title: Text(l10n.settingsDefaultStartPage),
-      subtitle: Text(
-        currentValue == 0
-            ? l10n.settingsStartPageHome
-            : l10n.settingsStartPageNotes,
-      ),
-      leading: const Icon(Icons.home_outlined),
-      onTap: () {
-        showDialog(
-          context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: Text(l10n.settingsSelectStartPage),
-            content: StatefulBuilder(
-              builder: (context, setState) {
-                return RadioGroup<int>(
-                  groupValue: currentValue,
-                  onChanged: (value) {
-                    if (value != null) {
-                      settingsService.updateAppSettings(
-                        settingsService.appSettings.copyWith(
-                          defaultStartPage: value,
-                        ),
-                      );
-                      // 启动页走批量写入通道，这里单独补一条选择事件
-                      //（value 只有 0/1 两个固定取值）。
-                      AptabaseHelper.trackEvent('feature_used', {
-                        'action': 'select_setting',
-                        'setting': 'default_start_page',
-                        'value': value,
-                      });
-                      Navigator.pop(dialogContext);
-                    }
-                  },
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      RadioListTile<int>(
-                        title: Text(l10n.settingsStartPageHome),
-                        value: 0,
-                      ),
-                      RadioListTile<int>(
-                        title: Text(l10n.settingsStartPageNotes),
-                        value: 1,
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
+        return ListTile(
+          key: _startupPageGuideKey, // 功能引导 key
+          title: Text(l10n.settingsDefaultStartPage),
+          subtitle: Text(
+            currentValue == 0
+                ? l10n.settingsStartPageHome
+                : l10n.settingsStartPageNotes,
           ),
+          leading: const Icon(Icons.home_outlined),
+          onTap: () {
+            final settingsService = context.read<SettingsService>();
+            showDialog(
+              context: context,
+              builder: (dialogContext) => AlertDialog(
+                title: Text(l10n.settingsSelectStartPage),
+                content: StatefulBuilder(
+                  builder: (context, setState) {
+                    return RadioGroup<int>(
+                      groupValue: currentValue,
+                      onChanged: (value) {
+                        if (value != null) {
+                          settingsService.updateAppSettings(
+                            settingsService.appSettings.copyWith(
+                              defaultStartPage: value,
+                            ),
+                          );
+                          // 启动页走批量写入通道，这里单独补一条选择事件
+                          //（value 只有 0/1 两个固定取值）。
+                          AptabaseHelper.trackEvent('feature_used', {
+                            'action': 'select_setting',
+                            'setting': 'default_start_page',
+                            'value': value,
+                          });
+                          Navigator.pop(dialogContext);
+                        }
+                      },
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          RadioListTile<int>(
+                            title: Text(l10n.settingsStartPageHome),
+                            value: 0,
+                          ),
+                          RadioListTile<int>(
+                            title: Text(l10n.settingsStartPageNotes),
+                            value: 1,
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            );
+          },
         );
       },
     );
@@ -1617,15 +1721,33 @@ class SettingsPageState extends State<SettingsPage> {
 
   // --- 周年庆典横幅 ---
   Widget _buildAnniversaryBanner(BuildContext context) {
-    // 开发者模式的模拟届数会切换横幅，所以这里要 watch。
-    final simulatedYear = context.select<SettingsService, int>(
-      (service) => service.anniversarySimulatedYear,
+    return Selector<SettingsService, (int, String)>(
+      selector: (_, service) => (
+        service.anniversarySimulatedYear,
+        // 勋章要跟着参与记录走。select 得比较得出「变没变」，所以取的是拼好的字符串，
+        // 而不是每次都新建、恒不相等的 List。
+        service.anniversaryShownYears.join(','),
+      ),
+      builder: (context, data, _) {
+        assert(() {
+          debugOnBuild?.call('anniversary_banner');
+          return true;
+        }());
+        final (simulatedYear, shownYearsKey) = data;
+        return _buildAnniversaryBannerContent(
+          context,
+          simulatedYear: simulatedYear,
+          shownYearsKey: shownYearsKey,
+        );
+      },
     );
-    // 勋章要跟着参与记录走。select 得比较得出「变没变」，所以取的是拼好的字符串，
-    // 而不是每次都新建、恒不相等的 List。
-    final shownYearsKey = context.select<SettingsService, String>(
-      (service) => service.anniversaryShownYears.join(','),
-    );
+  }
+
+  Widget _buildAnniversaryBannerContent(
+    BuildContext context, {
+    required int simulatedYear,
+    required String shownYearsKey,
+  }) {
     final edition = AnniversaryDisplayUtils.currentEdition(
       DateTime.now(),
       simulatedYear: simulatedYear,
