@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:html2md/html2md.dart' as html2md;
 import 'package:http/http.dart' as http;
@@ -28,21 +31,18 @@ class WebFetchService {
       '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
   static const Duration _timeout = Duration(seconds: 15);
+  static const int _maxSizeBytes = 2 * 1024 * 1024; // 2MB
   static const int _maxCacheEntries = 4;
   static const Duration _cacheTtl = Duration(minutes: 2);
 
   final Map<String, ({String text, DateTime cachedAt})> _textCache = {};
 
-  /// 需要移除的 HTML 标签（导航、广告、脚本等无用元素）
-  static const _stripTags = [
-    'script',
-    'style',
-    'noscript',
-    'nav',
-    'footer',
-    'header',
-    'iframe',
-  ];
+  /// 需要移除的 HTML 噪声标签组合选择器（导航、广告、脚本等无用元素）
+  static const String _stripSelector =
+      'script, style, noscript, nav, footer, header, iframe';
+
+  static final RegExp _multiNewlineRegex = RegExp(r'\n{3,}');
+  static final RegExp _multiSpaceRegex = RegExp(r' +');
 
   /// 抓取网页并转换为 Markdown 格式
   ///
@@ -56,25 +56,24 @@ class WebFetchService {
         return cached;
       }
 
-      final fetched = await _fetchRaw(url, alreadyValidated: true);
+      final fetched = await _fetchRawBytes(url, alreadyValidated: true);
+      if (fetched.bytes.isEmpty) {
+        logDebug('WebFetchService: 转换完成（0 字符）');
+        return '';
+      }
+
       final isPlainOrMarkdown = _isPlainOrMarkdownResponse(
         url,
         fetched.contentType,
       );
 
-      final String result;
-      if (isPlainOrMarkdown) {
-        result = _normalizeMarkdown(fetched.body);
-      } else {
-        // 先清理无用标签，再转 Markdown
-        final cleanedHtml = _stripNoiseTags(fetched.body);
-        final markdown = html2md.convert(
-          cleanedHtml,
-          styleOptions: {'headingStyle': 'atx'},
-          ignore: ['img'],
-        );
-        result = _normalizeWhitespace(markdown);
-      }
+      final result = await compute(_processWebResponseInIsolate, (
+        data: TransferableTypedData.fromList([fetched.bytes]),
+        statusCode: fetched.statusCode,
+        headers: fetched.headers,
+        contentType: fetched.contentType,
+        isPlainOrMarkdown: isPlainOrMarkdown,
+      ));
 
       if (result.isNotEmpty) {
         _putCachedText(url, result);
@@ -95,29 +94,23 @@ class WebFetchService {
   /// 提取网页元数据（标题、描述、图片）
   Future<Map<String, String?>> extractMetadata(String url) async {
     try {
-      final html = await _fetchHtml(url);
-      final document = html_parser.parse(html);
+      final fetched = await _fetchRawBytes(url);
+      if (fetched.bytes.isEmpty) {
+        return {
+          'title': null,
+          'description': null,
+          'image': null,
+          'url': url,
+        };
+      }
 
-      final title = document.querySelector('title')?.text ??
-          document
-              .querySelector('meta[property="og:title"]')
-              ?.attributes['content'];
-      final description = document
-              .querySelector('meta[name="description"]')
-              ?.attributes['content'] ??
-          document
-              .querySelector('meta[property="og:description"]')
-              ?.attributes['content'];
-      final image = document
-          .querySelector('meta[property="og:image"]')
-          ?.attributes['content'];
-
-      return {
-        'title': title,
-        'description': description,
-        'image': image,
-        'url': url,
-      };
+      return await compute(_extractMetadataInIsolate, (
+        data: TransferableTypedData.fromList([fetched.bytes]),
+        statusCode: fetched.statusCode,
+        headers: fetched.headers,
+        contentType: fetched.contentType,
+        url: url,
+      ));
     } catch (e, stack) {
       logError(
         '元数据提取异常',
@@ -277,12 +270,14 @@ class WebFetchService {
         path.endsWith('.txt');
   }
 
-  /// 抓取网页 HTML 原文
-  Future<String> _fetchHtml(String url) async {
-    return (await _fetchRaw(url)).body;
-  }
-
-  Future<({String body, String contentType})> _fetchRaw(
+  /// 抓取网页原始响应字节与可跨 Isolate 传输的元信息
+  Future<
+      ({
+        Uint8List bytes,
+        int statusCode,
+        Map<String, String> headers,
+        String contentType,
+      })> _fetchRawBytes(
     String url, {
     bool alreadyValidated = false,
   }) async {
@@ -299,21 +294,20 @@ class WebFetchService {
         throw Exception('网页请求失败: 状态码 ${response.statusCode}');
       }
 
-      const maxSizeBytes = 2 * 1024 * 1024; // 2MB
       final contentLength = response.contentLength;
-      if (contentLength != null && contentLength > maxSizeBytes) {
+      if (contentLength != null && contentLength > _maxSizeBytes) {
         throw Exception('网页内容超出大小限制 (最大 2MB)');
       }
 
-      final bytes = <int>[];
+      final bytesBuilder = BytesBuilder(copy: false);
       int totalBytes = 0;
       await (() async {
         await for (final chunk in response.stream) {
           totalBytes += chunk.length;
-          if (totalBytes > maxSizeBytes) {
+          if (totalBytes > _maxSizeBytes) {
             throw Exception('网页内容超出大小限制 (最大 2MB)');
           }
-          bytes.addAll(chunk);
+          bytesBuilder.add(chunk);
         }
       })()
           .timeout(
@@ -324,16 +318,14 @@ class WebFetchService {
         ),
       );
 
-      final contentType = response.headers['content-type'] ?? '';
-      final hasCharset = contentType.toLowerCase().contains('charset=');
-      final body = hasCharset
-          ? http.Response.bytes(
-              bytes,
-              response.statusCode,
-              headers: response.headers,
-            ).body
-          : utf8.decode(bytes, allowMalformed: true);
-      return (body: body, contentType: contentType);
+      final headers = Map<String, String>.from(response.headers);
+      final contentType = headers['content-type'] ?? '';
+      return (
+        bytes: bytesBuilder.takeBytes(),
+        statusCode: response.statusCode,
+        headers: headers,
+        contentType: contentType,
+      );
     } finally {
       client.close();
     }
@@ -385,13 +377,102 @@ class WebFetchService {
         statusCode == 308;
   }
 
-  /// 移除 HTML 中的噪声标签
-  static String _stripNoiseTags(String html) {
-    final document = html_parser.parse(html);
-    for (final tag in _stripTags) {
-      document.querySelectorAll(tag).forEach((e) => e.remove());
+  /// 在后台 Isolate 中解码响应字节并转换为规范化 Markdown
+  ///
+  /// 必须是 static：避免闭包捕获 `this` 导致跨 Isolate 发送失败。
+  static String _processWebResponseInIsolate(
+    ({
+      TransferableTypedData data,
+      int statusCode,
+      Map<String, String> headers,
+      String contentType,
+      bool isPlainOrMarkdown,
+    }) payload,
+  ) {
+    final bytes = payload.data.materialize().asUint8List();
+    final body = _decodeBytes(
+      bytes,
+      payload.statusCode,
+      payload.headers,
+      payload.contentType,
+    );
+    if (payload.isPlainOrMarkdown) {
+      return _normalizeMarkdown(body);
     }
-    return document.outerHtml;
+
+    final document = html_parser.parse(body);
+    for (final element in document.querySelectorAll(_stripSelector)) {
+      element.remove();
+    }
+    final root = document.documentElement;
+    if (root == null) {
+      return '';
+    }
+    final markdown = html2md.convert(
+      root,
+      styleOptions: const {'headingStyle': 'atx'},
+      ignore: const ['img'],
+    );
+    return _normalizeWhitespace(markdown);
+  }
+
+  /// 在后台 Isolate 中解码响应字节并提取 HTML 元数据
+  ///
+  /// 必须是 static：避免闭包捕获 `this` 导致跨 Isolate 发送失败。
+  static Map<String, String?> _extractMetadataInIsolate(
+    ({
+      TransferableTypedData data,
+      int statusCode,
+      Map<String, String> headers,
+      String contentType,
+      String url,
+    }) payload,
+  ) {
+    final bytes = payload.data.materialize().asUint8List();
+    final html = _decodeBytes(
+      bytes,
+      payload.statusCode,
+      payload.headers,
+      payload.contentType,
+    );
+    final document = html_parser.parse(html);
+
+    final title = document.querySelector('title')?.text ??
+        document
+            .querySelector('meta[property="og:title"]')
+            ?.attributes['content'];
+    final description = document
+            .querySelector('meta[name="description"]')
+            ?.attributes['content'] ??
+        document
+            .querySelector('meta[property="og:description"]')
+            ?.attributes['content'];
+    final image = document
+        .querySelector('meta[property="og:image"]')
+        ?.attributes['content'];
+
+    return {
+      'title': title,
+      'description': description,
+      'image': image,
+      'url': payload.url,
+    };
+  }
+
+  static String _decodeBytes(
+    Uint8List bytes,
+    int statusCode,
+    Map<String, String> headers,
+    String contentType,
+  ) {
+    final hasCharset = contentType.toLowerCase().contains('charset=');
+    return hasCharset
+        ? http.Response.bytes(
+            bytes,
+            statusCode,
+            headers: headers,
+          ).body
+        : utf8.decode(bytes, allowMalformed: true);
   }
 
   /// 规范化纯文本/Markdown（保留缩进与代码块换行）
@@ -399,15 +480,15 @@ class WebFetchService {
     return text
         .replaceAll('\r\n', '\n')
         .replaceAll('\r', '\n')
-        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+        .replaceAll(_multiNewlineRegex, '\n\n')
         .trim();
   }
 
   /// 规范化空白字符
   static String _normalizeWhitespace(String text) {
     return text
-        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
-        .replaceAll(RegExp(r' +'), ' ')
+        .replaceAll(_multiNewlineRegex, '\n\n')
+        .replaceAll(_multiSpaceRegex, ' ')
         .trim();
   }
 }
