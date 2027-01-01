@@ -600,6 +600,14 @@ void main() {
         resolveMotionPhotoLocalFilePath('/storage/emulated/0/a.jpg'),
         '/storage/emulated/0/a.jpg',
       );
+      expect(
+        resolveMotionPhotoLocalFilePath(r'C:\Users\demo\a.jpg'),
+        r'C:\Users\demo\a.jpg',
+      );
+      expect(
+        resolveMotionPhotoLocalFilePath('D:/photos/b.webp'),
+        'D:/photos/b.webp',
+      );
     });
 
     testWidgets(

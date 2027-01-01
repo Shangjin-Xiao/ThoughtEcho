@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
+import 'package:flutter_quill/quill_delta.dart' show Delta;
 import 'package:flutter_quill_extensions/flutter_quill_extensions.dart';
 import 'package:gal/gal.dart' as gal;
 import 'package:http/http.dart' as http;
@@ -499,12 +500,15 @@ class _OptimizedImageEmbedBuilder extends quill.EmbedBuilder {
       );
     }
 
-    final styleAttributes = node.style.attributes;
-    final double? specifiedWidth = _readDimension(
-      styleAttributes[quill.Attribute.width.key]?.value,
+    final double? specifiedWidth = _readNodeDimension(
+      node,
+      'width',
+      quill.Attribute.width,
     );
-    final double? specifiedHeight = _readDimension(
-      styleAttributes[quill.Attribute.height.key]?.value,
+    final double? specifiedHeight = _readNodeDimension(
+      node,
+      'height',
+      quill.Attribute.height,
     );
 
     return Padding(
@@ -522,23 +526,6 @@ class _OptimizedImageEmbedBuilder extends quill.EmbedBuilder {
         ),
       ),
     );
-  }
-
-  double? _readDimension(dynamic rawValue) {
-    if (rawValue == null) {
-      return null;
-    }
-
-    if (rawValue is num) {
-      return rawValue.toDouble();
-    }
-
-    if (rawValue is String) {
-      final sanitized = rawValue.replaceAll('px', '').trim();
-      return double.tryParse(sanitized);
-    }
-
-    return null;
   }
 }
 
@@ -972,6 +959,74 @@ double? _parseRawDimension(dynamic rawValue) {
   return null;
 }
 
+const Duration _remoteImageSaveTimeout = Duration(seconds: 30);
+
+@visibleForTesting
+String resolveImageFileExtension({
+  String? localPath,
+  String? source,
+  String? contentType,
+}) {
+  if (localPath != null && localPath.isNotEmpty) {
+    final ext = p.extension(localPath).replaceFirst('.', '').toLowerCase();
+    if (ext.isNotEmpty) return ext;
+  }
+
+  final mimeExt = _extensionFromMimeType(contentType);
+  if (mimeExt != null) return mimeExt;
+
+  if (source != null && source.isNotEmpty) {
+    final trimmed = source.trim();
+    if (isDataUrl(trimmed)) {
+      final commaIdx = trimmed.indexOf(',');
+      if (commaIdx > 5) {
+        final mime = trimmed.substring(5, commaIdx).split(';').first;
+        final dataExt = _extensionFromMimeType(mime);
+        if (dataExt != null) return dataExt;
+      }
+    } else {
+      final uri = Uri.tryParse(trimmed);
+      final path = uri?.path ?? trimmed;
+      final ext = p.extension(path).replaceFirst('.', '').toLowerCase();
+      if (ext.isNotEmpty) return ext;
+    }
+  }
+
+  return 'png';
+}
+
+String? _extensionFromMimeType(String? contentType) {
+  if (contentType == null || contentType.isEmpty) return null;
+  final mime = contentType.split(';').first.trim().toLowerCase();
+  return switch (mime) {
+    'image/jpeg' || 'image/jpg' => 'jpg',
+    'image/png' => 'png',
+    'image/webp' => 'webp',
+    'image/gif' => 'gif',
+    'image/bmp' => 'bmp',
+    'image/heic' => 'heic',
+    'image/heif' => 'heif',
+    'image/avif' => 'avif',
+    'image/svg+xml' => 'svg',
+    _ => null,
+  };
+}
+
+double? _readNodeDimension(
+  quill.Embed node,
+  String key,
+  quill.Attribute attribute,
+) {
+  final rawStyle = node.style.attributes[quill.Attribute.style.key]?.value;
+  if (rawStyle is String) {
+    final styleValue = _parseStyleDimension(rawStyle, key);
+    if (styleValue != null && styleValue > 0) {
+      return styleValue;
+    }
+  }
+  return _parseRawDimension(node.style.attributes[attribute.key]?.value);
+}
+
 /// 编辑态图片操作菜单：保留调整大小、复制、删除、保存能力，并将「缩放」
 /// 统一跳转到 [MotionPhotoPreviewPage]（与笔记列表保持一致的清晰度与实况体验）。
 class _EditorImageOptionsDialog extends StatelessWidget {
@@ -994,13 +1049,8 @@ class _EditorImageOptionsDialog extends StatelessWidget {
     return value is String ? value : '';
   }
 
-  double? _currentDimension(String key, quill.Attribute attribute) {
-    final styleValue = _parseStyleDimension(_currentStyleString(), key);
-    if (styleValue != null && styleValue > 0) {
-      return styleValue;
-    }
-    return _parseRawDimension(node.style.attributes[attribute.key]?.value);
-  }
+  double? _currentDimension(String key, quill.Attribute attribute) =>
+      _readNodeDimension(node, key, attribute);
 
   Future<void> _saveImage(
     BuildContext dialogContext,
@@ -1009,7 +1059,11 @@ class _EditorImageOptionsDialog extends StatelessWidget {
   ) async {
     Navigator.of(dialogContext).pop();
     try {
-      final localPath = resolveMotionPhotoLocalFilePath(rawSource);
+      // 先解码内联图片（含裸 base64 与 data URI），避免裸 base64 被误判为本地文件路径。
+      final inlineBytes = tryDecodeAnyImageBytes(rawSource);
+      final localPath = inlineBytes == null
+          ? resolveMotionPhotoLocalFilePath(rawSource)
+          : null;
       final isMobile = defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS;
 
@@ -1036,8 +1090,12 @@ class _EditorImageOptionsDialog extends StatelessWidget {
           }
           await gal.Gal.putImage(localPath);
         } else {
-          final bytes = await _loadImageBytes(rawSource);
-          if (bytes == null) {
+          final payload = await _loadImagePayload(
+            rawSource,
+            predecodedInlineBytes: inlineBytes,
+            resolvedLocalPath: localPath,
+          );
+          if (payload == null) {
             if (hostContext.mounted) {
               AppSnackBar.error(
                 hostContext,
@@ -1047,7 +1105,7 @@ class _EditorImageOptionsDialog extends StatelessWidget {
             return;
           }
           final name = 'thoughtecho_${DateTime.now().millisecondsSinceEpoch}';
-          await gal.Gal.putImageBytes(bytes, name: name);
+          await gal.Gal.putImageBytes(payload.bytes, name: name);
         }
 
         if (hostContext.mounted) {
@@ -1056,18 +1114,23 @@ class _EditorImageOptionsDialog extends StatelessWidget {
         return;
       }
 
-      final bytes = await _loadImageBytes(rawSource);
-      if (bytes == null) {
+      final payload = await _loadImagePayload(
+        rawSource,
+        predecodedInlineBytes: inlineBytes,
+        resolvedLocalPath: localPath,
+      );
+      if (payload == null) {
         if (hostContext.mounted) {
           AppSnackBar.error(hostContext, quillLoc.errorUnexpectedSavingImage);
         }
         return;
       }
 
-      final suggestedExt = localPath != null
-          ? p.extension(localPath).replaceFirst('.', '')
-          : 'png';
-      final ext = suggestedExt.isEmpty ? 'png' : suggestedExt;
+      final ext = resolveImageFileExtension(
+        localPath: localPath,
+        source: rawSource,
+        contentType: payload.contentType,
+      );
       final suggestedName =
           'thoughtecho_${DateTime.now().millisecondsSinceEpoch}.$ext';
       final saveLocation = await desktop_selector.getSaveLocation(
@@ -1075,7 +1138,7 @@ class _EditorImageOptionsDialog extends StatelessWidget {
       );
       if (saveLocation == null) return;
 
-      await File(saveLocation.path).writeAsBytes(bytes, flush: true);
+      await File(saveLocation.path).writeAsBytes(payload.bytes, flush: true);
       if (hostContext.mounted) {
         AppSnackBar.success(hostContext, quillLoc.successImageSaved);
       }
@@ -1092,26 +1155,34 @@ class _EditorImageOptionsDialog extends StatelessWidget {
     }
   }
 
-  Future<Uint8List?> _loadImageBytes(String source) async {
-    final inlineBytes = tryDecodeAnyImageBytes(source);
+  Future<({Uint8List bytes, String? contentType})?> _loadImagePayload(
+    String source, {
+    Uint8List? predecodedInlineBytes,
+    String? resolvedLocalPath,
+  }) async {
+    final inlineBytes = predecodedInlineBytes ?? tryDecodeAnyImageBytes(source);
     if (inlineBytes != null) {
-      return inlineBytes;
+      return (bytes: inlineBytes, contentType: null);
     }
 
-    final localPath = resolveMotionPhotoLocalFilePath(source);
+    final localPath =
+        resolvedLocalPath ?? resolveMotionPhotoLocalFilePath(source);
     if (localPath != null) {
       final file = File(localPath);
       if (await file.exists()) {
-        return file.readAsBytes();
+        return (bytes: await file.readAsBytes(), contentType: null);
       }
       return null;
     }
 
     final uri = Uri.tryParse(source);
     if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
-      final response = await http.get(uri);
+      final response = await http.get(uri).timeout(_remoteImageSaveTimeout);
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        return response.bodyBytes;
+        return (
+          bytes: response.bodyBytes,
+          contentType: response.headers['content-type'],
+        );
       }
     }
     return null;
@@ -1159,17 +1230,26 @@ class _EditorImageOptionsDialog extends StatelessWidget {
                     initialWidth: initialWidth,
                     initialHeight: initialHeight,
                     onApply: (width, height) {
+                      final roundedWidth = width.round().toString();
+                      final roundedHeight = height.round().toString();
                       final updatedStyle = replaceImageStyleDimensions(
                         existingStyle,
                         width: width,
                         height: height,
                       );
+                      final delta = Delta()
+                        ..retain(embedOffset)
+                        ..retain(1, {
+                          quill.Attribute.style.key: updatedStyle,
+                          quill.Attribute.width.key: roundedWidth,
+                          quill.Attribute.height.key: roundedHeight,
+                        });
                       controller
                         ..skipRequestKeyboard = true
-                        ..formatText(
-                          embedOffset,
-                          1,
-                          quill.StyleAttribute(updatedStyle),
+                        ..compose(
+                          delta,
+                          controller.selection,
+                          quill.ChangeSource.local,
                         );
                     },
                   ),
