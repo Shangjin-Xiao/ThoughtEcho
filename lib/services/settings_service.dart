@@ -726,6 +726,71 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
+  // 首页卡片开关（至少保留一张开启）
+  Future<void> _homeCardSettingsWriteChain = Future<void>.value();
+
+  Future<T> _enqueueHomeCardSettingsUpdate<T>(Future<T> Function() action) {
+    final next = _homeCardSettingsWriteChain.then((_) => action());
+    _homeCardSettingsWriteChain = next.then(
+      (_) {},
+      onError: (Object _, StackTrace __) {},
+    );
+    return next;
+  }
+
+  bool get homeMemoryCardEnabled => _appSettings.homeMemoryCardEnabled;
+  bool get homeDailyQuoteCardEnabled => _appSettings.homeDailyQuoteCardEnabled;
+
+  Future<bool> setHomeMemoryCardEnabled(bool enabled) {
+    return _enqueueHomeCardSettingsUpdate(() async {
+      if (!enabled && !_appSettings.homeDailyQuoteCardEnabled) {
+        return false;
+      }
+      final nextSettings =
+          _appSettings.copyWith(homeMemoryCardEnabled: enabled);
+      final saved = await _mmkv.setString(
+        _appSettingsKey,
+        json.encode(nextSettings.toJson()),
+      );
+      if (!saved) {
+        throw StateError('Failed to persist homeMemoryCardEnabled');
+      }
+      _appSettings = nextSettings;
+      AptabaseHelper.trackEvent('feature_used', {
+        'action': 'toggle_setting',
+        'setting': 'home_memory_card',
+        'enabled': enabled,
+      });
+      notifyListeners();
+      return true;
+    });
+  }
+
+  Future<bool> setHomeDailyQuoteCardEnabled(bool enabled) {
+    return _enqueueHomeCardSettingsUpdate(() async {
+      if (!enabled && !_appSettings.homeMemoryCardEnabled) {
+        return false;
+      }
+      final nextSettings =
+          _appSettings.copyWith(homeDailyQuoteCardEnabled: enabled);
+      final saved = await _mmkv.setString(
+        _appSettingsKey,
+        json.encode(nextSettings.toJson()),
+      );
+      if (!saved) {
+        throw StateError('Failed to persist homeDailyQuoteCardEnabled');
+      }
+      _appSettings = nextSettings;
+      AptabaseHelper.trackEvent('feature_used', {
+        'action': 'toggle_setting',
+        'setting': 'home_daily_quote_card',
+        'enabled': enabled,
+      });
+      notifyListeners();
+      return true;
+    });
+  }
+
   Future<void> _notifyDailyQuoteSourceChanged() async {
     try {
       await _mmkv.remove('smart_push_last_daily_quote');

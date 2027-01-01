@@ -90,6 +90,12 @@ class AppSettings {
   /// 记录页折叠卡片里媒体的显示方式，取值见 [NoteCardMediaStyle]。
   final String noteCardMediaStyle;
 
+  /// 首页卡片：是否启用「往日回忆」卡片（与 [homeDailyQuoteCardEnabled] 至少保留一个开启）。
+  final bool homeMemoryCardEnabled;
+
+  /// 首页卡片：是否启用「每日一言」卡片（与 [homeMemoryCardEnabled] 至少保留一个开启）。
+  final bool homeDailyQuoteCardEnabled;
+
   AppSettings({
     this.hitokotoType = 'a,b,c,d,e,f,g,h,i,j,k', // 默认全选所有类型
     this.dailyQuoteProvider = 'hitokoto',
@@ -133,12 +139,18 @@ class AppSettings {
     this.sentryDisclosureShown = false, // 默认未显示提示
     this.noteInsertAnimationType = 'slide', // 默认平滑上升
     String noteCardMediaStyle = NoteCardMediaStyle.thumbnail,
+    this.homeMemoryCardEnabled = true,
+    bool homeDailyQuoteCardEnabled = true,
   })  : trashRetentionDays = normalizeTrashRetentionDays(trashRetentionDays),
         // 在构造函数里统一兜底，default / copyWith / fromJson 三条路径就都覆盖了。
         // 只在 fromJson 里兜的话，绕过 setNoteCardMediaStyle 的写法
         // （updateAppSettings(appSettings.copyWith(noteCardMediaStyle: x))）
         // 会把非法值写进持久化 JSON。
-        noteCardMediaStyle = NoteCardMediaStyle.normalize(noteCardMediaStyle);
+        noteCardMediaStyle = NoteCardMediaStyle.normalize(noteCardMediaStyle),
+        homeDailyQuoteCardEnabled =
+            (!homeMemoryCardEnabled && !homeDailyQuoteCardEnabled)
+                ? true
+                : homeDailyQuoteCardEnabled;
 
   /// 参与过的庆典届数，升序。由 [anniversaryParticipation] 派生，别单独存一份。
   List<int> get anniversaryShownYears =>
@@ -198,6 +210,8 @@ class AppSettings {
       'sentryDisclosureShown': sentryDisclosureShown,
       'noteInsertAnimationType': noteInsertAnimationType,
       'noteCardMediaStyle': noteCardMediaStyle,
+      'homeMemoryCardEnabled': homeMemoryCardEnabled,
+      'homeDailyQuoteCardEnabled': homeDailyQuoteCardEnabled,
     };
   }
 
@@ -261,6 +275,18 @@ class AppSettings {
       map['apiNinjasCategories'],
     ).where(_supportedApiNinjasCategories.contains).toList(growable: false);
 
+    final homeMemoryCardEnabled = map['homeMemoryCardEnabled'] is bool
+        ? map['homeMemoryCardEnabled'] as bool
+        : true;
+    final rawHomeDailyQuoteCardEnabled =
+        map['homeDailyQuoteCardEnabled'] is bool
+            ? map['homeDailyQuoteCardEnabled'] as bool
+            : true;
+    final homeDailyQuoteCardEnabled =
+        (!homeMemoryCardEnabled && !rawHomeDailyQuoteCardEnabled)
+            ? true
+            : rawHomeDailyQuoteCardEnabled;
+
     return AppSettings(
       hitokotoType: _readString(map['hitokotoType'], 'a,b,c,d,e,f,g,h,i,j,k'),
       dailyQuoteProvider: _supportedDailyQuoteProviders.contains(
@@ -314,6 +340,8 @@ class AppSettings {
       noteCardMediaStyle: NoteCardMediaStyle.normalize(
         map['noteCardMediaStyle'],
       ),
+      homeMemoryCardEnabled: homeMemoryCardEnabled,
+      homeDailyQuoteCardEnabled: homeDailyQuoteCardEnabled,
     );
   }
 
@@ -360,6 +388,8 @@ class AppSettings {
         sentryDisclosureShown: false,
         noteInsertAnimationType: 'slide',
         noteCardMediaStyle: NoteCardMediaStyle.thumbnail,
+        homeMemoryCardEnabled: true,
+        homeDailyQuoteCardEnabled: true,
       );
 
   /// 使用特殊标记来区分"未指定"和"设置为null（跟随系统）"
@@ -410,6 +440,8 @@ class AppSettings {
     bool? sentryDisclosureShown,
     String? noteInsertAnimationType,
     String? noteCardMediaStyle,
+    bool? homeMemoryCardEnabled,
+    bool? homeDailyQuoteCardEnabled,
   }) {
     return AppSettings(
       hitokotoType: hitokotoType ?? this.hitokotoType,
@@ -476,8 +508,122 @@ class AppSettings {
       noteInsertAnimationType:
           noteInsertAnimationType ?? this.noteInsertAnimationType,
       noteCardMediaStyle: noteCardMediaStyle ?? this.noteCardMediaStyle,
+      homeMemoryCardEnabled:
+          homeMemoryCardEnabled ?? this.homeMemoryCardEnabled,
+      homeDailyQuoteCardEnabled:
+          homeDailyQuoteCardEnabled ?? this.homeDailyQuoteCardEnabled,
     );
   }
+
+  static bool _listEquals<T>(List<T> a, List<T> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is AppSettings &&
+        other.hitokotoType == hitokotoType &&
+        other.dailyQuoteProvider == dailyQuoteProvider &&
+        _listEquals(other.apiNinjasCategories, apiNinjasCategories) &&
+        other.clipboardMonitoringEnabled == clipboardMonitoringEnabled &&
+        other.defaultStartPage == defaultStartPage &&
+        other.hasCompletedOnboarding == hasCompletedOnboarding &&
+        other.aiCardGenerationEnabled == aiCardGenerationEnabled &&
+        other.reportInsightsUseAI == reportInsightsUseAI &&
+        other.todayThoughtsUseAI == todayThoughtsUseAI &&
+        other.prioritizeBoldContentInCollapse ==
+            prioritizeBoldContentInCollapse &&
+        other.showFavoriteButton == showFavoriteButton &&
+        other.useLocalQuotesOnly == useLocalQuotesOnly &&
+        other.localeCode == localeCode &&
+        other.showExactTime == showExactTime &&
+        other.showNoteEditTime == showNoteEditTime &&
+        other.enableHiddenNotes == enableHiddenNotes &&
+        other.requireBiometricForHidden == requireBiometricForHidden &&
+        other.developerMode == developerMode &&
+        other.enableFirstOpenScrollPerfMonitor ==
+            enableFirstOpenScrollPerfMonitor &&
+        other.noteListDisableCardShadows == noteListDisableCardShadows &&
+        other.noteListDisableBackdropBlur == noteListDisableBackdropBlur &&
+        other.addNoteDialogAutoFocus == addNoteDialogAutoFocus &&
+        other.addNoteDialogDeferAutoMetadata ==
+            addNoteDialogDeferAutoMetadata &&
+        other.autoAttachLocation == autoAttachLocation &&
+        other.autoAttachWeather == autoAttachWeather &&
+        other.excerptIntentEnabled == excerptIntentEnabled &&
+        other.defaultAuthor == defaultAuthor &&
+        other.defaultSource == defaultSource &&
+        _listEquals(other.defaultTagIds, defaultTagIds) &&
+        _listEquals(other.anniversaryParticipation, anniversaryParticipation) &&
+        other.anniversaryAnimationEnabled == anniversaryAnimationEnabled &&
+        other.anniversarySimulatedYear == anniversarySimulatedYear &&
+        other.trashRetentionDays == trashRetentionDays &&
+        other.trashRetentionLastModified == trashRetentionLastModified &&
+        other.skipNonFullscreenEditor == skipNonFullscreenEditor &&
+        other.offlineQuoteSource == offlineQuoteSource &&
+        other.exportFormat == exportFormat &&
+        other.sentryEnabled == sentryEnabled &&
+        other.telemetryEnabled == telemetryEnabled &&
+        other.sentryDisclosureShown == sentryDisclosureShown &&
+        other.noteInsertAnimationType == noteInsertAnimationType &&
+        other.noteCardMediaStyle == noteCardMediaStyle &&
+        other.homeMemoryCardEnabled == homeMemoryCardEnabled &&
+        other.homeDailyQuoteCardEnabled == homeDailyQuoteCardEnabled;
+  }
+
+  @override
+  int get hashCode => Object.hashAll([
+        hitokotoType,
+        dailyQuoteProvider,
+        Object.hashAll(apiNinjasCategories),
+        clipboardMonitoringEnabled,
+        defaultStartPage,
+        hasCompletedOnboarding,
+        aiCardGenerationEnabled,
+        reportInsightsUseAI,
+        todayThoughtsUseAI,
+        prioritizeBoldContentInCollapse,
+        showFavoriteButton,
+        useLocalQuotesOnly,
+        localeCode,
+        showExactTime,
+        showNoteEditTime,
+        enableHiddenNotes,
+        requireBiometricForHidden,
+        developerMode,
+        enableFirstOpenScrollPerfMonitor,
+        noteListDisableCardShadows,
+        noteListDisableBackdropBlur,
+        addNoteDialogAutoFocus,
+        addNoteDialogDeferAutoMetadata,
+        autoAttachLocation,
+        autoAttachWeather,
+        excerptIntentEnabled,
+        defaultAuthor,
+        defaultSource,
+        Object.hashAll(defaultTagIds),
+        Object.hashAll(anniversaryParticipation),
+        anniversaryAnimationEnabled,
+        anniversarySimulatedYear,
+        trashRetentionDays,
+        trashRetentionLastModified,
+        skipNonFullscreenEditor,
+        offlineQuoteSource,
+        exportFormat,
+        sentryEnabled,
+        telemetryEnabled,
+        sentryDisclosureShown,
+        noteInsertAnimationType,
+        noteCardMediaStyle,
+        homeMemoryCardEnabled,
+        homeDailyQuoteCardEnabled,
+      ]);
 }
 
 /// 记录页折叠卡片里媒体的显示方式。

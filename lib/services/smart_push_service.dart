@@ -32,8 +32,11 @@ import '../utils/localization_resolver.dart';
 import '../utils/platform_helper.dart';
 import '../utils/string_utils.dart';
 import 'background_push_handler.dart';
+import 'memory_interaction_ledger.dart';
+import 'memory_recommendation_engine.dart';
 import 'smart_push_analytics.dart';
 import 'smart_push_computation.dart';
+import '../models/home_card_slot.dart';
 import 'pico_ble_service.dart'; // 引入以支持自动推送到硬件
 import '../core/config/distribution_config.dart';
 
@@ -66,6 +69,9 @@ class SmartPushService extends ChangeNotifier {
 
   /// SOTA 智能推送分析器
   late final SmartPushAnalytics _analytics;
+
+  /// 跨端（智能推送 + 首页回忆卡组）统一互动冷却与偏好账本
+  late final MemoryInteractionLedger _interactionLedger;
 
   static const String _settingsKey = 'smart_push_settings_v2';
   static const String _legacySettingsKey = 'smart_push_settings';
@@ -143,10 +149,12 @@ class SmartPushService extends ChangeNotifier {
   /// 获取分析器实例
   SmartPushAnalytics get analytics => _analytics;
 
-  /// 通知点击后待定位的笔记 ID（一次性消费）
+  /// 获取跨端互动账本实例（供首页回忆卡组与智能推送共享冷却和偏好信号）
+  MemoryInteractionLedger get interactionLedger => _interactionLedger;
+
+  /// 待在记录页（Tab 1）滚动定位的笔记 ID（一次性消费）
   ///
-  /// 当 App 已在前台时，[_navigateToNoteList] 不再 push 新页面，
-  /// 而是通过此字段 + [notifyListeners] 通知 [HomePage] 原地定位。
+  /// 由 [requestNoteLocation] 写入，并通过 [notifyListeners] 通知 [HomePage] 原地定位。
   String? _pendingTargetNoteId;
   String? get pendingTargetNoteId => _pendingTargetNoteId;
 
@@ -169,6 +177,37 @@ class SmartPushService extends ChangeNotifier {
       // 不调用 notifyListeners，避免 HomeState 因 null 再次响应
     }
     return id;
+  }
+
+  /// 智能推送通知点击后待在首页（Tab 0）往日回忆卡片展示的笔记 ID（一次性消费）
+  String? _pendingHomeMemoryNoteId;
+  String? get pendingHomeMemoryNoteId => _pendingHomeMemoryNoteId;
+
+  /// 请求在首页（Tab 0）往日回忆卡片展示指定笔记。
+  void requestHomeMemoryDisplay(String noteId) {
+    if (noteId.isEmpty) return;
+    _pendingHomeMemoryNoteId = noteId;
+    notifyListenersFromParts();
+  }
+
+  /// 消费并清除待在首页展示的往日回忆笔记 ID。
+  String? consumePendingHomeMemoryNoteId() {
+    final id = _pendingHomeMemoryNoteId;
+    if (id != null) {
+      _pendingHomeMemoryNoteId = null;
+    }
+    return id;
+  }
+
+  /// 每日一言通知点击后请求首页（Tab 0）聚焦每日一言卡片（一次性消费）
+  bool _pendingHomeDailyQuoteFocus = false;
+  bool get pendingHomeDailyQuoteFocus => _pendingHomeDailyQuoteFocus;
+
+  /// 消费并清除首页每日一言卡片聚焦请求。
+  bool consumePendingHomeDailyQuoteFocus() {
+    final pending = _pendingHomeDailyQuoteFocus;
+    _pendingHomeDailyQuoteFocus = false;
+    return pending;
   }
 
   bool _isInitialized = false;
@@ -433,6 +472,10 @@ class SmartPushService extends ChangeNotifier {
         _scheduleLockFilePathOverride = scheduleLockFilePathOverride,
         _nowProvider = nowProvider ?? DateTime.now {
     _analytics = analytics ?? SmartPushAnalytics(mmkvService: _mmkv);
+    _interactionLedger = MemoryInteractionLedger(
+      storage: _mmkv,
+      nowProvider: _nowProvider,
+    );
     _attachDatabaseListener();
     _currentInstance = this;
   }
@@ -642,12 +685,6 @@ class SmartPushService extends ChangeNotifier {
   // ================================================================
   // 今日推送状态追踪（用于优化推送算法）
   // ================================================================
-
-  /// 检查今日是否已有任何推送
-  bool _hasPushedToday() {
-    final today = DateTime.now().toIso8601String().substring(0, 10);
-    return _mmkv.getString(_todayPushedDateKey) == today;
-  }
 
   /// 标记今日已推送
   void _markPushedToday() {
@@ -1284,6 +1321,7 @@ class SmartPushService extends ChangeNotifier {
     _latestAuthoritativeSettingsJson = null;
     try {
       await _reloadSharedStorageIfSupported();
+      await _interactionLedger.reloadFromStorage();
       if (!_isSettingsMutationGenerationCurrent(mutationGen)) return;
       await _loadSettings();
       if (!_isSettingsMutationGenerationCurrent(mutationGen)) return;
@@ -1537,29 +1575,6 @@ class _TimeSlotCandidate {
     required this.baseScore,
     this.avoidCreationPeak = true,
   }) : score = baseScore;
-}
-
-/// SOTA 内容候选辅助类
-///
-/// 用于 Thompson Sampling 选择时存储候选内容信息
-class _ContentCandidate {
-  final Quote note;
-  final String title;
-  final int priority;
-  final bool isDailyQuote;
-  final Map<String, dynamic>? dailyQuoteData;
-  final String? sourceNoteId;
-  final String? quoteSourceFingerprint;
-
-  _ContentCandidate({
-    required this.note,
-    required this.title,
-    required this.priority,
-    this.isDailyQuote = false,
-    this.dailyQuoteData,
-    this.sourceNoteId,
-    this.quoteSourceFingerprint,
-  });
 }
 
 /// 推送权限状态
