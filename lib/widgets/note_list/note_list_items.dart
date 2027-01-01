@@ -948,7 +948,7 @@ extension _NoteListItemsExtension on NoteListViewState {
       onGenerateCard: widget.onGenerateCard != null
           ? () => widget.onGenerateCard!(quote)
           : null,
-      onExportPdf: () => _enterSelectionMode(quote.id),
+      onExportPdf: () => unawaited(_exportSingleNoteToPdf(quote)),
       onEnterSelectionMode: () => _enterSelectionMode(quote.id),
       onFavorite:
           widget.onFavorite != null ? () => widget.onFavorite!(quote) : null,

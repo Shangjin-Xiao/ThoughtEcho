@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_quill/flutter_quill.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:photo_view/photo_view.dart';
 import 'package:provider/provider.dart';
 import 'package:thoughtecho/gen_l10n/app_localizations.dart';
 import 'package:thoughtecho/models/quote_model.dart';
@@ -14,6 +15,8 @@ import 'package:thoughtecho/services/feature_guide_service.dart';
 import 'package:thoughtecho/services/location_service.dart';
 import 'package:thoughtecho/services/settings_service.dart';
 import 'package:thoughtecho/services/weather_service.dart';
+import 'package:thoughtecho/utils/optimized_image_loader.dart';
+import 'package:thoughtecho/widgets/motion_photo_preview_page.dart';
 
 import '../../test_harness.dart';
 
@@ -254,14 +257,160 @@ void main() {
     );
     expect(imageRepaintBoundaryFinder, findsWidgets);
 
-    // 点击图片验证弹出编辑器原生操作菜单（调整大小、复制、删除等）
+    // 点击图片验证弹出编辑器原生操作菜单（调整大小、复制、删除、保存、缩放）
     await tester.tap(imageFinder);
     await tester.pumpAndSettle();
 
+    final dialogFinder = find.byType(SimpleDialog);
+    expect(dialogFinder, findsOneWidget);
+    expect(
+      find.descendant(
+        of: dialogFinder,
+        matching: find.byIcon(Icons.settings_outlined),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: dialogFinder,
+        matching: find.byIcon(Icons.copy_all_outlined),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: dialogFinder,
+        matching: find.byIcon(Icons.delete_forever_outlined),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: dialogFinder,
+        matching: find.byIcon(Icons.save),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: dialogFinder,
+        matching: find.byIcon(Icons.zoom_in),
+      ),
+      findsOneWidget,
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  testWidgets('全屏编辑器点击图片菜单的缩放按钮统一打开 MotionPhotoPreviewPage 高清多图预览',
+      (WidgetTester tester) async {
+    const sampleImageA =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const sampleImageB =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+    final multiImageDelta = jsonEncode([
+      {'insert': '第一张\n'},
+      {
+        'insert': {'image': sampleImageA},
+        'attributes': {'width': '160', 'height': '160'},
+      },
+      {'insert': '\n第二张\n'},
+      {
+        'insert': {'image': sampleImageB},
+        'attributes': {'width': '160', 'height': '160'},
+      },
+      {'insert': '\n'},
+    ]);
+
+    final quoteWithTwoImages = Quote(
+      id: 'quote-with-two-images',
+      content: '第一张\n\n第二张\n',
+      deltaContent: multiImageDelta,
+      date: DateTime.now().toIso8601String(),
+    );
+
+    final mockSettings = _TestSettingsService();
+    final mockLocation = _TestLocationService();
+    final mockWeather = _TestWeatherService();
+    final mockDatabase = _TestDatabaseService(fullQuote: quoteWithTwoImages);
+    final mockGuide = _TestFeatureGuideService();
+
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<SettingsService>.value(value: mockSettings),
+          ChangeNotifierProvider<LocationService>.value(value: mockLocation),
+          ChangeNotifierProvider<WeatherService>.value(value: mockWeather),
+          ChangeNotifierProvider<DatabaseService>.value(value: mockDatabase),
+          ChangeNotifierProvider<FeatureGuideService>.value(value: mockGuide),
+          Provider<DraftService>.value(value: draftService),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: const [
+            ...AppLocalizations.localizationsDelegates,
+            FlutterQuillLocalizations.delegate,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: NoteFullEditorPage(
+            initialContent: quoteWithTwoImages.content,
+            initialQuote: quoteWithTwoImages,
+            allTags: const [],
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    final imageFinder = find.descendant(
+      of: find.byType(QuillEditor),
+      matching: find.byType(Image),
+    );
+    expect(imageFinder, findsNWidgets(2));
+
+    // 点击第二张图片，再点击菜单中的「缩放」
+    await tester.tap(imageFinder.last);
+    await tester.pumpAndSettle();
+
     expect(find.byType(SimpleDialog), findsOneWidget);
-    expect(find.byIcon(Icons.settings_outlined), findsOneWidget);
-    expect(find.byIcon(Icons.copy_all_outlined), findsOneWidget);
-    expect(find.byIcon(Icons.delete_forever_outlined), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(SimpleDialog),
+        matching: find.byIcon(Icons.zoom_in),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // 应跳转到 MotionPhotoPreviewPage，而不是降采样的 ImageTapWrapper
+    final previewFinder = find.byType(MotionPhotoPreviewPage);
+    expect(previewFinder, findsOneWidget);
+
+    final previewWidget = tester.widget<MotionPhotoPreviewPage>(previewFinder);
+    expect(previewWidget.items, hasLength(2));
+    expect(previewWidget.initialIndex, 1);
+
+    // 预览图解码尺寸应采用高清预览上限 previewDecodeSizeFor，而非编辑器内联上限
+    final photoViewFinder = find.descendant(
+      of: previewFinder,
+      matching: find.byType(PhotoView),
+    );
+    expect(photoViewFinder, findsOneWidget);
+    final photoView = tester.widget<PhotoView>(photoViewFinder);
+    expect(photoView.imageProvider, isA<ResizeImage>());
+    final resized = photoView.imageProvider as ResizeImage;
+    expect(resized.width, previewDecodeSizeFor(540, 2.0));
+    expect(resized.height, previewDecodeSizeFor(1200, 2.0));
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 600));

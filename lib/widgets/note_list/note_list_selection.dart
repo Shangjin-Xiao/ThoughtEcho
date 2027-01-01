@@ -244,9 +244,30 @@ extension _NoteListSelectionExtension on NoteListViewState {
     }
   }
 
-  Future<void> _exportSelectedNotesToPdf() async {
-    if (_isBatchOperationRunningNotifier.value ||
-        _selectionController.isEmpty) {
+  Future<void> _exportSingleNoteToPdf(Quote quote) => _exportQuotesToPdf(
+        [quote],
+        fileName: 'thoughtecho_note.pdf',
+      );
+
+  Future<void> _exportSelectedNotesToPdf() {
+    if (_selectionController.isEmpty) {
+      return Future.value();
+    }
+    return _exportQuotesToPdf(
+      _selectedQuotesInDisplayOrder(),
+      fileName: 'thoughtecho_notes_batch.pdf',
+      exitSelectionOnSuccess: true,
+      isBatch: true,
+    );
+  }
+
+  Future<void> _exportQuotesToPdf(
+    List<Quote> quotes, {
+    required String fileName,
+    bool exitSelectionOnSuccess = false,
+    bool isBatch = false,
+  }) async {
+    if (_isBatchOperationRunningNotifier.value || quotes.isEmpty) {
       return;
     }
     AptabaseHelper.trackEvent('feature_used', {'action': 'export_pdf'});
@@ -256,7 +277,6 @@ extension _NoteListSelectionExtension on NoteListViewState {
     try {
       _showLoadingDialog(l10n.generatingPdf);
       dialogShown = true;
-      final selectedQuotes = _selectedQuotesInDisplayOrder();
       // 让导出的 PDF 跟着当前风格的阅读字体走：手工风格下屏幕是宋体，
       // 导出的文档也该是宋体。族名从排版令牌取，widget 里不做风格判断。
       final fontSet = await PdfFontService.loadFontSet(
@@ -264,7 +284,7 @@ extension _NoteListSelectionExtension on NoteListViewState {
       );
       if (!mounted) return;
       final pdfBytes = await PdfExportService.exportNotesToPdf(
-        selectedQuotes,
+        quotes,
         fontSet,
         context,
       );
@@ -274,7 +294,9 @@ extension _NoteListSelectionExtension on NoteListViewState {
         dialogShown = false;
       }
 
-      _selectionController.exit();
+      if (exitSelectionOnSuccess) {
+        _selectionController.exit();
+      }
 
       if (fontSet.isFallback) {
         AppSnackBar.info(context, l10n.pdfFontFallbackWarning);
@@ -284,16 +306,25 @@ extension _NoteListSelectionExtension on NoteListViewState {
         context: context,
         builder: (context) => PdfPreviewDialog(
           pdfBytes: pdfBytes,
-          fileName: 'thoughtecho_notes_batch.pdf',
+          fileName: fileName,
         ),
       );
     } catch (e, stack) {
-      logError('ExportSelectedNotesToPdf', error: e, stackTrace: stack);
+      logError(
+        isBatch ? 'ExportSelectedNotesToPdf' : 'ExportSingleNoteToPdf',
+        error: e,
+        stackTrace: stack,
+      );
       if (mounted && dialogShown) {
         Navigator.pop(context);
       }
       if (mounted) {
-        AppSnackBar.error(context, l10n.batchPdfExportFailed(e.toString()));
+        AppSnackBar.error(
+          context,
+          isBatch
+              ? l10n.batchPdfExportFailed(e.toString())
+              : l10n.pdfExportFailed(e.toString()),
+        );
       }
     } finally {
       _finishBatchOperation();
