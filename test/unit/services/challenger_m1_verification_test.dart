@@ -26,6 +26,9 @@ class _MockSettingsService extends ChangeNotifier implements SettingsService {
   String? get localeCode => 'zh';
 
   @override
+  String? get aiResponseLanguage => null;
+
+  @override
   MultiAISettings get multiAISettings => MultiAISettings(
         providers: [
           AIProviderSettings(

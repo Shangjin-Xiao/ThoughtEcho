@@ -15,6 +15,7 @@ import '../services/openai_stream_service.dart';
 import 'dart:async';
 import 'dart:math' as math;
 import '../utils/daily_prompt_generator.dart';
+import '../utils/ai_language_resolver.dart';
 import '../utils/ai_prompt_manager.dart';
 import '../utils/ai_request_helper.dart';
 import '../utils/app_logger.dart';
@@ -43,6 +44,9 @@ class AIService extends ChangeNotifier {
   AgentMemoryService? _memoryService;
 
   SettingsService get settingsService => _settingsService;
+
+  String? get _configuredAiResponseLanguage =>
+      _settingsService.aiResponseLanguage;
   AgentMemoryService? get memoryService => _memoryService;
 
   /// [memoryService] 为空时（测试、或调用方不想接入记忆）每日提示与周期洞察
@@ -501,8 +505,15 @@ class AIService extends ChangeNotifier {
         }
 
         final userMessage = _promptManager.buildUserMessage(content);
+        final langDirective = _promptManager.buildLanguageDirective(
+          aiResponseLanguage: _configuredAiResponseLanguage,
+          languageCode: _settingsService.localeCode,
+          matchContentLanguage: true,
+          translateMarkdownHeadings: true,
+        );
         return await _chatCompletionViaOpenAI(
-          systemPrompt: AIPromptManager.personalGrowthCoachPrompt,
+          systemPrompt:
+              '${AIPromptManager.personalGrowthCoachPrompt}\n\n$langDirective',
           userMessage: userMessage,
         );
       },
@@ -538,8 +549,15 @@ class AIService extends ChangeNotifier {
       tagNames: tagNames,
     );
 
+    final langDirective = _promptManager.buildLanguageDirective(
+      aiResponseLanguage: _configuredAiResponseLanguage,
+      languageCode: _settingsService.localeCode,
+      matchContentLanguage: true,
+      translateMarkdownHeadings: true,
+    );
     return _streamViaOpenAI(
-      systemPrompt: AIPromptManager.personalGrowthCoachPrompt,
+      systemPrompt:
+          '${AIPromptManager.personalGrowthCoachPrompt}\n\n$langDirective',
       userMessage: userMessage,
     );
   }
@@ -561,13 +579,15 @@ class AIService extends ChangeNotifier {
   }) async* {
     AptabaseHelper.trackEvent(
         'feature_used', {'action': 'ai_insight_generate', 'is_ai': true});
-    // 获取用户设置的语言代码
+    // 获取用户设置的界面语言代码与 AI 回复语言偏好
     final languageCode = _settingsService.localeCode;
+    final aiResponseLanguage = _configuredAiResponseLanguage;
 
     final profileBlock = await _userProfileContext();
     final prompt = _promptManager.getReportInsightSystemPrompt(
       'poetic',
       languageCode: languageCode,
+      aiResponseLanguage: aiResponseLanguage,
     );
     final user = _promptManager.buildReportInsightUserMessage(
       periodLabel: periodLabel,
@@ -615,6 +635,7 @@ class AIService extends ChangeNotifier {
     DateTime? rangeEnd,
     int? daysSinceLastNote,
     bool everWroteAnything = true,
+    String? languageSample,
   }) async* {
     AptabaseHelper.trackEvent('feature_used', {
       'action': 'ai_insight_generate',
@@ -622,12 +643,17 @@ class AIService extends ChangeNotifier {
       'is_empty_period': true,
     });
     final languageCode = _settingsService.localeCode;
+    final aiResponseLanguage = _configuredAiResponseLanguage;
+    final trimmedSample = languageSample?.trim();
+    final hasLanguageSample = trimmedSample != null && trimmedSample.isNotEmpty;
     final profileBlock = await _userProfileContext();
 
     yield* _streamViaOpenAI(
       task: AITask.periodicInsight,
       systemPrompt: _promptManager.getEmptyPeriodInsightSystemPrompt(
         languageCode: languageCode,
+        aiResponseLanguage: aiResponseLanguage,
+        hasLanguageSample: hasLanguageSample,
       ),
       userMessage: _promptManager.buildEmptyPeriodInsightUserMessage(
         periodLabel: periodLabel,
@@ -636,6 +662,7 @@ class AIService extends ChangeNotifier {
         rangeEnd: rangeEnd,
         daysSinceLastNote: daysSinceLastNote,
         everWroteAnything: everWroteAnything,
+        languageSample: trimmedSample,
       ),
       profileBlock: profileBlock,
       // 一句话而已，别让模型有空间写成一段；思考模型在自动档会压低至 low。
@@ -719,9 +746,12 @@ class AIService extends ChangeNotifier {
     String? temperature,
     String? historicalInsights,
     Future<String?>? historicalInsightsFuture,
+    List<String>? recentOriginalNotes,
+    Future<List<String>>? recentOriginalNotesFuture,
   }) {
-    // 获取用户设置的语言代码
+    // 获取用户设置的界面语言代码与 AI 回复语言偏好
     final languageCode = _settingsService.localeCode;
+    final aiResponseLanguage = _configuredAiResponseLanguage;
 
     late final StreamController<String> controller;
     controller = StreamController<String>(
@@ -761,15 +791,28 @@ class AIService extends ChangeNotifier {
           return;
         }
 
-        // 与画像读取并行准备最近洞察，避免两个本地数据源串行等待。
+        // 与画像读取并行准备最近洞察和近期原创短摘，避免本地数据源串行等待。
         final profileFuture = _userProfileContext();
         String? resolvedHistoricalInsights = historicalInsights;
+        List<String>? resolvedOriginalNotes = recentOriginalNotes;
         if (historicalInsightsFuture != null) {
           try {
             resolvedHistoricalInsights = await historicalInsightsFuture;
           } catch (error, stackTrace) {
             logError(
               '读取每日提示的最近洞察失败，使用已有上下文',
+              error: error,
+              stackTrace: stackTrace,
+              source: 'AIService.streamGenerateDailyPrompt',
+            );
+          }
+        }
+        if (recentOriginalNotesFuture != null) {
+          try {
+            resolvedOriginalNotes = await recentOriginalNotesFuture;
+          } catch (error, stackTrace) {
+            logError(
+              '读取每日提示的近期原创短摘失败，回退至无笔记上下文',
               error: error,
               stackTrace: stackTrace,
               source: 'AIService.streamGenerateDailyPrompt',
@@ -786,6 +829,8 @@ class AIService extends ChangeNotifier {
           temperature: temperature,
           historicalInsights: resolvedHistoricalInsights,
           languageCode: languageCode,
+          aiResponseLanguage: aiResponseLanguage,
+          recentOriginalNotes: resolvedOriginalNotes,
         );
         final profileBlock = await profileFuture;
         if (controller.isClosed) return;
@@ -852,13 +897,18 @@ class AIService extends ChangeNotifier {
         );
         final quotesText = _requestHelper.formatJsonData(jsonData);
 
-        // 根据分析类型选择系统提示词
+        // 根据分析类型选择系统提示词并追加统一语言指令（含 Markdown 标题同步翻译）
         String systemPrompt = _promptManager.getAnalysisTypePrompt(
           analysisType,
         );
         systemPrompt = _promptManager.appendAnalysisStylePrompt(
           systemPrompt,
           analysisStyle,
+        );
+        systemPrompt = _promptManager.appendInsightsLanguageDirective(
+          systemPrompt,
+          aiResponseLanguage: _configuredAiResponseLanguage,
+          languageCode: _settingsService.localeCode,
         );
 
         final userMessage = '请分析以下结构化的笔记数据：\n\n$quotesText';
@@ -925,15 +975,27 @@ class AIService extends ChangeNotifier {
         (customPrompt != null && customPrompt.isNotEmpty).toString();
     final quotesText = _requestHelper.formatJsonData(jsonData);
 
-    // 根据分析类型选择系统提示词
+    // 根据分析类型选择系统提示词并追加统一语言指令
+    final aiResponseLanguage = _configuredAiResponseLanguage;
     String systemPrompt;
     if (customPrompt != null && customPrompt.isNotEmpty) {
-      systemPrompt = customPrompt;
+      systemPrompt = aiResponseLanguage != null
+          ? _promptManager.appendInsightsLanguageDirective(
+              customPrompt,
+              aiResponseLanguage: aiResponseLanguage,
+              languageCode: _settingsService.localeCode,
+            )
+          : customPrompt;
     } else {
       systemPrompt = _promptManager.getAnalysisTypePrompt(analysisType);
       systemPrompt = _promptManager.appendAnalysisStylePrompt(
         systemPrompt,
         analysisStyle,
+      );
+      systemPrompt = _promptManager.appendInsightsLanguageDirective(
+        systemPrompt,
+        aiResponseLanguage: aiResponseLanguage,
+        languageCode: _settingsService.localeCode,
       );
     }
 
@@ -980,8 +1042,14 @@ class AIService extends ChangeNotifier {
           existingAuthor: existingAuthor,
           existingWork: existingWork,
         );
+        final langDirective = _promptManager.buildLanguageDirective(
+          aiResponseLanguage: _configuredAiResponseLanguage,
+          languageCode: _settingsService.localeCode,
+          matchContentLanguage: true,
+        );
         return await _chatCompletionViaOpenAI(
-          systemPrompt: AIPromptManager.sourceAnalysisPrompt,
+          systemPrompt:
+              '${AIPromptManager.sourceAnalysisPrompt}\n\n$langDirective',
           userMessage: userMessage,
           temperature: 0.4, // 使用较低的温度确保格式一致性
           maxTokens: 500,
@@ -1000,9 +1068,15 @@ class AIService extends ChangeNotifier {
 
     return await _requestHelper.executeWithErrorHandling(
       operation: () async {
+        final langDirective = _promptManager.buildLanguageDirective(
+          aiResponseLanguage: _configuredAiResponseLanguage,
+          languageCode: _settingsService.localeCode,
+          preferOriginalNotes: true,
+        );
         String result = await _chatCompletionViaOpenAI(
           task: AITask.periodicInsight,
-          systemPrompt: AIPromptManager.annualReportPrompt,
+          systemPrompt:
+              '${AIPromptManager.annualReportPrompt}\n\n$langDirective',
           userMessage: _buildEnhancedAnnualReportPrompt(prompt),
           temperature: 0.3, // 使用较低的温度确保格式一致性
           maxTokens: 4000, // 增加token限制以支持完整HTML
@@ -1280,8 +1354,13 @@ class AIService extends ChangeNotifier {
   Stream<String> streamAnalyzeSource(String content) {
     final userMessage = _promptManager.buildSourceAnalysisUserMessage(content);
 
+    final langDirective = _promptManager.buildLanguageDirective(
+      aiResponseLanguage: _configuredAiResponseLanguage,
+      languageCode: _settingsService.localeCode,
+      matchContentLanguage: true,
+    );
     return _streamViaOpenAI(
-      systemPrompt: AIPromptManager.sourceAnalysisPrompt,
+      systemPrompt: '${AIPromptManager.sourceAnalysisPrompt}\n\n$langDirective',
       userMessage: userMessage,
       temperature: 0.4,
       maxTokens: 500,
@@ -1299,8 +1378,11 @@ class AIService extends ChangeNotifier {
     return await _requestHelper.executeWithErrorHandling(
       operation: () async {
         final userMessage = _promptManager.buildPolishUserMessage(content);
+        final langDirective = _promptManager.buildLanguageDirective(
+          lockNoteOriginalLanguage: true,
+        );
         return await _chatCompletionViaOpenAI(
-          systemPrompt: AIPromptManager.textPolishPrompt,
+          systemPrompt: '${AIPromptManager.textPolishPrompt}\n\n$langDirective',
           userMessage: userMessage,
           maxTokens: 1000,
         );
@@ -1315,8 +1397,11 @@ class AIService extends ChangeNotifier {
     AptabaseHelper.trackEvent('feature_used', {'action': 'ai_action_polish'});
     final userMessage = _promptManager.buildPolishUserMessage(content);
 
+    final langDirective = _promptManager.buildLanguageDirective(
+      lockNoteOriginalLanguage: true,
+    );
     return _streamViaOpenAI(
-      systemPrompt: AIPromptManager.textPolishPrompt,
+      systemPrompt: '${AIPromptManager.textPolishPrompt}\n\n$langDirective',
       userMessage: userMessage,
       maxTokens: 1000,
     );
@@ -1335,8 +1420,12 @@ class AIService extends ChangeNotifier {
         final userMessage = _promptManager.buildContinuationUserMessage(
           content,
         );
+        final langDirective = _promptManager.buildLanguageDirective(
+          lockNoteOriginalLanguage: true,
+        );
         return await _chatCompletionViaOpenAI(
-          systemPrompt: AIPromptManager.textContinuationPrompt,
+          systemPrompt:
+              '${AIPromptManager.textContinuationPrompt}\n\n$langDirective',
           userMessage: userMessage,
           temperature: 0.8, // 使用较高的温度以增加创意性
           maxTokens: 1000,
@@ -1352,8 +1441,12 @@ class AIService extends ChangeNotifier {
     AptabaseHelper.trackEvent('feature_used', {'action': 'ai_action_continue'});
     final userMessage = _promptManager.buildContinuationUserMessage(content);
 
+    final langDirective = _promptManager.buildLanguageDirective(
+      lockNoteOriginalLanguage: true,
+    );
     return _streamViaOpenAI(
-      systemPrompt: AIPromptManager.textContinuationPrompt,
+      systemPrompt:
+          '${AIPromptManager.textContinuationPrompt}\n\n$langDirective',
       userMessage: userMessage,
       temperature: 0.8,
       maxTokens: 1000,
@@ -1407,9 +1500,15 @@ class AIService extends ChangeNotifier {
           content,
           question,
         );
+        final langDirective = _promptManager.buildLanguageDirective(
+          aiResponseLanguage: _configuredAiResponseLanguage,
+          languageCode: _settingsService.localeCode,
+          matchContentLanguage: true,
+        );
         return await _chatCompletionViaOpenAI(
           task: AITask.agent,
-          systemPrompt: AIPromptManager.noteQAAssistantPrompt,
+          systemPrompt:
+              '${AIPromptManager.noteQAAssistantPrompt}\n\n$langDirective',
           userMessage: userMessage,
           temperature: 0.5,
           maxTokens: 1000,
@@ -1454,9 +1553,15 @@ class AIService extends ChangeNotifier {
       dayPeriod: _localizedDayPeriod(quote.dayPeriod),
     );
 
+    final langDirective = _promptManager.buildLanguageDirective(
+      aiResponseLanguage: _configuredAiResponseLanguage,
+      languageCode: _settingsService.localeCode,
+      matchContentLanguage: true,
+    );
     return _streamViaOpenAI(
       task: AITask.agent,
-      systemPrompt: AIPromptManager.noteQAAssistantPrompt,
+      systemPrompt:
+          '${AIPromptManager.noteQAAssistantPrompt}\n\n$langDirective',
       userMessage: userMessage,
       history: history,
       temperature: 0.5,
@@ -1654,7 +1759,8 @@ class AIService extends ChangeNotifier {
 
         return await _chatCompletionViaOpenAI(
           systemPrompt: '你是一个内容总结专家。用户会提供从网页抓取的 Markdown 内容，'
-              '请提炼关键信息，生成结构清晰的摘要。',
+              '请提炼关键信息，生成结构清晰的摘要。\n\n'
+              '${_promptManager.buildLanguageDirective(aiResponseLanguage: _configuredAiResponseLanguage, languageCode: _settingsService.localeCode, matchContentLanguage: true)}',
           userMessage: userMessage,
           maxTokens: 2000,
           temperature: 0.3,
@@ -1674,6 +1780,8 @@ class AIService extends ChangeNotifier {
   Future<String> generateSessionTitle(
     String firstUserMessage, {
     AITask task = AITask.sessionTitle,
+    String? boundNoteSnippet,
+    bool preferBoundNoteLanguage = false,
   }) async {
     try {
       if (firstUserMessage.isEmpty) return 'Chat';
@@ -1686,11 +1794,36 @@ class AIService extends ChangeNotifier {
               ? '${firstUserMessage.substring(0, 100)}...'
               : firstUserMessage;
 
+          final cleanNoteSnippet = boundNoteSnippet == null
+              ? ''
+              : StringUtils.removeObjectReplacementChar(boundNoteSnippet)
+                  .trim();
+          final clampedNote = cleanNoteSnippet.length > 140
+              ? '${cleanNoteSnippet.substring(0, 140)}...'
+              : cleanNoteSnippet;
+
+          final String systemPrompt;
+          final String promptInput;
+          if (preferBoundNoteLanguage && clampedNote.isNotEmpty) {
+            final customLanguage = AILanguageResolver.sanitizeResponseLanguage(
+              _configuredAiResponseLanguage,
+            );
+            final langRule = customLanguage != null
+                ? 'Write the title in ${AILanguageResolver.promptLabelForLanguage(customLanguage)}.'
+                : 'Write the title in the same language as the attached note content, ignoring the UI language of the shortcut request.';
+            systemPrompt =
+                'You are a title generator. Generate a SHORT title (max 10 words, no quotes) for this note conversation. $langRule';
+            promptInput = 'Action: $truncated\n\nNote content:\n$clampedNote';
+          } else {
+            systemPrompt =
+                'You are a title generator. Generate a SHORT title (max 10 words, in the same language as the message, no quotes) for the following message.';
+            promptInput = truncated;
+          }
+
           final title = await _chatCompletionViaOpenAI(
             task: task,
-            systemPrompt:
-                'You are a title generator. Generate a SHORT title (max 10 words, in the same language as the message, no quotes) for the following message.',
-            userMessage: truncated,
+            systemPrompt: systemPrompt,
+            userMessage: promptInput,
             temperature: 0.3,
             maxTokens: _sessionTitleMaxTokens,
             enableThinking: false,
@@ -1783,7 +1916,8 @@ class AIService extends ChangeNotifier {
 
         await for (final chunk in _streamViaOpenAI(
           systemPrompt: '你是一个内容总结专家。用户会提供从网页抓取的 Markdown 内容，'
-              '请提炼关键信息，生成结构清晰的摘要。',
+              '请提炼关键信息，生成结构清晰的摘要。\n\n'
+              '${_promptManager.buildLanguageDirective(aiResponseLanguage: _configuredAiResponseLanguage, languageCode: _settingsService.localeCode, matchContentLanguage: true)}',
           userMessage: userMessage,
           maxTokens: 2000,
           temperature: 0.3,

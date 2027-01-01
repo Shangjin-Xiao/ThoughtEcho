@@ -5361,5 +5361,12 @@
     }
   },
   "aiModelFetchRemoteInvalidPayload": "服務商返回的模型列表格式無效",
-  "aiCatalogUnsupportedProtocol": "該服務商僅支援原生協議，暫未接入目前 OpenAI 相容執行鏈路"
+  "aiCatalogUnsupportedProtocol": "該服務商僅支援原生協議，暫未接入目前 OpenAI 相容執行鏈路",
+  "aiResponseLanguage": "AI 回覆語言",
+  "aiResponseLanguageAuto": "自動（推薦）",
+  "aiResponseLanguageAutoDesc": "自動跟隨你的原創筆記或系統語言",
+  "aiResponseLanguageSheetDesc": "主要用於今日思考、週期洞察與 AI 卡片；Thoughter 自由對話仍優先跟隨你輸入的語言。",
+  "aiResponseLanguageCustom": "自訂語言",
+  "aiResponseLanguageCustomHint": "例如：Čeština、捷克語、粵語",
+  "aiResponseLanguageSaved": "AI 回覆語言已設為：{language}"
 }

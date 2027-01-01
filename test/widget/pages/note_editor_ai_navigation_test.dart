@@ -303,12 +303,16 @@ class _RecordingAgentService extends AgentService {
   @override
   void requestStop() {}
 
+  ThoughterNoteAction? lastNoteAction;
+
   @override
   Future<AgentResponse> runAgent({
     required String userMessage,
     List<app_chat.ChatMessage>? history,
     AgentNoteContext? noteContext,
+    ThoughterNoteAction? noteAction,
   }) async {
+    lastNoteAction = noteAction;
     runCount++;
     lastUserMessage = userMessage;
     lastNoteContext = noteContext;

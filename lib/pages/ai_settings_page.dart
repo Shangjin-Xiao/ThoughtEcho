@@ -9,6 +9,7 @@ import '../models/ai_task.dart';
 import '../models/multi_ai_settings.dart';
 import '../services/agent_memory_service.dart';
 import '../services/settings_service.dart';
+import '../utils/ai_language_resolver.dart';
 import '../utils/app_logger.dart';
 import '../utils/aptabase_helper.dart';
 import '../utils/feature_guide_helper.dart';
@@ -296,7 +297,195 @@ class _AISettingsPageState extends State<AISettingsPage> {
             onChanged: settingsService.setAICardGenerationEnabled,
             secondary: const Icon(Icons.image_outlined),
           ),
+          const Divider(height: 1),
+          ListTile(
+            key: const ValueKey('ai_response_language_tile'),
+            leading: const Icon(Icons.translate_outlined),
+            title: Text(l10n.aiResponseLanguage),
+            subtitle: Text(
+              _aiResponseLanguageLabel(
+                  l10n, settingsService.aiResponseLanguage),
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _showAiResponseLanguageSheet(
+              context,
+              l10n,
+              settingsService,
+            ),
+          ),
         ],
+      ),
+    );
+  }
+
+  String _aiResponseLanguageLabel(
+    AppLocalizations l10n,
+    String? aiResponseLanguage,
+  ) {
+    final sanitized =
+        AILanguageResolver.sanitizeResponseLanguage(aiResponseLanguage);
+    if (sanitized == null) {
+      return l10n.aiResponseLanguageAuto;
+    }
+    return AILanguageResolver.displayLabel(sanitized);
+  }
+
+  Future<void> _showAiResponseLanguageSheet(
+    BuildContext context,
+    AppLocalizations l10n,
+    SettingsService settingsService,
+  ) async {
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _AiResponseLanguageSheet(
+        initialValue: settingsService.aiResponseLanguage,
+      ),
+    );
+    if (selected == null || !context.mounted) return;
+    final nextValue = selected.isEmpty ? null : selected;
+    try {
+      await settingsService.setAiResponseLanguage(nextValue);
+      if (!context.mounted) return;
+      final label = _aiResponseLanguageLabel(
+        l10n,
+        settingsService.aiResponseLanguage,
+      );
+      AppSnackBar.success(context, l10n.aiResponseLanguageSaved(label));
+    } catch (e) {
+      if (!context.mounted) return;
+      AppSnackBar.error(context, l10n.saveSettingsError(e.toString()));
+    }
+  }
+}
+
+class _AiResponseLanguageSheet extends StatefulWidget {
+  const _AiResponseLanguageSheet({required this.initialValue});
+
+  final String? initialValue;
+
+  @override
+  State<_AiResponseLanguageSheet> createState() =>
+      _AiResponseLanguageSheetState();
+}
+
+class _AiResponseLanguageSheetState extends State<_AiResponseLanguageSheet> {
+  late final TextEditingController _customController;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial =
+        AILanguageResolver.sanitizeResponseLanguage(widget.initialValue);
+    final isCustom =
+        initial != null && !AILanguageResolver.isPresetCode(initial);
+    _customController = TextEditingController(text: isCustom ? initial : '');
+  }
+
+  @override
+  void dispose() {
+    _customController.dispose();
+    super.dispose();
+  }
+
+  void _submitCustom() {
+    final sanitized =
+        AILanguageResolver.sanitizeResponseLanguage(_customController.text);
+    Navigator.of(context).pop(sanitized ?? '');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    final current =
+        AILanguageResolver.sanitizeResponseLanguage(widget.initialValue);
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + bottomInset),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.78,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  l10n.aiResponseLanguage,
+                  style: theme.textTheme.titleMedium,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  l10n.aiResponseLanguageSheetDesc,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                ListTile(
+                  key: const ValueKey('ai_response_language_option_auto'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l10n.aiResponseLanguageAuto),
+                  subtitle: Text(l10n.aiResponseLanguageAutoDesc),
+                  trailing: current == null
+                      ? Icon(Icons.check, color: theme.colorScheme.primary)
+                      : null,
+                  onTap: () => Navigator.of(context).pop(''),
+                ),
+                const Divider(height: 1),
+                for (final code in AILanguageResolver.presetCodes)
+                  ListTile(
+                    key: ValueKey('ai_response_language_option_$code'),
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(AILanguageResolver.displayLabel(code)),
+                    trailing: current == code
+                        ? Icon(Icons.check, color: theme.colorScheme.primary)
+                        : null,
+                    onTap: () => Navigator.of(context).pop(code),
+                  ),
+                const Divider(height: 1),
+                const SizedBox(height: 12),
+                Text(
+                  l10n.aiResponseLanguageCustom,
+                  style: theme.textTheme.titleSmall,
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        key:
+                            const ValueKey('ai_response_language_custom_field'),
+                        controller: _customController,
+                        maxLength: AILanguageResolver.maxCustomLanguageLength,
+                        textInputAction: TextInputAction.done,
+                        onSubmitted: (_) => _submitCustom(),
+                        decoration: InputDecoration(
+                          hintText: l10n.aiResponseLanguageCustomHint,
+                          border: const OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      key: const ValueKey('ai_response_language_custom_save'),
+                      onPressed: _submitCustom,
+                      child: Text(l10n.save),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

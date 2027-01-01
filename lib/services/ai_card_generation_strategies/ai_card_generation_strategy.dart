@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 import '../../models/ai_task.dart';
 import '../../models/generated_card.dart';
 import '../../models/quote_model.dart';
+import '../../utils/ai_language_resolver.dart';
 import '../../utils/app_logger.dart';
 import '../../utils/string_utils.dart';
 import '../ai_service.dart';
@@ -60,26 +61,23 @@ class AiCardGenerationStrategy implements CardGenerationStrategy {
       formattedDate: formattedDate,
     );
 
-    // 1.1 根据用户语言设置追加语言统一指令
-    String langDirective;
-    switch (languageCode) {
-      case 'zh':
-        langDirective =
-            '使用全中文作为所有底部元数据（日期、天气、时间段等），不要出现英文单词（例如用"雨""晨间""夜晚"而不是 rain/Morning）。如果某项信息缺失可以省略，不要编造。';
-        break;
-      case 'ja':
-        langDirective =
-            'Use Japanese for all footer metadata (date, weather, period). Do not mix English. If some info is missing, omit it.';
-        break;
-      case 'fr':
-        langDirective =
-            'Use French for all footer metadata (date, weather, period). Do not mix English. If some info is missing, omit it.';
-        break;
-      case 'en':
-      default:
-        langDirective =
-            'Use English for all footer metadata (date, weather, period). Do not mix Chinese. If some info is missing, omit it.';
-        break;
+    // 1.1 根据四层 AI 回复语言策略生成底部元数据语言约束（支持自定义语言与小语种笔记）
+    final resolvedLang = AILanguageResolver.resolve(
+      aiResponseLanguage: _settingsService.aiResponseLanguage,
+      appLocaleCode: _settingsService.localeCode,
+    );
+    final String langDirective;
+    if (resolvedLang.isExplicit) {
+      langDirective =
+          'Use ${resolvedLang.effectivePromptLabel} for all footer metadata (date, weather, period). '
+          'Do not mix unrelated languages. Keep the note body text verbatim in its original language. '
+          'If some info is missing, omit it.';
+    } else {
+      langDirective =
+          'Use the same language as the note content for all footer metadata (date, weather, period). '
+          'If the note language is unclear, use ${resolvedLang.fallbackPromptLabel}. '
+          'Do not mix unrelated languages. Keep the note body text verbatim in its original language. '
+          'If some info is missing, omit it.';
     }
 
     prompt = '$prompt\n\n### 语言 / Language Constraint\n$langDirective';

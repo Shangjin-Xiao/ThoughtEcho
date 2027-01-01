@@ -184,10 +184,13 @@ extension _ThoughterSession on _ThoughterPageState {
   ///
   /// 这一轮没人按发送键，用户还没机会表态。抢在提示前跑，用户在提示里点
   /// 「先不要记」就已经晚了——记忆在这一轮已经读写完了。
-  Future<void> _sendInitialQuestion(String question) async {
+  Future<void> _sendInitialQuestion(
+    String question, {
+    ThoughterNoteAction? noteAction,
+  }) async {
     await _entryNoticesDone;
     if (!mounted) return;
-    await _handleSubmitted(question);
+    await _handleSubmitted(question, noteAction: noteAction);
   }
 
   Future<void> _initServicesAndLoad() async {
@@ -257,7 +260,12 @@ extension _ThoughterSession on _ThoughterPageState {
       }
 
       if (widget.initialQuestion?.trim().isNotEmpty == true) {
-        unawaited(_sendInitialQuestion(widget.initialQuestion!.trim()));
+        unawaited(
+          _sendInitialQuestion(
+            widget.initialQuestion!.trim(),
+            noteAction: widget.initialNoteAction,
+          ),
+        );
       }
 
       _onAgentServiceChanged();
@@ -842,10 +850,17 @@ extension _ThoughterSession on _ThoughterPageState {
 
   void _generateAITitle(
     String sessionId,
-    String firstUserMessage,
-  ) {
+    String firstUserMessage, {
+    ThoughterNoteAction? noteAction,
+  }) {
+    final boundNoteContent = _hasBoundNote ? widget.quote!.content : null;
     _aiService
-        .generateSessionTitle(firstUserMessage, task: AITask.sessionTitle)
+        .generateSessionTitle(
+      firstUserMessage,
+      task: AITask.sessionTitle,
+      boundNoteSnippet: boundNoteContent,
+      preferBoundNoteLanguage: noteAction != null && boundNoteContent != null,
+    )
         .then((title) async {
       if (title.isNotEmpty && title != 'Chat') {
         await _chatSessionService.updateSessionTitle(

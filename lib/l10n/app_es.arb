@@ -241,5 +241,12 @@
   "releaseV420MultiselectLede": "Mantén pulsada cualquier nota para activar la selección unificada y editar etiquetas, copiar, exportar o eliminar en grupo.",
   "releaseV420AiRoutingTitle": "Modelos de IA por tarea",
   "releaseV420AiRoutingLede": "En Ajustes de IA puedes alternar entre reparto básico o por función para combinar modelos principales y ligeros.",
-  "plainTextEditClearsRichFormatWarning": "Editar el texto aquí borrará el formato enriquecido y los elementos incrustados. Cambia al editor de pantalla completa para conservarlos."
+  "plainTextEditClearsRichFormatWarning": "Editar el texto aquí borrará el formato enriquecido y los elementos incrustados. Cambia al editor de pantalla completa para conservarlos.",
+  "aiResponseLanguage": "Idioma de respuesta de la IA",
+  "aiResponseLanguageAuto": "Automático (recomendado)",
+  "aiResponseLanguageAutoDesc": "Se adapta automáticamente a tus notas originales o al idioma del dispositivo",
+  "aiResponseLanguageSheetDesc": "Define el idioma para la inspiración diaria, los análisis periódicos y las tarjetas de IA. El chat de Thoughter sigue el idioma que escribas.",
+  "aiResponseLanguageCustom": "Idioma personalizado",
+  "aiResponseLanguageCustomHint": "p. ej., Čeština, Polski, Català",
+  "aiResponseLanguageSaved": "Idioma de respuesta de la IA establecido en {language}"
 }

@@ -34,6 +34,8 @@ class _FakeAIService extends Fake implements AIService {
     String? temperature,
     String? historicalInsights,
     Future<String?>? historicalInsightsFuture,
+    List<String>? recentOriginalNotes,
+    Future<List<String>>? recentOriginalNotesFuture,
   }) {
     return stream;
   }

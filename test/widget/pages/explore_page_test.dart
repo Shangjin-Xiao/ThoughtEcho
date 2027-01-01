@@ -134,8 +134,31 @@ class _ReportSettingsService extends ChangeNotifier implements SettingsService {
   @override
   MultiAISettings get multiAISettings => const MultiAISettings();
 
+  String? _aiResponseLanguage;
+
   @override
   String get localeCode => 'zh';
+
+  @override
+  String? get aiResponseLanguage => _aiResponseLanguage;
+
+  @override
+  Future<void> setAiResponseLanguage(String? language) async {
+    _aiResponseLanguage = language;
+    notifyListeners();
+  }
+
+  @override
+  String get userNickname => '';
+
+  @override
+  String? get defaultAuthor => null;
+
+  @override
+  String? get defaultSource => null;
+
+  @override
+  Set<String> get userAliases => const <String>{};
 
   @override
   bool get showExactTime => false;
@@ -258,6 +281,7 @@ class _ControllableEmptyPeriodAIService extends AIService {
   _ControllableEmptyPeriodAIService({required super.settingsService});
 
   int emptyInsightCalls = 0;
+  String? lastLanguageSample;
   final Map<String, StreamController<String>> controllersByProviderId = {};
 
   @override
@@ -268,8 +292,10 @@ class _ControllableEmptyPeriodAIService extends AIService {
     DateTime? rangeEnd,
     int? daysSinceLastNote,
     bool everWroteAnything = false,
+    String? languageSample,
   }) {
     emptyInsightCalls++;
+    lastLanguageSample = languageSample;
     final active = settingsService.multiAISettings.resolveProviderForTask(
       AITask.periodicInsight,
     );
@@ -901,7 +927,8 @@ void main() {
       expect(find.textContaining('来自 网关A 的周期洞察 #1'), findsOneWidget);
       expect(
         insights.recordedSignatures.last,
-        endsWith('_p_gateway_a:gpt-4o-mini@https://gateway-a.example/v1'),
+        endsWith(
+            '_p_gateway_a:gpt-4o-mini@https://gateway-a.example/v1_auto:zh'),
       );
 
       // Unrelated SettingsService notifications do not trigger insight regeneration or DB reload
@@ -924,7 +951,8 @@ void main() {
       expect(find.textContaining('来自 网关B 的周期洞察 #2'), findsOneWidget);
       expect(
         insights.recordedSignatures.last,
-        endsWith('_p_gateway_b:gpt-4o-mini@https://gateway-b.example/v1'),
+        endsWith(
+            '_p_gateway_b:gpt-4o-mini@https://gateway-b.example/v1_auto:zh'),
       );
 
       // Switching back to gatewayA while mounted hits gatewayA's cached signature without making a 3rd AI request
@@ -1023,7 +1051,8 @@ void main() {
       expect(find.textContaining('来自 网关A 的周期洞察 #2'), findsOneWidget);
       expect(
         insights.recordedSignatures.last,
-        endsWith('_p_gateway_a:gpt-4o-mini@https://gateway-a-v2.example/v1'),
+        endsWith(
+            '_p_gateway_a:gpt-4o-mini@https://gateway-a-v2.example/v1_auto:zh'),
       );
     },
   );
@@ -1933,6 +1962,103 @@ void main() {
 
     expect(readyCalls, greaterThanOrEqualTo(1));
   });
+
+  testWidgets('切换 AI 回复语言会触发周期洞察重新生成，且空周期仅传原创语言样本', (tester) async {
+    final multi = MultiAISettings(
+      providers: const [
+        AIProviderSettings(
+          id: 'p_insight',
+          name: 'InsightProvider',
+          apiUrl: 'https://api.example.com/v1',
+          model: 'test-model',
+          apiKey: 'sk-test',
+        ),
+      ],
+      currentProviderId: 'p_insight',
+    );
+    final settings = _AiSignatureSettingsService(
+      multi,
+      reportInsightsUseAI: true,
+    );
+    final db = _EmptyWithHistoryDatabaseService([
+      Quote(
+        id: 'ex1',
+        content: 'The unexamined life is not worth living.',
+        date:
+            DateTime.now().subtract(const Duration(days: 20)).toIso8601String(),
+        sourceAuthor: 'Socrates',
+      ),
+      Quote(
+        id: 'orig1',
+        content: 'Minulý měsíc jsem psal česky o procházkách.',
+        date:
+            DateTime.now().subtract(const Duration(days: 21)).toIso8601String(),
+      ),
+    ]);
+    final ai = _ControllableEmptyPeriodAIService(settingsService: settings);
+    final insightHistory =
+        _RecordingInsightHistoryService(settingsService: settings);
+    final chatSessions = _FakeChatSessionService(const []);
+    final smartPush = _RecordingSmartPushService(db);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<SettingsService>.value(value: settings),
+          ChangeNotifierProvider<DatabaseService>.value(value: db),
+          ChangeNotifierProvider<AIService>.value(value: ai),
+          ChangeNotifierProvider<InsightHistoryService>.value(
+            value: insightHistory,
+          ),
+          ChangeNotifierProvider<ChatSessionService>.value(value: chatSessions),
+          ChangeNotifierProvider<SmartPushService>.value(value: smartPush),
+        ],
+        child: const MaterialApp(
+          locale: Locale('en'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ExplorePage(isActive: true),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(ai.emptyInsightCalls, 1);
+    expect(ai.lastLanguageSample, contains('Minulý měsíc'));
+    expect(ai.lastLanguageSample, isNot(contains('Socrates')));
+
+    // 切换自定义 AI 回复语言后，周期洞察配置签名变化并触发重新生成
+    await settings.setAiResponseLanguage('Čeština');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(ai.emptyInsightCalls, 2);
+  });
+}
+
+class _EmptyWithHistoryDatabaseService extends _EmptyPeriodDatabaseService {
+  _EmptyWithHistoryDatabaseService(this._historyQuotes);
+
+  final List<Quote> _historyQuotes;
+
+  @override
+  Future<List<Quote>> getUserQuotes({
+    List<String>? tagIds,
+    String? categoryId,
+    int offset = 0,
+    int limit = 10,
+    String orderBy = 'date DESC',
+    String? searchQuery,
+    List<String>? selectedWeathers,
+    List<String>? selectedDayPeriods,
+    bool excludeHiddenNotes = true,
+    String? dateStart,
+    String? dateEnd,
+    bool includeDeleted = false,
+    bool includeExtAttributes = false,
+  }) async =>
+      _historyQuotes.take(limit).toList();
 }
 
 class _FailingPeriodDatabaseService extends DatabaseService {

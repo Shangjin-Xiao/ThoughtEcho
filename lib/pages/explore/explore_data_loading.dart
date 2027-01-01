@@ -236,6 +236,9 @@ extension _ExploreDataLoading on _ExplorePageState {
     final providerSignature = _periodicInsightProviderSignature(
       settingsService,
     );
+    final languageSignature = _periodicInsightLanguageSignature(
+      settingsService,
+    );
 
     final dataSignature = [
       _selectedPeriod,
@@ -245,6 +248,7 @@ extension _ExploreDataLoading on _ExplorePageState {
       snapshot.contentFingerprint,
       'p${AIPromptManager.reportInsightPromptVersion}',
       providerSignature,
+      languageSignature,
     ].join('_');
 
     // 最常用标签（根据tagIds统计，然后映射为名称）
@@ -558,14 +562,26 @@ extension _ExploreDataLoading on _ExplorePageState {
     // 一个更早的空周期时，最近那条可能在它之后，那时说"距上次 N 天"是错的。
     DateTime? lastNoteDate;
     var everWroteAnything = false;
+    String? languageSample;
     _isEmptyInsightLookupInFlight = true;
     try {
+      final settings = context.read<SettingsService>();
       final recent = await context.read<DatabaseService>().getUserQuotes(
-            limit: 1,
+            limit: 10,
           );
       if (recent.isNotEmpty) {
         everWroteAnything = true;
         lastNoteDate = DateTime.tryParse(recent.first.date);
+        final snippets = AILanguageResolver.selectRecentOriginalSnippets(
+          recent,
+          userNickname: settings.userNickname,
+          defaultAuthor: settings.defaultAuthor,
+          defaultSource: settings.defaultSource,
+          userAliases: settings.userAliases,
+          maxCount: 1,
+          maxCharsPerSnippet: 80,
+        );
+        languageSample = snippets.isEmpty ? null : snippets.first;
       }
     } catch (e) {
       AppLogger.d('Failed to look up last note for empty insight: $e');
@@ -612,6 +628,7 @@ extension _ExploreDataLoading on _ExplorePageState {
           rangeEnd: range?.end,
           daysSinceLastNote: daysSinceLastNote,
           everWroteAnything: everWroteAnything,
+          languageSample: languageSample,
         )
         .listen(
       (chunk) {

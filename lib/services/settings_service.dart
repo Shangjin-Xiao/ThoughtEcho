@@ -22,6 +22,7 @@ import 'package:thoughtecho/utils/sentry_database_tracing.dart';
 import 'package:thoughtecho/utils/sentry_helper.dart';
 import 'package:thoughtecho/utils/sentry_network_tracing.dart';
 
+import '../utils/ai_language_resolver.dart';
 import '../utils/lww_utils.dart';
 
 import '../services/app_preferences_service.dart';
@@ -987,6 +988,27 @@ class SettingsService extends ChangeNotifier {
       'action': 'select_setting',
       'setting': 'locale',
       'value': localeCode ?? 'system',
+    });
+    notifyListeners();
+  }
+
+  // AI 回复语言设置（null 表示自动匹配）
+  String? get aiResponseLanguage => _appSettings.aiResponseLanguage;
+
+  /// 设置 AI 回复语言；传入 null / 空白 / 'auto' 均切回自动匹配。
+  Future<void> setAiResponseLanguage(String? language) async {
+    final sanitized = AILanguageResolver.sanitizeResponseLanguage(language);
+    if (_appSettings.aiResponseLanguage == sanitized) {
+      return;
+    }
+    _appSettings = sanitized == null
+        ? _appSettings.copyWith(clearAiResponseLanguage: true)
+        : _appSettings.copyWith(aiResponseLanguage: sanitized);
+    await _mmkv.setString(_appSettingsKey, json.encode(_appSettings.toJson()));
+    AptabaseHelper.trackEvent('feature_used', {
+      'action': 'select_setting',
+      'setting': 'ai_response_language',
+      'value': AILanguageResolver.telemetryBucket(sanitized),
     });
     notifyListeners();
   }

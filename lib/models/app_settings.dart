@@ -1,4 +1,5 @@
 import 'anniversary_participation.dart';
+import '../utils/ai_language_resolver.dart';
 
 class AppSettings {
   static const Set<int> allowedTrashRetentionDays = {7, 30, 90};
@@ -45,6 +46,7 @@ class AppSettings {
   final bool showFavoriteButton; // 新增：是否显示心形按钮
   final bool useLocalQuotesOnly; // 新增：仅使用本地笔记作为一言，不请求API
   final String? localeCode; // 新增：语言代码，null 表示跟随系统
+  final String? aiResponseLanguage; // AI 回复语言（null 表示自动匹配）
   final bool showExactTime; // 新增：是否在笔记中显示精确时间（时:分）
   final bool showNoteEditTime; // 新增：是否显示笔记编辑时间
   final bool enableHiddenNotes; // 新增：是否启用隐藏笔记功能
@@ -110,6 +112,7 @@ class AppSettings {
     this.showFavoriteButton = true, // 默认显示心形按钮
     this.useLocalQuotesOnly = false, // 默认允许请求一言API
     this.localeCode, // 默认跟随系统
+    this.aiResponseLanguage, // 默认自动匹配
     this.showExactTime = false, // 默认不显示精确时间
     this.showNoteEditTime = false, // 默认不显示笔记编辑时间
     this.enableHiddenNotes = false, // 默认不启用隐藏笔记功能
@@ -178,6 +181,7 @@ class AppSettings {
       'showFavoriteButton': showFavoriteButton,
       'useLocalQuotesOnly': useLocalQuotesOnly,
       'localeCode': localeCode,
+      'aiResponseLanguage': aiResponseLanguage,
       'showExactTime': showExactTime,
       'showNoteEditTime': showNoteEditTime,
       'enableHiddenNotes': enableHiddenNotes,
@@ -306,6 +310,9 @@ class AppSettings {
       showFavoriteButton: map['showFavoriteButton'] ?? true,
       useLocalQuotesOnly: map['useLocalQuotesOnly'] ?? false,
       localeCode: map['localeCode'] as String?,
+      aiResponseLanguage: AILanguageResolver.sanitizeResponseLanguage(
+        map['aiResponseLanguage'] as String?,
+      ),
       showExactTime: map['showExactTime'] ?? false,
       showNoteEditTime: map['showNoteEditTime'] ?? false,
       enableHiddenNotes: map['enableHiddenNotes'] ?? false,
@@ -359,6 +366,7 @@ class AppSettings {
         showFavoriteButton: true,
         useLocalQuotesOnly: false,
         localeCode: null, // 默认跟随系统
+        aiResponseLanguage: null, // 默认自动匹配
         showExactTime: false, // 默认不显示精确时间
         showNoteEditTime: false, // 默认不显示笔记编辑时间
         enableHiddenNotes: false, // 默认不启用隐藏笔记功能
@@ -408,6 +416,8 @@ class AppSettings {
     bool? useLocalQuotesOnly,
     String? localeCode,
     bool clearLocale = false, // 新增：是否清除 localeCode（设置为跟随系统）
+    String? aiResponseLanguage,
+    bool clearAiResponseLanguage = false,
     bool? showExactTime,
     bool? showNoteEditTime,
     bool? enableHiddenNotes,
@@ -461,6 +471,9 @@ class AppSettings {
       showFavoriteButton: showFavoriteButton ?? this.showFavoriteButton,
       useLocalQuotesOnly: useLocalQuotesOnly ?? this.useLocalQuotesOnly,
       localeCode: clearLocale ? null : (localeCode ?? this.localeCode),
+      aiResponseLanguage: clearAiResponseLanguage
+          ? null
+          : (aiResponseLanguage ?? this.aiResponseLanguage),
       showExactTime: showExactTime ?? this.showExactTime,
       showNoteEditTime: showNoteEditTime ?? this.showNoteEditTime,
       enableHiddenNotes: enableHiddenNotes ?? this.enableHiddenNotes,
@@ -542,6 +555,7 @@ class AppSettings {
         other.showFavoriteButton == showFavoriteButton &&
         other.useLocalQuotesOnly == useLocalQuotesOnly &&
         other.localeCode == localeCode &&
+        other.aiResponseLanguage == aiResponseLanguage &&
         other.showExactTime == showExactTime &&
         other.showNoteEditTime == showNoteEditTime &&
         other.enableHiddenNotes == enableHiddenNotes &&
@@ -592,6 +606,7 @@ class AppSettings {
         showFavoriteButton,
         useLocalQuotesOnly,
         localeCode,
+        aiResponseLanguage,
         showExactTime,
         showNoteEditTime,
         enableHiddenNotes,

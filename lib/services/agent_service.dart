@@ -11,7 +11,11 @@ import '../models/agent_memory.dart';
 import '../models/ai_message_content.dart';
 import '../models/ai_model_metadata.dart';
 import '../models/ai_provider_settings.dart';
+import 'dart:ui' show Locale;
+
 import '../models/ai_task.dart';
+import '../models/thoughter_entry.dart';
+import '../utils/ai_language_resolver.dart';
 import '../models/chat_message.dart' as app_chat;
 import '../models/multi_ai_settings.dart';
 import '../models/note_proposal_artifact.dart';
@@ -417,6 +421,7 @@ class AgentService extends ChangeNotifier {
     required String userMessage,
     List<app_chat.ChatMessage>? history,
     AgentNoteContext? noteContext,
+    ThoughterNoteAction? noteAction,
   }) async {
     if (_activeRunId != null) {
       if (!_stopRequested) {
@@ -449,6 +454,7 @@ class AgentService extends ChangeNotifier {
             history?.isNotEmpty == true ? history!.last.timestamp : null,
         memoryEnabled: memoryEnabled,
         webAccessEnabled: webAccessEnabled,
+        noteAction: noteAction,
       );
       // 画像层在整轮开始时取一次快照：轮内 remember 的写入下一轮才生效，
       // 免得同一次对话里前后两半看到的画像不一致。
@@ -2008,17 +2014,37 @@ class AgentService extends ChangeNotifier {
     DateTime? lastHistoryAt,
     bool memoryEnabled = false,
     bool? webAccessEnabled,
+    ThoughterNoteAction? noteAction,
+    Locale? systemLocaleOverride,
   }) {
-    final localeCode = _settingsService.localeCode?.trim().toLowerCase();
-    final languageGuidance = switch (localeCode) {
-      String code when code.startsWith('en') =>
-        '应用语言为 English。优先跟随用户本轮使用的语言；语言不明确时使用 English。',
-      String code when code.startsWith('zh') =>
-        '应用语言为中文。优先跟随用户本轮使用的语言；语言不明确时使用中文。',
-      String code when code.isNotEmpty =>
-        '应用语言代码为 $code。优先跟随用户本轮使用的语言；语言不明确时使用该应用语言。',
-      _ => '应用语言跟随系统。优先跟随用户本轮使用的语言；语言不明确时使用中文。',
-    };
+    final resolvedLang = AILanguageResolver.resolve(
+      aiResponseLanguage: _settingsService.aiResponseLanguage,
+      appLocaleCode: _settingsService.localeCode,
+      systemLocaleOverride: systemLocaleOverride,
+    );
+    final String languageGuidance;
+    if (noteAction == ThoughterNoteAction.polish ||
+        noteAction == ThoughterNoteAction.continueWriting) {
+      languageGuidance =
+          '本轮是针对绑定笔记的「润色 / 续写」任务：润色或续写后的正文必须严格保持绑定笔记正文原本的语言（绝不擅自翻译成其他语言）。'
+          '简短说明可跟随笔记语言${resolvedLang.isExplicit ? '或用户偏好的回复语言（${resolvedLang.effectivePromptLabel}）' : ''}。';
+    } else if (noteAction == ThoughterNoteAction.deepAnalysis ||
+        noteAction == ThoughterNoteAction.sourceAnalysis) {
+      if (resolvedLang.isExplicit) {
+        languageGuidance =
+            '本轮是编辑器快捷触发的笔记分析任务。用户已显式设定 AI 回复语言为 ${resolvedLang.effectivePromptLabel}，'
+            '请严格使用 ${resolvedLang.effectivePromptLabel} 回复，忽略快捷按钮触发文本的界面语言。';
+      } else {
+        languageGuidance = '本轮是编辑器快捷触发的笔记分析任务（按钮自动发出的请求文本仅代表界面语言）。'
+            '请忽略触发指令本身的界面语言，优先使用绑定笔记正文所使用的语言回复；若笔记正文无明确自然语言，再回退至 ${resolvedLang.fallbackPromptLabel}。';
+      }
+    } else if (resolvedLang.isExplicit) {
+      languageGuidance = '优先跟随用户本轮输入的语言回复；若用户本轮输入无明确自然语言（例如仅发送链接、标点或符号），'
+          '请使用用户设定的 AI 回复语言：${resolvedLang.effectivePromptLabel}。';
+    } else {
+      languageGuidance =
+          '优先跟随用户本轮输入的语言回复；若用户本轮输入无明确自然语言，请回退至 ${resolvedLang.fallbackPromptLabel}。';
+    }
 
     final now = DateTime.now();
     final nowDescription = describeNow(now);

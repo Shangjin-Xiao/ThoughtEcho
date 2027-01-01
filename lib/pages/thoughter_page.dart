@@ -49,6 +49,7 @@ import '../services/database_service.dart';
 import '../services/location_service.dart';
 import '../services/settings_service.dart';
 import '../services/weather_service.dart';
+import '../utils/ai_language_resolver.dart';
 import '../utils/ai_smart_result_utils.dart';
 import '../utils/ai_request_helper.dart';
 import '../utils/agent_history_builder.dart';
@@ -84,6 +85,7 @@ part 'thoughter/thoughter_ui.dart';
 class ThoughterPage extends StatefulWidget {
   final Quote? quote;
   final String? initialQuestion;
+  final ThoughterNoteAction? initialNoteAction;
   final ChatSession? session;
   final ThoughterEntrySource? entrySource;
   final String? exploreGuideSummary;
@@ -113,6 +115,7 @@ class ThoughterPage extends StatefulWidget {
     super.key,
     this.quote,
     this.initialQuestion,
+    this.initialNoteAction,
     this.session,
     this.entrySource,
     this.exploreGuideSummary,

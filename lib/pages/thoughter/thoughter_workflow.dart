@@ -1,7 +1,10 @@
 part of '../thoughter_page.dart';
 
 extension _ThoughterWorkflow on _ThoughterPageState {
-  Future<void> _handleSubmitted(String text) async {
+  Future<void> _handleSubmitted(
+    String text, {
+    ThoughterNoteAction? noteAction,
+  }) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty || _isLoading) return;
 
@@ -57,11 +60,15 @@ extension _ThoughterWorkflow on _ThoughterPageState {
       return;
     }
     if (shouldGenerateTitle) {
-      _generateAITitle(persistedSessionId, trimmed);
+      _generateAITitle(
+        persistedSessionId,
+        trimmed,
+        noteAction: noteAction,
+      );
     }
 
     _agentStatusDismissTimer?.cancel();
-    await _askAgent(trimmed);
+    await _askAgent(trimmed, noteAction: noteAction);
   }
 
   void _rollbackUnsavedSubmittedMessage(
@@ -222,11 +229,22 @@ extension _ThoughterWorkflow on _ThoughterPageState {
     // 一个更早的空周期时，最近那条可能在它之后，说"距上次 N 天"就是错的。
     DateTime? lastNoteDate;
     var everWroteAnything = false;
+    String? languageSample;
     try {
-      final recent = await databaseService.getUserQuotes(limit: 1);
+      final recent = await databaseService.getUserQuotes(limit: 10);
       if (recent.isNotEmpty) {
         everWroteAnything = true;
         lastNoteDate = DateTime.tryParse(recent.first.date);
+        final snippets = AILanguageResolver.selectRecentOriginalSnippets(
+          recent,
+          userNickname: _settingsService.userNickname,
+          defaultAuthor: _settingsService.defaultAuthor,
+          defaultSource: _settingsService.defaultSource,
+          userAliases: _settingsService.userAliases,
+          maxCount: 1,
+          maxCharsPerSnippet: 80,
+        );
+        languageSample = snippets.isEmpty ? null : snippets.first;
       }
     } catch (e) {
       AppLogger.d('Failed to look up last note for empty insight: $e');
@@ -251,6 +269,7 @@ extension _ThoughterWorkflow on _ThoughterPageState {
         rangeEnd: range?.end,
         daysSinceLastNote: daysSinceLastNote,
         everWroteAnything: everWroteAnything,
+        languageSample: languageSample,
       ),
     );
   }

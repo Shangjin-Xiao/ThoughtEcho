@@ -24,8 +24,13 @@ class _FakeSettingsService extends ChangeNotifier implements SettingsService {
   final String? appLocaleCode;
   final MultiAISettings? _multiSettings;
 
+  String? customAiResponseLanguage;
+
   @override
   String? get localeCode => appLocaleCode;
+
+  @override
+  String? get aiResponseLanguage => customAiResponseLanguage;
 
   @override
   MultiAISettings get multiAISettings =>
@@ -299,7 +304,7 @@ void main() {
 
         final systemPrompt = _chatMessageText(capturedMessages.first);
         expect(systemPrompt, contains('无需工具即可可靠回答时，直接回答'));
-        expect(systemPrompt, contains('应用语言为 English'));
+        expect(systemPrompt, contains('请回退至 English'));
         expect(systemPrompt, isNot(contains('"properties"')));
         expect(capturedTools, hasLength(1));
       },

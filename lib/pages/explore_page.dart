@@ -26,6 +26,7 @@ import '../utils/app_tracer.dart';
 import '../utils/time_utils.dart';
 import '../utils/icon_utils.dart';
 import '../utils/ai_prompt_manager.dart';
+import '../utils/ai_language_resolver.dart';
 import '../utils/ai_request_helper.dart';
 import '../utils/report_period_labels.dart';
 import '../utils/report_period_utils.dart';
@@ -227,12 +228,19 @@ class _ExplorePageState extends State<ExplorePage> {
     return '${provider.id}:${provider.model}@$normalizedEndpoint';
   }
 
+  String _periodicInsightLanguageSignature(SettingsService settings) {
+    return AILanguageResolver.cacheSignatureKey(
+      aiResponseLanguage: settings.aiResponseLanguage,
+      appLocaleCode: settings.localeCode,
+    );
+  }
+
   String _buildPeriodicInsightConfigKey(SettingsService settings) {
     final provider = settings.multiAISettings.resolveProviderForTask(
       AITask.periodicInsight,
     );
     final enabledFlag = provider == null ? '-' : '${provider.isEnabled}';
-    return '${settings.reportInsightsUseAI}_${enabledFlag}_${_periodicInsightProviderSignature(settings)}';
+    return '${settings.reportInsightsUseAI}_${enabledFlag}_${_periodicInsightProviderSignature(settings)}_${_periodicInsightLanguageSignature(settings)}';
   }
 
   bool _computeIsPageVisible() {

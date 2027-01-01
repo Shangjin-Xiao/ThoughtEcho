@@ -19,25 +19,37 @@ extension _NoteEditorAIFeatures on _NoteFullEditorPageState {
   // 分析来源 → 跳转 Thoughter
   Future<void> _analyzeSource() async {
     final l10n = AppLocalizations.of(context);
-    await _openAiAssistant(l10n.aiPromptSourceAnalysis);
+    await _openAiAssistant(
+      l10n.aiPromptSourceAnalysis,
+      noteAction: ThoughterNoteAction.sourceAnalysis,
+    );
   }
 
   // 润色文本 → 跳转 Thoughter
   Future<void> _polishText() async {
     final l10n = AppLocalizations.of(context);
-    await _openAiAssistant(l10n.aiPromptPolish);
+    await _openAiAssistant(
+      l10n.aiPromptPolish,
+      noteAction: ThoughterNoteAction.polish,
+    );
   }
 
   // 续写文本 → 跳转 Thoughter
   Future<void> _continueText() async {
     final l10n = AppLocalizations.of(context);
-    await _openAiAssistant(l10n.aiPromptContinue);
+    await _openAiAssistant(
+      l10n.aiPromptContinue,
+      noteAction: ThoughterNoteAction.continueWriting,
+    );
   }
 
   // 深度分析 → 跳转 Thoughter
   Future<void> _analyzeContent() async {
     final l10n = AppLocalizations.of(context);
-    await _openAiAssistant(l10n.aiPromptDeepAnalysis);
+    await _openAiAssistant(
+      l10n.aiPromptDeepAnalysis,
+      noteAction: ThoughterNoteAction.deepAnalysis,
+    );
   }
 
   // 问笔记功能 → 跳转 Thoughter（无初始提示）
@@ -46,7 +58,10 @@ extension _NoteEditorAIFeatures on _NoteFullEditorPageState {
   }
 
   /// 统一入口：保存未提交更改后跳转 Thoughter，并关闭编辑器。
-  Future<void> _openAiAssistant(String? initialQuestion) async {
+  Future<void> _openAiAssistant(
+    String? initialQuestion, {
+    ThoughterNoteAction? noteAction,
+  }) async {
     if (_mediaState.isSaving) return;
     if (widget.initialQuote?.id != null) {
       final hydrated = await _awaitFullQuoteHydration();
@@ -127,6 +142,7 @@ extension _NoteEditorAIFeatures on _NoteFullEditorPageState {
           entrySource: ThoughterEntrySource.note,
           quote: tempQuote,
           initialQuestion: initialQuestion,
+          initialNoteAction: noteAction,
         ),
       ),
       result: _mediaState.didSaveSuccessfully ? true : null,

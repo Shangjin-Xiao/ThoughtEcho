@@ -8,8 +8,11 @@ import '../../gen_l10n/app_localizations.dart';
 import '../../models/ai_task.dart';
 import '../../models/thoughter_entry.dart';
 import '../../models/weather_data.dart' show WeatherCodeMapper;
+import '../../services/agent_memory_service.dart';
 import '../../services/ai_service.dart';
+import '../../services/database_service.dart';
 import '../../services/insight_history_service.dart';
+import '../../utils/ai_language_resolver.dart';
 import '../../services/location_service.dart';
 import '../../services/settings_service.dart';
 import '../../services/weather_service.dart';
@@ -109,6 +112,8 @@ class HomeDailyPromptPanelState extends State<HomeDailyPromptPanel> {
       final insightHistoryService = context.read<InsightHistoryService>();
       final recentInsightsFuture =
           insightHistoryService.formatRecentInsightsForDailyPrompt();
+      final recentOriginalNotesFuture =
+          _loadRecentOriginalSnippets(settingsService);
 
       final l10n = AppLocalizations.of(context);
       final promptStream = aiService.streamGenerateDailyPrompt(
@@ -119,6 +124,7 @@ class HomeDailyPromptPanelState extends State<HomeDailyPromptPanel> {
             : WeatherCodeMapper.getLocalizedDescription(l10n, weatherKey),
         temperature: temperature,
         historicalInsightsFuture: recentInsightsFuture,
+        recentOriginalNotesFuture: recentOriginalNotesFuture,
       );
 
       if (!mounted) return;
@@ -176,6 +182,52 @@ class HomeDailyPromptPanelState extends State<HomeDailyPromptPanel> {
         temperature: weatherService.temperature,
       );
       logDebug('AI提示获取失败，已使用本地生成的提示');
+    }
+  }
+
+  Future<List<String>> _loadRecentOriginalSnippets(
+    SettingsService settingsService,
+  ) async {
+    DatabaseService? databaseService;
+    try {
+      databaseService = context.read<DatabaseService>();
+    } catch (_) {
+      databaseService = null;
+    }
+    if (databaseService == null) {
+      return const <String>[];
+    }
+
+    AgentMemoryService? memoryService;
+    try {
+      memoryService = context.read<AgentMemoryService>();
+    } catch (_) {
+      memoryService = null;
+    }
+
+    try {
+      final recentQuotes = await databaseService.getUserQuotes(
+        limit: 15,
+        orderBy: 'date DESC',
+      );
+      if (recentQuotes.isEmpty) {
+        return const <String>[];
+      }
+      await memoryService?.ensureIdentityAliasesLoaded(
+        source: 'HomeDailyPromptPanel',
+      );
+      return AILanguageResolver.selectRecentOriginalSnippets(
+        recentQuotes,
+        userNickname: settingsService.userNickname,
+        defaultAuthor: settingsService.defaultAuthor,
+        defaultSource: settingsService.defaultSource,
+        userAliases: settingsService.userAliases,
+        maxCount: 3,
+        maxCharsPerSnippet: 100,
+      );
+    } catch (e) {
+      logDebug('读取今日思考近期原创短摘失败: $e');
+      return const <String>[];
     }
   }
 

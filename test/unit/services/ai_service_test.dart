@@ -10,6 +10,9 @@ import 'package:thoughtecho/utils/aptabase_helper.dart';
 class _FakeSettingsService extends Fake implements SettingsService {
   @override
   String? get localeCode => 'zh';
+
+  @override
+  String? get aiResponseLanguage => null;
   @override
   String get userNickname => '';
   @override

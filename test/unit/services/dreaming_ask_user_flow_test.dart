@@ -93,6 +93,9 @@ class _FlowTestSettingsService extends ChangeNotifier
   String? get localeCode => 'zh';
 
   @override
+  String? get aiResponseLanguage => null;
+
+  @override
   MultiAISettings get multiAISettings => MultiAISettings(
         providers: [provider],
         currentProviderId: provider.id,
