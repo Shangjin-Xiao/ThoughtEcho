@@ -847,5 +847,92 @@ void main() {
         );
       },
     );
+
+    test(
+      'iOS standalone daily quote uses non-excluded local fallback when retry hits 429',
+      () async {
+        const recentQuote = 'iOS七天内已推过的重复一言。';
+        const localFallbackQuote = '二次重试限流后的本地回退短句。';
+        storage.values['smart_push_settings_v2'] = jsonEncode(
+          const SmartPushSettings(
+            enabled: false,
+            dailyQuotePushEnabled: true,
+            dailyQuotePushTime: PushTimeSlot(hour: 8, minute: 0),
+          ).toJson(),
+        );
+        storage.values['smart_push_prescheduled_entries_v1'] = jsonEncode([
+          {
+            'id': 100000021,
+            'epochMs': currentNow
+                .subtract(const Duration(days: 3))
+                .millisecondsSinceEpoch,
+            'isDailyQuote': true,
+            'contentType': 'dailyQuote',
+            'accounted': true,
+            'dailyQuoteData': {
+              'hitokoto': recentQuote,
+              'type': 'i',
+              'provider': 'hitokoto',
+            },
+          },
+        ]);
+        databaseService.localDailyQuoteResult = {
+          'content': localFallbackQuote,
+          'type': 'local',
+          'local_quote_id': '11111111-1111-1111-1111-111111111111',
+          'from_who': '示例作者',
+          'from': '示例笔记',
+        };
+
+        var httpCalls = 0;
+        ApiService.debugIsConnectedOverride = true;
+        ApiService.debugHttpGetOverride = (
+          url, {
+          headers,
+          timeoutSeconds,
+        }) async {
+          httpCalls++;
+          if (httpCalls == 1) {
+            return HttpResponse(
+              jsonEncode({
+                'hitokoto': recentQuote,
+                'from_who': '示例作者',
+                'from': '示例来源',
+                'type': 'i',
+              }),
+              200,
+            );
+          }
+          return HttpResponse('Too Many Requests', 429);
+        };
+
+        final service = SmartPushService(
+          databaseService: databaseService,
+          locationService: LocationService(),
+          mmkvService: storage,
+          notificationsPlugin: notificationsPlugin,
+          isAndroidOverride: false,
+          isIOSOverride: true,
+          timeZoneOverride: 'Etc/GMT-8',
+          canScheduleExactAlarmsOverride: () async => true,
+          registerPreScheduleRenewalOverride: () async {},
+          cancelPreScheduleRenewalOverride: () async {},
+          nowProvider: () => currentNow,
+        );
+        addTearDown(service.dispose);
+        await service.initialize();
+
+        expect(httpCalls, equals(2));
+        expect(notificationsPlugin.scheduledCalls, hasLength(1));
+        expect(
+          notificationsPlugin.scheduledCalls.single.body ?? '',
+          contains(localFallbackQuote),
+        );
+        expect(
+          notificationsPlugin.scheduledCalls.single.body ?? '',
+          isNot(contains(recentQuote)),
+        );
+      },
+    );
   });
 }

@@ -3568,8 +3568,7 @@ extension SmartPushScheduling on SmartPushService {
             timeoutSeconds:
                 SmartPushService._preScheduleOnlineQuoteTimeoutSeconds,
           );
-          if (secondAttempt != null &&
-              SmartPushService._isOnlineDailyQuotePayload(secondAttempt)) {
+          if (secondAttempt != null) {
             data = secondAttempt;
           }
         }
