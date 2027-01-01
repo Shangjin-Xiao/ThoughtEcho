@@ -418,7 +418,9 @@ void main() {
     test(
       'immediate daily quote push skips quote delivered within recent 7 days and fetches a fresh online quote',
       () async {
-        final now = DateTime.now();
+        // 固定白天时间（Etc/GMT-8 10:00，晚于 08:00 每日一言闹钟且无 UTC 跨日偏移），
+        // 避免 UTC 16:00-23:59 期间 saveSettings 预调度今日闹钟提前刷新缓存导致 flaky。
+        final now = localTime(2026, 5, 10, 10, 0);
         currentNow = now;
         final twoDaysAgo = now.subtract(const Duration(days: 2));
         const recentQuote = '前两天刚推过的旧一言。';
@@ -593,7 +595,7 @@ void main() {
     test(
       'immediate daily quote push discards stale recently-delivered online cache and falls back to local quote on 429',
       () async {
-        final now = DateTime.now();
+        final now = localTime(2026, 5, 10, 10, 0);
         currentNow = now;
         const staleOnlineQuote = '两天前已推送过的过期在线缓存。';
         const localFallbackQuote = '限流后应选用的本地回退短句。';
