@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_marker_cluster/flutter_map_marker_cluster.dart';
@@ -46,6 +48,10 @@ class _MapMemoryPageState extends State<MapMemoryPage> {
   static const double _overviewMaxZoom = 14;
 
   static const EdgeInsets _overviewPadding = EdgeInsets.all(48);
+
+  /// 取景框每个方向的最小跨度（度）：零跨度遇上小于 padding 的视口时，
+  /// flutter_map 会算出 NaN 缩放。
+  static const double _minOverviewSpan = 0.005;
 
   final MapController _mapController = MapController();
 
@@ -102,11 +108,7 @@ class _MapMemoryPageState extends State<MapMemoryPage> {
         _points = points;
         _cachedMarkers = markers;
         if (!_hasLoadedOnce && points.isNotEmpty) {
-          _initialCameraFit = CameraFit.coordinates(
-            coordinates: points.map(_toLatLng).toList(growable: false),
-            padding: _overviewPadding,
-            maxZoom: _overviewMaxZoom,
-          );
+          _initialCameraFit = _overviewFit(points);
         }
         if (tags != null) {
           _tagMap = {for (final tag in tags) tag.id: tag};
@@ -163,12 +165,26 @@ class _MapMemoryPageState extends State<MapMemoryPage> {
   /// 回到「看得见全部足迹」的取景。
   void _fitAllPoints() {
     if (_points.isEmpty) return;
-    _mapController.fitCamera(
-      CameraFit.coordinates(
-        coordinates: _points.map(_toLatLng).toList(growable: false),
-        padding: _overviewPadding,
-        maxZoom: _overviewMaxZoom,
+    _mapController.fitCamera(_overviewFit(_points));
+  }
+
+  static CameraFit _overviewFit(List<QuoteMapPoint> points) {
+    final bounds = LatLngBounds.fromPoints(
+      points.map(_toLatLng).toList(growable: false),
+    );
+    final centerLat = (bounds.north + bounds.south) / 2;
+    final centerLon = (bounds.east + bounds.west) / 2;
+    final halfLat = math.max(bounds.north - bounds.south, _minOverviewSpan) / 2;
+    final halfLon = math.max(bounds.east - bounds.west, _minOverviewSpan) / 2;
+    return CameraFit.bounds(
+      bounds: LatLngBounds.unsafe(
+        north: math.min(centerLat + halfLat, 90.0),
+        south: math.max(centerLat - halfLat, -90.0),
+        east: math.min(centerLon + halfLon, 180.0),
+        west: math.max(centerLon - halfLon, -180.0),
       ),
+      padding: _overviewPadding,
+      maxZoom: _overviewMaxZoom,
     );
   }
 

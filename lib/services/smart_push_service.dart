@@ -686,12 +686,6 @@ class SmartPushService extends ChangeNotifier {
   // 今日推送状态追踪（用于优化推送算法）
   // ================================================================
 
-  /// 检查今日是否已有任何推送
-  bool _hasPushedToday() {
-    final today = DateTime.now().toIso8601String().substring(0, 10);
-    return _mmkv.getString(_todayPushedDateKey) == today;
-  }
-
   /// 标记今日已推送
   void _markPushedToday() {
     final today = DateTime.now().toIso8601String().substring(0, 10);

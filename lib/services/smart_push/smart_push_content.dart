@@ -67,7 +67,10 @@ extension SmartPushContentSelection on SmartPushService {
       topCandidate = runSmartPushEngineTopCandidate(engineInput);
     }
 
-    if (topCandidate != null) {
+    final isLowTierFallback = topCandidate != null &&
+        (topCandidate.reason == HomeMemoryReason.randomMemory ||
+            topCandidate.reason == HomeMemoryReason.sameTimeOfDay);
+    if (topCandidate != null && !isLowTierFallback) {
       final title = _buildTitleForScoredCandidate(topCandidate, now);
       AppLogger.w(
         '智能选择：统一引擎选中 ${topCandidate.contentTypeKey} '
@@ -85,11 +88,11 @@ extension SmartPushContentSelection on SmartPushService {
       );
     }
 
-    // 最终兜底：每日一言（今日尚未推送过每日一言时）
+    // 每日一言（优先级 30，低于高价值回忆匹配、高于 randomMemory/sameTimeOfDay 兜底，每日最多 1 次）
     if (!_hasDailyQuotePushedTodayInSmartPush()) {
       AppLogger.w(
-        '智能选择：所有候选均已排除或无符合条件笔记 '
-        '(总笔记数: ${allNotes.length})，回退到每日一言',
+        '智能选择：无高价值回忆命中 '
+        '(总笔记数: ${allNotes.length})，优先尝试每日一言',
       );
       final resolvedDaily = await _fetchDailyQuoteResolved();
       if (resolvedDaily != null) {
@@ -103,6 +106,23 @@ extension SmartPushContentSelection on SmartPushService {
           quoteSourceFingerprint: resolvedDaily.quoteSourceFingerprint,
         );
       }
+    }
+
+    if (topCandidate != null) {
+      final title = _buildTitleForScoredCandidate(topCandidate, now);
+      AppLogger.w(
+        '智能选择：统一引擎兜底选中 ${topCandidate.contentTypeKey} '
+        '(base=${topCandidate.basePriority}, '
+        'rank=${topCandidate.rankScore.toStringAsFixed(1)}, '
+        'gate=${topCandidate.gateScore.toStringAsFixed(1)})',
+      );
+      return _SmartSelectResult(
+        note: topCandidate.quote,
+        title: title,
+        isDailyQuote: false,
+        contentType: topCandidate.contentTypeKey,
+        priority: topCandidate.gateScore,
+      );
     }
 
     return _SmartSelectResult.empty();

@@ -49,6 +49,10 @@ class AddNoteDialog extends StatefulWidget {
   final Map<String, dynamic>? hitokotoData; // 添加一言API返回的完整数据
   final List<NoteTag> tags;
   final FutureOr<void> Function(Quote) onSave; // 关闭后由外层执行保存
+  /// 可选的严格保存回调：返回 true 表示已成功落库、false 表示失败。
+  /// 在需要等待落库结果后再继续流程（如跳转 AI 助手）时优先使用。
+  final Future<bool> Function(Quote)? onSaveWithResult;
+
   /// 预填充的标签 ID 列表
   final List<String>? prefilledTagIds;
 
@@ -74,6 +78,7 @@ class AddNoteDialog extends StatefulWidget {
     this.useAIPrefilledLocationWeather,
     required this.tags,
     required this.onSave,
+    this.onSaveWithResult,
   });
 
   /// 统一的快捷记事 ModalBottomSheet 调起方法。
@@ -93,6 +98,7 @@ class AddNoteDialog extends StatefulWidget {
     bool? useAIPrefilledLocationWeather,
     required List<NoteTag> tags,
     required FutureOr<void> Function(Quote) onSave,
+    Future<bool> Function(Quote)? onSaveWithResult,
   }) {
     return showModalBottomSheet<T>(
       context: context,
@@ -112,6 +118,7 @@ class AddNoteDialog extends StatefulWidget {
         useAIPrefilledLocationWeather: useAIPrefilledLocationWeather,
         tags: tags,
         onSave: onSave,
+        onSaveWithResult: onSaveWithResult,
       ),
     );
   }
@@ -256,19 +263,36 @@ class _AddNoteDialogState extends State<AddNoteDialog>
   // 数据库监听防抖
   Timer? _dbChangeDebounceTimer;
 
-  bool _isSaving = false;
+  final ValueNotifier<bool> _isSavingNotifier = ValueNotifier<bool>(false);
+  bool get _isSaving => _isSavingNotifier.value;
+  set _isSaving(bool value) {
+    if (!mounted || _isSavingNotifier.value == value) return;
+    _isSavingNotifier.value = value;
+  }
+
+  // 单次弹窗生命周期内为新建笔记固定分配一个 ID，确保等待落库失败重试时幂等覆盖而非产生重复笔记。
+  String? _draftNewNoteId;
+
   final ValueNotifier<bool> _isUpdatingLocationNotifier =
       ValueNotifier<bool>(false);
   bool get _isUpdatingLocation => _isUpdatingLocationNotifier.value;
-  set _isUpdatingLocation(bool value) =>
-      _isUpdatingLocationNotifier.value = value;
+  set _isUpdatingLocation(bool value) {
+    if (!mounted || _isUpdatingLocationNotifier.value == value) return;
+    _isUpdatingLocationNotifier.value = value;
+  }
+
   bool _closeRequestInFlight = false; // 未保存确认框只允许在飞一个
   static const int _longContentThreshold = 100;
   late final ValueNotifier<bool> _isLongContentNotifier;
+  late final ValueNotifier<bool> _showRichTextClearWarningNotifier;
   final ValueNotifier<bool> _waitingForFetchNotifier =
       ValueNotifier<bool>(false);
   bool get _waitingForFetch => _waitingForFetchNotifier.value;
-  set _waitingForFetch(bool value) => _waitingForFetchNotifier.value = value;
+  set _waitingForFetch(bool value) {
+    if (!mounted || _waitingForFetchNotifier.value == value) return;
+    _waitingForFetchNotifier.value = value;
+  }
+
   Timer? _autoFocusTimer;
 
   // 自动附加位置/天气：initState 就按偏好确定要抓什么，抓取本身推迟到 UI 稳定后。
@@ -460,6 +484,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     _isLongContentNotifier = ValueNotifier<bool>(
       _contentController.text.length > _longContentThreshold,
     );
+    _showRichTextClearWarningNotifier = ValueNotifier<bool>(false);
     _contentController.addListener(_onContentLengthChanged);
 
     _authorController = TextEditingController(
@@ -819,6 +844,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
         }
         if (!mounted) return;
         _fullInitialQuote = fullQuote;
+        _updateRichTextClearWarning();
         // 如果列表页传递的对象缺少 AI 分析等大字段，这里补全；
         // 若用户已主动删除或修改 AI 分析，则不再用数据库旧值覆盖
         if (!_aiSummaryModified &&
@@ -1035,10 +1061,11 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     if (_isLongContentNotifier.value != isLong) {
       _isLongContentNotifier.value = isLong;
     }
+    _updateRichTextClearWarning();
   }
 
   Future<void> _openFullscreenEditorFromDialog() async {
-    if (!mounted || !context.mounted) return;
+    if (!mounted || !context.mounted || _isSaving || _waitingForFetch) return;
     try {
       // 获取所有标签数据
       final databaseService = Provider.of<DatabaseService>(
@@ -1047,8 +1074,8 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       );
       final allTags = await databaseService.getTags();
 
-      // 修复内存泄露：在异步操作后检查mounted状态
-      if (!mounted || !context.mounted) return;
+      // 修复内存泄露：在异步操作后检查mounted状态与保存锁状态
+      if (!mounted || !context.mounted || _isSaving || _waitingForFetch) return;
 
       // 创建包含当前元数据的临时Quote对象，确保全屏编辑器能继承所有元数据
       final locationService = Provider.of<LocationService>(
@@ -1090,7 +1117,9 @@ class _AddNoteDialogState extends State<AddNoteDialog>
 
       if (widget.initialQuote?.id != null) {
         final hydrated = await _awaitFullQuoteHydration();
-        if (!mounted || !context.mounted) return;
+        if (!mounted || !context.mounted || _isSaving || _waitingForFetch) {
+          return;
+        }
         if (!hydrated) {
           AppSnackBar.warning(
             context,
@@ -1131,12 +1160,12 @@ class _AddNoteDialogState extends State<AddNoteDialog>
         summary: hydratedQuote?.summary,
         categoryId: hydratedQuote?.categoryId,
         editSource: widget.initialQuote?.editSource,
-        deltaContent: widget.initialQuote?.deltaContent,
+        deltaContent: _resolveDeltaContentForSave(hydratedQuote),
         dayPeriod: widget.initialQuote?.dayPeriod,
         extAttributes: hydratedQuote?.extAttributes,
       );
 
-      if (!mounted || !context.mounted) return;
+      if (!mounted || !context.mounted || _isSaving || _waitingForFetch) return;
       final navigator = Navigator.of(context);
       final result = await navigator.push(
         MaterialPageRoute(
@@ -1144,6 +1173,8 @@ class _AddNoteDialogState extends State<AddNoteDialog>
             initialContent: _contentController.text,
             initialQuote: tempQuote, // 传递包含当前元数据的临时Quote对象
             allTags: allTags,
+            draftNewNoteId:
+                widget.initialQuote?.id == null ? _resolveQuoteId() : null,
           ),
         ),
       );
@@ -1896,6 +1927,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
   @override
   void dispose() {
     _isLoadingFullQuoteNotifier.dispose();
+    _isSavingNotifier.dispose();
     _waitingForFetchNotifier.dispose();
     _isUpdatingLocationNotifier.dispose();
     _aiSummaryNotifier.dispose();
@@ -1920,6 +1952,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     _contentFocusNode.removeListener(_onContentFocusChanged);
     _contentController.removeListener(_onContentLengthChanged);
     _isLongContentNotifier.dispose();
+    _showRichTextClearWarningNotifier.dispose();
     _contentController.dispose();
     _authorController.dispose();
     _workController.dispose();
@@ -1971,10 +2004,37 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     return result;
   }
 
+  bool _hasContentChanged() =>
+      _contentController.text.trim() != _initialContent.trim();
+
+  bool _hasOriginalRichTextDelta() {
+    final initialTrimmed = _initialContent.trim();
+    final baseQuote = _fullInitialQuote ?? widget.initialQuote;
+    if (baseQuote?.deltaContent != null &&
+        baseQuote!.deltaContent!.trim().isNotEmpty &&
+        baseQuote.content.trim() == initialTrimmed) {
+      return true;
+    }
+    final initialQuote = widget.initialQuote;
+    if (initialQuote?.deltaContent != null &&
+        initialQuote!.deltaContent!.trim().isNotEmpty &&
+        initialQuote.content.trim() == initialTrimmed) {
+      return true;
+    }
+    return false;
+  }
+
+  void _updateRichTextClearWarning() {
+    final shouldShow = _hasOriginalRichTextDelta() && _hasContentChanged();
+    if (_showRichTextClearWarningNotifier.value != shouldShow) {
+      _showRichTextClearWarningNotifier.value = shouldShow;
+    }
+  }
+
   /// 检查是否有未保存的用户输入内容
   bool _hasUnsavedChanges() {
-    // 检查正文内容是否有变化
-    if (_contentController.text.trim() != _initialContent.trim()) {
+    // 检查正文内容是否有变化（与 _resolveDeltaContentForSave 统一采用去首尾空白口径）
+    if (_hasContentChanged()) {
       return true;
     }
 
@@ -2017,17 +2077,94 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     return locationMissing || weatherMissing;
   }
 
-  /// 保存笔记并退出
-  /// 保存并关闭对话框。返回落库的笔记（含真实 id），失败或未保存时返回 null。
-  Future<Quote?> _saveAndExit() async {
-    if (_isSaving || _waitingForFetch) return null;
+  /// 根据正文一致性决定是否保留原富文本 deltaContent。
+  /// 仅当正文未改（与 `_hasUnsavedChanges` 统一采用去首尾空白口径），且目标引用对象的正文
+  /// 与当前文本框内容一致时保留其 deltaContent；避免正文修改或后台 hydration 拉回不同正文时
+  /// 将不匹配的 deltaContent 配对保存或传入全屏编辑器。
+  String? _resolveDeltaContentForSave(Quote? baseQuote) {
+    if (_hasContentChanged()) {
+      return null;
+    }
+    final currentTrimmed = _contentController.text.trim();
+    if (baseQuote?.deltaContent != null &&
+        baseQuote!.content.trim() == currentTrimmed) {
+      return baseQuote.deltaContent;
+    }
+    final initialQuote = widget.initialQuote;
+    if (initialQuote?.deltaContent != null &&
+        initialQuote!.content.trim() == currentTrimmed) {
+      return initialQuote.deltaContent;
+    }
+    return null;
+  }
 
-    // 如果内容为空，直接返回
-    if (_contentController.text.isEmpty) {
+  String _resolveQuoteId() {
+    final existingId = widget.initialQuote?.id;
+    if (existingId != null && existingId.isNotEmpty) {
+      return existingId;
+    }
+    return _draftNewNoteId ??= const Uuid().v4();
+  }
+
+  void _closeDialogRoute(
+    NavigatorState navigator,
+    ModalRoute<dynamic>? dialogRoute,
+  ) {
+    if (dialogRoute != null) {
+      if (!dialogRoute.isActive) return;
+      if (dialogRoute.isCurrent) {
+        navigator.pop();
+      } else {
+        navigator.removeRoute(dialogRoute);
+      }
+      return;
+    }
+    if (navigator.canPop()) {
+      navigator.pop();
+    }
+  }
+
+  Future<bool> _persistQuoteAndAwait(Quote quote) async {
+    try {
+      final onSaveWithResult = widget.onSaveWithResult;
+      if (onSaveWithResult != null) {
+        return await onSaveWithResult(quote);
+      }
+      await Future<void>.sync(() => widget.onSave(quote));
+      return true;
+    } catch (e, stackTrace) {
+      logError(
+        '保存笔记失败',
+        error: e,
+        stackTrace: stackTrace,
+        source: 'AddNoteDialog',
+      );
+      if (mounted) {
+        AppSnackBar.error(
+          context,
+          AppLocalizations.of(context).saveFailedWithError(e.toString()),
+        );
+      }
+      return false;
+    }
+  }
+
+  /// 保存笔记并退出
+  /// 保存并关闭对话框。返回落库的笔记（含真实 id）以及关闭前弹窗是否仍位于栈顶；
+  /// 失败或未保存时 `quote` 为 null。
+  /// [waitForSave] 为 true 时会等待持久化完成并确认成功后才关闭弹窗并返回。
+  Future<({Quote? quote, bool wasCurrent})> _saveAndExit({
+    bool waitForSave = false,
+  }) async {
+    const failedResult = (quote: null, wasCurrent: false);
+    if (_isSaving || _waitingForFetch) return failedResult;
+
+    // 如果内容为空或仅包含空白字符，直接返回（与保存按钮及 AI 助手入口统一口径）
+    if (_contentController.text.trim().isEmpty) {
       if (mounted) {
         Navigator.pop(context);
       }
-      return null;
+      return failedResult;
     }
 
     // 用户比自动附加更快：先把还没开跑的抓取踢起来，再转圈等它，
@@ -2039,22 +2176,23 @@ class _AddNoteDialogState extends State<AddNoteDialog>
     if (_controller.isFetchingMetadata) {
       if (mounted) _waitingForFetch = true;
       await _waitForMetadata(const Duration(seconds: 5));
-      if (!mounted) return null;
+      if (!mounted) return failedResult;
       // 仍在获取中说明是超时，需要告知用户
       metadataTimedOut = _controller.isFetchingMetadata;
-      if (mounted) _waitingForFetch = false;
+      _isSaving = true;
+      _waitingForFetch = false;
+    } else {
+      _isSaving = true;
     }
 
-    _isSaving = true;
-
     final navigator = Navigator.of(context);
+    final dialogRoute = ModalRoute.of(context);
 
     try {
       if (widget.initialQuote?.id != null) {
         final hydrated = await _awaitFullQuoteHydration();
         if (!mounted) {
-          _isSaving = false;
-          return null;
+          return failedResult;
         }
         if (!hydrated) {
           logDebug('完整笔记详情尚未就绪，中止保存以防覆盖数据库已有字段');
@@ -2063,7 +2201,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
             AppLocalizations.of(context).loadingDataPleaseWait,
           );
           _isSaving = false;
-          return null;
+          return failedResult;
         }
       }
 
@@ -2081,7 +2219,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
           _cachedWeatherService ?? _readServiceOrNull<WeatherService>(context);
 
       final Quote quote = Quote(
-        id: widget.initialQuote?.id ?? const Uuid().v4(),
+        id: _resolveQuoteId(),
         content: _contentController.text,
         date: widget.initialQuote?.date ?? DateTime.now().toIso8601String(),
         aiAnalysis: _aiSummary,
@@ -2138,15 +2276,33 @@ class _AddNoteDialogState extends State<AddNoteDialog>
             : null,
         dayPeriod: widget.initialQuote?.dayPeriod ?? currentDayPeriodKey,
         editSource: widget.initialQuote?.editSource,
-        deltaContent: widget.initialQuote?.deltaContent,
+        deltaContent: _resolveDeltaContentForSave(baseQuote),
         extAttributes: baseQuote?.extAttributes,
       );
 
+      if (waitForSave) {
+        if (mounted) {
+          FocusScope.of(context).unfocus();
+          _waitingForFetch = true;
+        }
+        final saveSucceeded = await _persistQuoteAndAwait(quote);
+        if (!mounted) {
+          return failedResult;
+        }
+        _waitingForFetch = false;
+        if (!saveSucceeded) {
+          _isSaving = false;
+          return failedResult;
+        }
+      }
+
+      var wasCurrent = false;
       if (mounted) {
-        // 在 pop 前取好 messenger 引用（pop 后 context 失效）
+        // 在关闭前取好 messenger 引用及栈顶状态（关闭后 context 与路由状态失效）
         final messenger = ScaffoldMessenger.of(context);
         final l10n = AppLocalizations.of(context);
-        navigator.pop();
+        wasCurrent = dialogRoute?.isCurrent ?? true;
+        _closeDialogRoute(navigator, dialogRoute);
         // 超时不等于没附上：等待期间位置可能已拿到坐标，天气也可能命中
         // WeatherService 已有的数据。只有真的落了空才提示，否则用户会看到
         // 「未能附加」但笔记上明明有天气/位置。
@@ -2159,13 +2315,18 @@ class _AddNoteDialogState extends State<AddNoteDialog>
           );
         }
       }
-      unawaited(Future<void>.sync(() => widget.onSave(quote)));
-      return quote;
+      if (!waitForSave) {
+        unawaited(Future<void>.sync(() => widget.onSave(quote)));
+      }
+      return (quote: quote, wasCurrent: wasCurrent);
     } catch (e) {
       logDebug('创建非全屏笔记保存快照失败: $e');
-      _isSaving = false;
+      if (mounted) {
+        _waitingForFetch = false;
+        _isSaving = false;
+      }
     }
-    return null;
+    return failedResult;
   }
 
   /// AI 入口：与全屏编辑器 `_NoteEditorAIFeatures._openAiAssistant` 同一套流程——
@@ -2175,6 +2336,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
   /// 之前这里传的是空 id，Agent 收到的 note_id 是占位串，既没法改这条笔记，
   /// 又会把「未保存」当成事实汇报给用户。
   Future<void> _openAiAssistant(String? initialQuestion) async {
+    if (_isSaving || _waitingForFetch) return;
     final l10n = AppLocalizations.of(context);
 
     if (_contentController.text.trim().isEmpty) {
@@ -2187,8 +2349,9 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       return;
     }
 
-    // 保存会 pop 掉本对话框，导航器引用要提前取好
+    // 保存会关闭本对话框，导航器与自身路由引用要提前取好
     final navigator = Navigator.of(context);
+    final dialogRoute = ModalRoute.of(context);
     Quote? noteForAgent = _fullInitialQuote ?? widget.initialQuote;
 
     if (_hasUnsavedChanges()) {
@@ -2210,16 +2373,21 @@ class _AddNoteDialogState extends State<AddNoteDialog>
           ],
         ),
       );
-      if (shouldSave != true || !mounted) return;
-      noteForAgent = await _saveAndExit();
-      // 保存失败时 _saveAndExit 已处理提示，这里不再跳转
-      if (noteForAgent == null) return;
-    } else if (navigator.canPop()) {
-      // 没有改动，直接关掉对话框，避免返回后停在过期的编辑态
-      navigator.pop();
+      if (shouldSave != true || !mounted || _isSaving || _waitingForFetch) {
+        return;
+      }
+      final saveResult = await _saveAndExit(waitForSave: true);
+      noteForAgent = saveResult.quote;
+      // 保存失败，或等待落库期间已有新路由压栈覆盖本弹窗时，不再强行 push ThoughterPage
+      if (noteForAgent == null || !saveResult.wasCurrent) return;
+    } else {
+      // 没有改动，直接关掉本对话框自身路由，避免返回后停在过期的编辑态
+      final wasCurrent = dialogRoute?.isCurrent ?? true;
+      _closeDialogRoute(navigator, dialogRoute);
+      if (!wasCurrent) return;
     }
 
-    if (noteForAgent == null) return;
+    if (noteForAgent == null || !navigator.mounted) return;
     await navigator.push(
       MaterialPageRoute(
         builder: (_) => ThoughterPage(
@@ -2270,7 +2438,13 @@ class _AddNoteDialogState extends State<AddNoteDialog>
   Future<void> _handleCloseRequest() async {
     // 确认框弹出前「取消」还点得到，返回键也还进得来。没有这道闸，
     // 连点两下就会叠两个未保存确认框，各自 await 各自的结果。
-    if (!mounted || _closeRequestInFlight || _isUpdatingLocation) return;
+    if (!mounted ||
+        _closeRequestInFlight ||
+        _isUpdatingLocation ||
+        _isSaving ||
+        _waitingForFetch) {
+      return;
+    }
     _closeRequestInFlight = true;
     try {
       // 检查是否有未保存的更改
@@ -2312,395 +2486,504 @@ class _AddNoteDialogState extends State<AddNoteDialog>
       },
       child: KeyboardInsetPadding(
         onInsetBuild: _onKeyboardInsetBuild,
-        child: _buildCachedDialogBody(() => SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(height: 16),
-                  // 内容输入区，带全屏编辑按钮
-                  SizedBox(height: 16),
-                  Stack(
-                    children: [
-                      TextField(
-                        key: const ValueKey('add_note_content_field'),
-                        controller: _contentController,
-                        focusNode: _contentFocusNode,
-                        maxLength: 10000,
-                        maxLengthEnforcement: MaxLengthEnforcement.enforced,
-                        buildCounter: (context,
-                                {required currentLength,
-                                required isFocused,
-                                maxLength}) =>
-                            null,
-                        decoration: InputDecoration(
-                          hintText:
-                              AppLocalizations.of(context).writeYourThoughts,
-                          border: const OutlineInputBorder(),
-                          prefixIcon: Icon(Icons.edit),
-                          contentPadding:
-                              const EdgeInsets.fromLTRB(16, 16, 48, 16),
-                        ),
-                        maxLines: 3,
-                        autofocus: false, // 延迟请求焦点，避免与 BottomSheet 动画竞争
-                      ),
-                      Positioned(
-                        top: 0,
-                        right: 0,
-                        child: ValueListenableBuilder<bool>(
-                          valueListenable: _isLongContentNotifier,
-                          child: Icon(
-                            Icons.fullscreen,
-                            color: theme.colorScheme.primary,
-                          ),
-                          builder: (context, isLongContent, iconChild) {
-                            return Stack(
-                              children: [
-                                // 如果是长文本，添加一个提示小红点
-                                if (isLongContent)
-                                  Positioned(
-                                    right: 0,
-                                    top: 0,
-                                    child: Container(
-                                      key: const ValueKey(
-                                        'add_note_fullscreen_long_text_dot',
-                                      ),
-                                      width: 10,
-                                      height: 10,
-                                      decoration: BoxDecoration(
-                                        color:
-                                            Theme.of(context).colorScheme.error,
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: theme.colorScheme.surface,
-                                          width: 1.5,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                IconButton(
-                                  key: _fullscreenButtonKey,
-                                  tooltip: isLongContent
-                                      ? l10n.fullscreenEditLongTextTip
-                                      : l10n.fullscreenEditTooltip,
-                                  icon: iconChild!,
-                                  onPressed: _openFullscreenEditorFromDialog,
-                                ),
-                              ],
+        child: ListenableBuilder(
+          listenable: Listenable.merge([
+            _isSavingNotifier,
+            _waitingForFetchNotifier,
+          ]),
+          builder: (context, child) {
+            final locked = _isSaving || _waitingForFetch;
+            return AbsorbPointer(
+              absorbing: locked,
+              child: ExcludeFocus(
+                excluding: locked,
+                child: child!,
+              ),
+            );
+          },
+          child: _buildCachedDialogBody(() => SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(height: 16),
+                    // 内容输入区，带全屏编辑按钮
+                    SizedBox(height: 16),
+                    Stack(
+                      children: [
+                        ListenableBuilder(
+                          listenable: Listenable.merge([
+                            _isSavingNotifier,
+                            _waitingForFetchNotifier,
+                          ]),
+                          builder: (context, _) {
+                            final locked = _isSaving || _waitingForFetch;
+                            return TextField(
+                              key: const ValueKey('add_note_content_field'),
+                              controller: _contentController,
+                              focusNode: _contentFocusNode,
+                              readOnly: locked,
+                              maxLength: 10000,
+                              maxLengthEnforcement:
+                                  MaxLengthEnforcement.enforced,
+                              buildCounter: (context,
+                                      {required currentLength,
+                                      required isFocused,
+                                      maxLength}) =>
+                                  null,
+                              decoration: InputDecoration(
+                                hintText: AppLocalizations.of(context)
+                                    .writeYourThoughts,
+                                border: const OutlineInputBorder(),
+                                prefixIcon: Icon(Icons.edit),
+                                contentPadding:
+                                    const EdgeInsets.fromLTRB(16, 16, 48, 16),
+                              ),
+                              maxLines: 3,
+                              autofocus: false, // 延迟请求焦点，避免与 BottomSheet 动画竞争
                             );
                           },
                         ),
-                      ),
-                    ],
-                  ),
-                  SizedBox(height: 16),
-                  // 拆分来源输入为作者和作品
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _authorController,
-                          decoration: InputDecoration(
-                            hintText: AppLocalizations.of(context).authorPerson,
-                            border: const OutlineInputBorder(),
-                            prefixIcon: Icon(Icons.person),
-                          ),
-                          maxLines: 1,
-                        ),
-                      ),
-                      SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: _workController,
-                          decoration: InputDecoration(
-                            hintText: AppLocalizations.of(context).workName,
-                            border: const OutlineInputBorder(),
-                            prefixIcon: Icon(Icons.book),
-                          ),
-                          maxLines: 1,
-                        ),
-                      ),
-                    ],
-                  ),
-                  SizedBox(width: 8),
-                  // 显示格式化后的来源预览
-                  AnimatedBuilder(
-                    animation: Listenable.merge([
-                      _authorController,
-                      _workController,
-                    ]),
-                    builder: (context, child) {
-                      return Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          l10n.sourcePreviewFormat(_formatSource(
-                            _authorController.text,
-                            _workController.text,
-                          )),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-
-                  // 位置和天气选项
-                  SizedBox(height: 16),
-                  RepaintBoundary(
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.start,
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Text(
-                          l10n.addInfo,
-                          style: Theme.of(context).textTheme.labelMedium,
-                        ),
-                        SizedBox(width: 16),
-                        // 位置信息按钮
-                        LocationChipWidget(
-                          controller: _controller,
-                          initialQuote: widget.initialQuote,
-                          isUpdatingLocation: _isUpdatingLocationNotifier,
-                          getLocationService: () => _cachedLocationService,
-                          onShowLocationDialog: () =>
-                              _showLocationDialog(context, theme),
-                          onShowNewNoteLocationDialog: () =>
-                              _showNewNoteLocationDialog(context, theme),
-                          onOpenNearbyPicker: _openNearbyLocationPicker,
-                          onEnsureMetadataServices: _ensureMetadataServices,
-                          onCancelAutoAttachPlan: () =>
-                              _cancelAutoAttachPlan(location: true),
-                        ),
-                        SizedBox(width: 8),
-                        // 天气信息按钮
-                        WeatherChipWidget(
-                          controller: _controller,
-                          initialQuote: widget.initialQuote,
-                          getWeatherService: () => _cachedWeatherService,
-                          onShowWeatherDialog: () =>
-                              _showWeatherDialog(context, theme),
-                          onShowNewNoteWeatherDialog: () =>
-                              _showNewNoteWeatherDialog(context, theme),
-                          onEnsureMetadataServices: _ensureMetadataServices,
-                          onCancelAutoAttachPlan: () =>
-                              _cancelAutoAttachPlan(weather: true),
-                        ),
-                        SizedBox(width: 8),
-                        // 颜色选择按钮
-                        Tooltip(
-                          message: _selectedColorHex != null
-                              ? l10n.cardColorSet
-                              : l10n.setCardColor,
-                          child: FilterChip(
-                            key: const ValueKey('add_note_color_chip'),
-                            showCheckmark: false,
-                            avatar: _selectedColorHex != null
-                                ? Container(
-                                    width: 18,
-                                    height: 18,
-                                    decoration: BoxDecoration(
-                                      color: Color(
-                                        int.parse(
-                                              _selectedColorHex!.substring(1),
-                                              radix: 16,
-                                            ) |
-                                            0xFF000000,
-                                      ),
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: theme.colorScheme.surface,
-                                        width: 1,
+                        Positioned(
+                          top: 0,
+                          right: 0,
+                          child: ValueListenableBuilder<bool>(
+                            valueListenable: _isLongContentNotifier,
+                            child: Icon(
+                              Icons.fullscreen,
+                              color: theme.colorScheme.primary,
+                            ),
+                            builder: (context, isLongContent, iconChild) {
+                              return Stack(
+                                children: [
+                                  // 如果是长文本，添加一个提示小红点
+                                  if (isLongContent)
+                                    Positioned(
+                                      right: 0,
+                                      top: 0,
+                                      child: Container(
+                                        key: const ValueKey(
+                                          'add_note_fullscreen_long_text_dot',
+                                        ),
+                                        width: 10,
+                                        height: 10,
+                                        decoration: BoxDecoration(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .error,
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: theme.colorScheme.surface,
+                                            width: 1.5,
+                                          ),
+                                        ),
                                       ),
                                     ),
-                                  )
-                                : Icon(
-                                    Icons.color_lens,
-                                    size: 18,
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant,
+                                  IconButton(
+                                    key: _fullscreenButtonKey,
+                                    tooltip: isLongContent
+                                        ? l10n.fullscreenEditLongTextTip
+                                        : l10n.fullscreenEditTooltip,
+                                    icon: iconChild!,
+                                    onPressed: _openFullscreenEditorFromDialog,
                                   ),
-                            label: Text(l10n.color),
-                            selected: _selectedColorHex != null,
-                            onSelected: (value) {
-                              if (value) {
-                                _showCustomColorPicker(context);
-                              } else {
-                                setState(() {
-                                  _selectedColorHex = null;
-                                });
-                              }
+                                ],
+                              );
                             },
-                            selectedColor: theme.colorScheme.primaryContainer,
                           ),
                         ),
-                        SizedBox(width: 8),
                       ],
                     ),
-                  ), // 标签选择区域
-                  SizedBox(height: 16),
-                  // ✅ 使用独立组件，避免AddNoteDialog重建时重复构建标签列表
-                  ListenableBuilder(
-                    listenable: Listenable.merge([_tagsNotifier, _controller]),
-                    builder: (context, _) {
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            key: _tagGuideKey,
-                            child: TagSelectionSection(
-                              tags: _availableTags,
-                              selectedTagIds: _selectedTagIds,
-                              onSelectionChanged: (newSelection) {
-                                _tagsNotifier.updateSelection(newSelection);
-                              },
-                              isLoading: _controller.isLoadingHitokotoTags,
+                    // 原笔记包含富文本格式且用户在纯文本弹窗中修改正文时给出轻提示
+                    ValueListenableBuilder<bool>(
+                      valueListenable: _showRichTextClearWarningNotifier,
+                      builder: (context, showWarning, _) {
+                        if (!showWarning) {
+                          return const SizedBox.shrink();
+                        }
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Container(
+                            key: const ValueKey(
+                              'add_note_rich_text_clear_warning',
                             ),
-                          ),
-                          // 显示已选标签
-                          SelectedTagsDisplay(
-                            selectedTagIds: _selectedTagIds,
-                            allTags: _availableTags,
-                            onRemoveTag: (tagId) {
-                              _tagsNotifier.removeTag(tagId);
-                            },
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-
-                  // AI分析结果
-                  ValueListenableBuilder<String?>(
-                    valueListenable: _aiSummaryNotifier,
-                    builder: (context, aiSummary, _) {
-                      if (aiSummary == null) {
-                        return const SizedBox.shrink();
-                      }
-                      return Container(
-                        margin: const EdgeInsets.only(top: 16),
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.surface,
-                          borderRadius: BorderRadius.circular(
-                            AppShapeTokens.of(context).cardRadius,
-                          ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.secondaryContainer
+                                  .withValues(alpha: 0.6),
+                              borderRadius: BorderRadius.circular(
+                                AppShapeTokens.of(context).inputRadius,
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Icon(
-                                  Icons.auto_awesome,
-                                  size: 16,
-                                  color: theme.colorScheme.primary,
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 1),
+                                  child: Icon(
+                                    Icons.info_outline,
+                                    size: 16,
+                                    color:
+                                        theme.colorScheme.onSecondaryContainer,
+                                  ),
                                 ),
-                                SizedBox(width: 8),
-                                Text(
-                                  l10n.aiAnalysis,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .titleSmall
-                                      ?.copyWith(
-                                          color: theme.colorScheme.primary),
-                                ),
-                                const Spacer(),
-                                Tooltip(
-                                  message: AppLocalizations.of(context).close,
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(
-                                      AppShapeTokens.of(context).buttonRadius,
-                                    ),
-                                    onTap: () {
-                                      _aiSummaryModified = true;
-                                      _aiSummary = null;
-                                    },
-                                    child: Icon(
-                                      Icons.close,
-                                      size: 16,
-                                      color: theme.colorScheme.onSurfaceVariant,
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    l10n.plainTextEditClearsRichFormatWarning,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: theme
+                                          .colorScheme.onSecondaryContainer,
                                     ),
                                   ),
                                 ),
                               ],
                             ),
-                            SizedBox(height: 8),
-                            MarkdownBody(
-                              data: aiSummary,
-                              selectable: true,
-                              styleSheet: MarkdownStyleSheet.fromTheme(
-                                theme,
-                              ).copyWith(p: theme.textTheme.bodyMedium),
+                          ),
+                        );
+                      },
+                    ),
+                    SizedBox(height: 16),
+                    // 拆分来源输入为作者和作品
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ListenableBuilder(
+                            listenable: Listenable.merge([
+                              _isSavingNotifier,
+                              _waitingForFetchNotifier,
+                            ]),
+                            builder: (context, _) => TextField(
+                              controller: _authorController,
+                              readOnly: _isSaving || _waitingForFetch,
+                              decoration: InputDecoration(
+                                hintText:
+                                    AppLocalizations.of(context).authorPerson,
+                                border: const OutlineInputBorder(),
+                                prefixIcon: Icon(Icons.person),
+                              ),
+                              maxLines: 1,
+                            ),
+                          ),
+                        ),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: ListenableBuilder(
+                            listenable: Listenable.merge([
+                              _isSavingNotifier,
+                              _waitingForFetchNotifier,
+                            ]),
+                            builder: (context, _) => TextField(
+                              controller: _workController,
+                              readOnly: _isSaving || _waitingForFetch,
+                              decoration: InputDecoration(
+                                hintText: AppLocalizations.of(context).workName,
+                                border: const OutlineInputBorder(),
+                                prefixIcon: Icon(Icons.book),
+                              ),
+                              maxLines: 1,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    SizedBox(width: 8),
+                    // 显示格式化后的来源预览
+                    AnimatedBuilder(
+                      animation: Listenable.merge([
+                        _authorController,
+                        _workController,
+                      ]),
+                      builder: (context, child) {
+                        return Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            l10n.sourcePreviewFormat(_formatSource(
+                              _authorController.text,
+                              _workController.text,
+                            )),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+
+                    // 位置和天气选项
+                    SizedBox(height: 16),
+                    RepaintBoundary(
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.start,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Text(
+                            l10n.addInfo,
+                            style: Theme.of(context).textTheme.labelMedium,
+                          ),
+                          SizedBox(width: 16),
+                          // 位置信息按钮
+                          LocationChipWidget(
+                            controller: _controller,
+                            initialQuote: widget.initialQuote,
+                            isUpdatingLocation: _isUpdatingLocationNotifier,
+                            getLocationService: () => _cachedLocationService,
+                            onShowLocationDialog: () =>
+                                _showLocationDialog(context, theme),
+                            onShowNewNoteLocationDialog: () =>
+                                _showNewNoteLocationDialog(context, theme),
+                            onOpenNearbyPicker: _openNearbyLocationPicker,
+                            onEnsureMetadataServices: _ensureMetadataServices,
+                            onCancelAutoAttachPlan: () =>
+                                _cancelAutoAttachPlan(location: true),
+                          ),
+                          SizedBox(width: 8),
+                          // 天气信息按钮
+                          WeatherChipWidget(
+                            controller: _controller,
+                            initialQuote: widget.initialQuote,
+                            getWeatherService: () => _cachedWeatherService,
+                            onShowWeatherDialog: () =>
+                                _showWeatherDialog(context, theme),
+                            onShowNewNoteWeatherDialog: () =>
+                                _showNewNoteWeatherDialog(context, theme),
+                            onEnsureMetadataServices: _ensureMetadataServices,
+                            onCancelAutoAttachPlan: () =>
+                                _cancelAutoAttachPlan(weather: true),
+                          ),
+                          SizedBox(width: 8),
+                          // 颜色选择按钮
+                          Tooltip(
+                            message: _selectedColorHex != null
+                                ? l10n.cardColorSet
+                                : l10n.setCardColor,
+                            child: FilterChip(
+                              key: const ValueKey('add_note_color_chip'),
+                              showCheckmark: false,
+                              avatar: _selectedColorHex != null
+                                  ? Container(
+                                      width: 18,
+                                      height: 18,
+                                      decoration: BoxDecoration(
+                                        color: Color(
+                                          int.parse(
+                                                _selectedColorHex!.substring(1),
+                                                radix: 16,
+                                              ) |
+                                              0xFF000000,
+                                        ),
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: theme.colorScheme.surface,
+                                          width: 1,
+                                        ),
+                                      ),
+                                    )
+                                  : Icon(
+                                      Icons.color_lens,
+                                      size: 18,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                              label: Text(l10n.color),
+                              selected: _selectedColorHex != null,
+                              onSelected: (value) {
+                                if (value) {
+                                  _showCustomColorPicker(context);
+                                } else {
+                                  setState(() {
+                                    _selectedColorHex = null;
+                                  });
+                                }
+                              },
+                              selectedColor: theme.colorScheme.primaryContainer,
+                            ),
+                          ),
+                          SizedBox(width: 8),
+                        ],
+                      ),
+                    ), // 标签选择区域
+                    SizedBox(height: 16),
+                    // ✅ 使用独立组件，避免AddNoteDialog重建时重复构建标签列表
+                    ListenableBuilder(
+                      listenable:
+                          Listenable.merge([_tagsNotifier, _controller]),
+                      builder: (context, _) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              key: _tagGuideKey,
+                              child: TagSelectionSection(
+                                tags: _availableTags,
+                                selectedTagIds: _selectedTagIds,
+                                onSelectionChanged: (newSelection) {
+                                  _tagsNotifier.updateSelection(newSelection);
+                                },
+                                isLoading: _controller.isLoadingHitokotoTags,
+                              ),
+                            ),
+                            // 显示已选标签
+                            SelectedTagsDisplay(
+                              selectedTagIds: _selectedTagIds,
+                              allTags: _availableTags,
+                              onRemoveTag: (tagId) {
+                                _tagsNotifier.removeTag(tagId);
+                              },
                             ),
                           ],
-                        ),
-                      );
-                    },
-                  ),
-                  SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      // AI助手按钮
-                      AddNoteAIMenu(
-                        onOpenAiAssistant: _openAiAssistant,
-                      ),
-                      const Spacer(),
-                      ValueListenableBuilder<bool>(
-                        valueListenable: _isUpdatingLocationNotifier,
-                        builder: (context, isUpdatingLocation, _) {
-                          return FilledButton.tonal(
-                            onPressed: isUpdatingLocation
-                                ? null
-                                : () => unawaited(_handleCloseRequest()),
-                            child: Text(l10n.cancel),
-                          );
-                        },
-                      ),
-                      SizedBox(width: 8),
-                      ListenableBuilder(
-                        listenable: Listenable.merge([
-                          _isLoadingFullQuoteNotifier,
-                          _waitingForFetchNotifier,
-                          _isUpdatingLocationNotifier,
-                        ]),
-                        builder: (context, _) {
-                          final isBusy = _isLoadingFullQuote ||
-                              _waitingForFetch ||
-                              _isUpdatingLocation;
-                          return FilledButton(
-                            key: const ValueKey('add_note_save_button'),
-                            onPressed: isBusy
-                                ? null
-                                : () async {
-                                    if (_contentController.text.isNotEmpty) {
-                                      await _saveAndExit();
-                                    }
-                                  },
-                            child: isBusy
-                                ? const SizedBox(
-                                    width: 20,
-                                    height: 20,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : Text(
-                                    widget.initialQuote != null
-                                        ? AppLocalizations.of(context).edit
-                                        : AppLocalizations.of(context).save,
+                        );
+                      },
+                    ),
+
+                    // AI分析结果
+                    ValueListenableBuilder<String?>(
+                      valueListenable: _aiSummaryNotifier,
+                      builder: (context, aiSummary, _) {
+                        if (aiSummary == null) {
+                          return const SizedBox.shrink();
+                        }
+                        return Container(
+                          margin: const EdgeInsets.only(top: 16),
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.surface,
+                            borderRadius: BorderRadius.circular(
+                              AppShapeTokens.of(context).cardRadius,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    Icons.auto_awesome,
+                                    size: 16,
+                                    color: theme.colorScheme.primary,
                                   ),
-                          );
-                        },
-                      ),
-                    ],
-                  ),
-                  SizedBox(height: 16),
-                ],
-              ),
-            )),
+                                  SizedBox(width: 8),
+                                  Text(
+                                    l10n.aiAnalysis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleSmall
+                                        ?.copyWith(
+                                            color: theme.colorScheme.primary),
+                                  ),
+                                  const Spacer(),
+                                  Tooltip(
+                                    message: AppLocalizations.of(context).close,
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(
+                                        AppShapeTokens.of(context).buttonRadius,
+                                      ),
+                                      onTap: () {
+                                        _aiSummaryModified = true;
+                                        _aiSummary = null;
+                                      },
+                                      child: Icon(
+                                        Icons.close,
+                                        size: 16,
+                                        color:
+                                            theme.colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              SizedBox(height: 8),
+                              MarkdownBody(
+                                data: aiSummary,
+                                selectable: true,
+                                styleSheet: MarkdownStyleSheet.fromTheme(
+                                  theme,
+                                ).copyWith(p: theme.textTheme.bodyMedium),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                    SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        // AI助手按钮
+                        AddNoteAIMenu(
+                          onOpenAiAssistant: _openAiAssistant,
+                        ),
+                        const Spacer(),
+                        ListenableBuilder(
+                          listenable: Listenable.merge([
+                            _isUpdatingLocationNotifier,
+                            _isSavingNotifier,
+                            _waitingForFetchNotifier,
+                          ]),
+                          builder: (context, _) {
+                            final isBlocked = _isUpdatingLocation ||
+                                _isSaving ||
+                                _waitingForFetch;
+                            return FilledButton.tonal(
+                              onPressed: isBlocked
+                                  ? null
+                                  : () => unawaited(_handleCloseRequest()),
+                              child: Text(l10n.cancel),
+                            );
+                          },
+                        ),
+                        SizedBox(width: 8),
+                        ListenableBuilder(
+                          listenable: Listenable.merge([
+                            _isLoadingFullQuoteNotifier,
+                            _isSavingNotifier,
+                            _waitingForFetchNotifier,
+                            _isUpdatingLocationNotifier,
+                          ]),
+                          builder: (context, _) {
+                            final isBusy = _isLoadingFullQuote ||
+                                _isSaving ||
+                                _waitingForFetch ||
+                                _isUpdatingLocation;
+                            return FilledButton(
+                              key: const ValueKey('add_note_save_button'),
+                              onPressed: isBusy
+                                  ? null
+                                  : () async {
+                                      if (_contentController.text
+                                          .trim()
+                                          .isNotEmpty) {
+                                        await _saveAndExit();
+                                      }
+                                    },
+                              child: isBusy
+                                  ? const SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : Text(
+                                      widget.initialQuote != null
+                                          ? AppLocalizations.of(context).edit
+                                          : AppLocalizations.of(context).save,
+                                    ),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                    SizedBox(height: 16),
+                  ],
+                ),
+              )),
+        ),
       ),
     );
   }

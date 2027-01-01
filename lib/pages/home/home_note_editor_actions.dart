@@ -102,6 +102,7 @@ class HomeNoteEditorActions {
       hitokotoData: hitokotoData,
       tags: readTags(),
       onSave: (quote) => _save(quote, isEditing: false),
+      onSaveWithResult: (quote) => _save(quote, isEditing: false),
     );
     if (!isMounted() || !context.mounted) return;
     releaseNoteSearchFocus();
@@ -121,6 +122,7 @@ class HomeNoteEditorActions {
       initialQuote: quote,
       tags: readTags(),
       onSave: (updatedQuote) => _save(updatedQuote, isEditing: true),
+      onSaveWithResult: (updatedQuote) => _save(updatedQuote, isEditing: true),
     ).whenComplete(() {
       if (_active) releaseNoteSearchFocus();
     });
@@ -138,8 +140,8 @@ class HomeNoteEditorActions {
     );
   }
 
-  Future<void> _save(Quote quote, {required bool isEditing}) async {
-    if (!_active) return;
+  Future<bool> _save(Quote quote, {required bool isEditing}) async {
+    if (!_active) return false;
     final database = context.read<DatabaseService>();
     final messenger = ScaffoldMessenger.of(context);
     final l10n = AppLocalizations.of(context);
@@ -148,7 +150,7 @@ class HomeNoteEditorActions {
       if (isEditing) {
         final result = await database.updateQuote(quote);
         if (result != QuoteUpdateResult.updated) {
-          if (!isMounted() || !context.mounted) return;
+          if (!isMounted() || !context.mounted) return false;
           _showSaveFailure(
             quote,
             isEditing: true,
@@ -158,13 +160,13 @@ class HomeNoteEditorActions {
               QuoteUpdateResult.updated => l10n.noteUpdated,
             },
           );
-          return;
+          return false;
         }
       } else {
         await database.addQuote(quote);
       }
 
-      if (!isMounted() || !context.mounted) return;
+      if (!isMounted() || !context.mounted) return true;
       messenger.showSnackBar(
         SnackBar(
           content: Text(isEditing ? l10n.noteUpdated : l10n.noteSaved),
@@ -179,6 +181,7 @@ class HomeNoteEditorActions {
           animateListInsertion: !isEditing,
         );
       }
+      return true;
     } catch (error, stackTrace) {
       logError(
         '非全屏编辑器保存失败: id=${quote.id}, isEditing=$isEditing',
@@ -186,12 +189,14 @@ class HomeNoteEditorActions {
         stackTrace: stackTrace,
         source: 'HomeNoteEditorActions',
       );
-      if (!isMounted() || !context.mounted) return;
-      _showSaveFailure(
-        quote,
-        isEditing: isEditing,
-        message: l10n.saveFailedWithError(error.toString()),
-      );
+      if (isMounted() && context.mounted) {
+        _showSaveFailure(
+          quote,
+          isEditing: isEditing,
+          message: l10n.saveFailedWithError(error.toString()),
+        );
+      }
+      return false;
     }
   }
 

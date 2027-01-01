@@ -1,6 +1,14 @@
 part of '../explore_page.dart';
 
 extension _ExploreDataLoading on _ExplorePageState {
+  void _notifyGuideTargetsReady() {
+    if (widget.onGuideTargetsReady == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !widget.isActive) return;
+      widget.onGuideTargetsReady?.call();
+    });
+  }
+
   /// 加载周期数据
   ///
   /// [showLoading] 为 false 时做静默刷新：保留当前内容，不把整页换成转圈，
@@ -12,10 +20,7 @@ extension _ExploreDataLoading on _ExplorePageState {
     final loadTracer = AppTracer.start(
       'ThoughtEcho.ExplorePage.loadPeriodData',
       operation: 'ui.load',
-      arguments: {
-        'period': periodAtStart,
-        'showLoading': showLoading,
-      },
+      arguments: {'period': periodAtStart, 'showLoading': showLoading},
     );
     var loadTracerFinished = false;
     void finishLoadTracer(Map<String, Object?> args) {
@@ -47,8 +52,10 @@ extension _ExploreDataLoading on _ExplorePageState {
       List<Quote> quotes;
       if (range != null) {
         // 使用优化后的日期范围查询，仅返回周期报告所需字段
-        quotes =
-            await databaseService.getQuotesForPeriod(range.start, range.end);
+        quotes = await databaseService.getQuotesForPeriod(
+          range.start,
+          range.end,
+        );
       } else {
         // 获取所有笔记（排除隐藏笔记，隐藏笔记不参与AI分析统计）
         quotes = await databaseService.getAllQuotes();
@@ -96,10 +103,13 @@ extension _ExploreDataLoading on _ExplorePageState {
       );
 
       final l10n = AppLocalizations.of(context);
-      final (dayPeriodDisplay, dayPeriodIcon) =
-          _resolveDayPeriodDisplay(statsSnapshot.mostDayPeriod);
-      final (weatherDisplay, weatherIcon) =
-          _resolveWeatherDisplay(l10n, statsSnapshot.mostWeather);
+      final (dayPeriodDisplay, dayPeriodIcon) = _resolveDayPeriodDisplay(
+        statsSnapshot.mostDayPeriod,
+      );
+      final (weatherDisplay, weatherIcon) = _resolveWeatherDisplay(
+        l10n,
+        statsSnapshot.mostWeather,
+      );
 
       // 更新数据版本key，触发动画
       final newDataKey =
@@ -129,6 +139,8 @@ extension _ExploreDataLoading on _ExplorePageState {
         _shouldAnimateOverview = dataChanged;
       });
 
+      _notifyGuideTargetsReady();
+
       finishLoadTracer({
         'period': _selectedPeriod,
         'rawNoteCount': quotes.length,
@@ -139,15 +151,13 @@ extension _ExploreDataLoading on _ExplorePageState {
       // 解析异步标签名并触发洞察
       await _computeExtrasAndInsight(token, stats: statsSnapshot);
     } catch (e) {
-      finishLoadTracer({
-        'period': periodAtStart,
-        'failed': true,
-      });
+      finishLoadTracer({'period': periodAtStart, 'failed': true});
       if (token != _loadToken) return;
       _isFetchingQuotes = false;
       _updateState(() {
         _isLoadingData = false;
       });
+      _notifyGuideTargetsReady();
       AppLogger.e('Failed to load period data', error: e);
       if (mounted) {
         final l10n = AppLocalizations.of(context);
@@ -220,10 +230,12 @@ extension _ExploreDataLoading on _ExplorePageState {
     final rangeEnd = range?.end.toIso8601String().substring(0, 10);
     final rangeKey = range == null ? 'all' : '$rangeStart~$rangeEnd';
     final settingsService = context.read<SettingsService>();
-    _lastPeriodicInsightConfigKey =
-        _buildPeriodicInsightConfigKey(settingsService);
-    final providerSignature =
-        _periodicInsightProviderSignature(settingsService);
+    _lastPeriodicInsightConfigKey = _buildPeriodicInsightConfigKey(
+      settingsService,
+    );
+    final providerSignature = _periodicInsightProviderSignature(
+      settingsService,
+    );
 
     final dataSignature = [
       _selectedPeriod,
@@ -329,10 +341,7 @@ extension _ExploreDataLoading on _ExplorePageState {
       final cachedInsight = insightService.getInsightBySignature(dataSignature);
       if (cachedInsight != null) {
         if (mounted && insightToken == _insightToken) {
-          _setInsightState(
-            text: cachedInsight.insight,
-            isLoading: false,
-          );
+          _setInsightState(text: cachedInsight.insight, isLoading: false);
           AppLogger.d('Using cached insight for signature: $dataSignature');
         }
         return;
@@ -358,10 +367,7 @@ extension _ExploreDataLoading on _ExplorePageState {
     }
 
     if (useAI) {
-      _setInsightState(
-        text: '',
-        isLoading: true,
-      );
+      _setInsightState(text: '', isLoading: true);
       final ai = context.read<AIService>();
 
       // 获取历史洞察上下文
@@ -378,7 +384,9 @@ extension _ExploreDataLoading on _ExplorePageState {
       final fullNotesContent = notesForAnalysis.map((quote) {
         final date = DateTime.tryParse(quote.date) ?? DateTime.now();
         final dateStr = l10n.formattedDate(date.month, date.day);
-        var content = AIRequestHelper.clampQuoteContent(quote.content.trim());
+        var content = AIRequestHelper.clampQuoteContent(
+          quote.content.trim(),
+        );
 
         // 添加位置信息（`__address_pending__` 这类内部标记不能喂给模型）
         if (!LocationService.isNonDisplayMarker(quote.location)) {
@@ -469,10 +477,7 @@ extension _ExploreDataLoading on _ExplorePageState {
                 totalWordCount: _totalWordCount,
                 isFallback: true,
               );
-          _setInsightState(
-            text: local,
-            isLoading: false,
-          );
+          _setInsightState(text: local, isLoading: false);
 
           // 本地兜底生成的洞察不写进带 signature 的历史，免得下次误当成
           // 缓存好的 AI 洞察复用。
@@ -494,10 +499,7 @@ extension _ExploreDataLoading on _ExplorePageState {
           _insightPending = '';
           final completedInsight =
               tail.isNotEmpty ? '$_insightText$tail' : _insightText;
-          _setInsightState(
-            text: completedInsight,
-            isLoading: false,
-          );
+          _setInsightState(text: completedInsight, isLoading: false);
 
           // 使用生成启动时的周期快照保存历史记录，避免切换周期后把旧回答写进新周期
           if (completedInsight.isNotEmpty) {
@@ -527,10 +529,7 @@ extension _ExploreDataLoading on _ExplorePageState {
             totalWordCount: _totalWordCount,
           );
 
-      _setInsightState(
-        text: local,
-        isLoading: false,
-      );
+      _setInsightState(text: local, isLoading: false);
 
       // 本地生成的洞察通常不保存到"AI历史"中，或者保存但不用于上下文参考
       // 根据用户需求，这里我们不保存本地生成的洞察到带signature的缓存中，
@@ -593,10 +592,7 @@ extension _ExploreDataLoading on _ExplorePageState {
             );
 
     if (!useAI) {
-      _setInsightState(
-        text: localFallback(),
-        isLoading: false,
-      );
+      _setInsightState(text: localFallback(), isLoading: false);
       return;
     }
 
@@ -605,10 +601,7 @@ extension _ExploreDataLoading on _ExplorePageState {
     _insightFlushTimer = null;
     _insightPending = '';
 
-    _setInsightState(
-      text: '',
-      isLoading: true,
-    );
+    _setInsightState(text: '', isLoading: true);
 
     _insightSub = context
         .read<AIService>()
@@ -662,10 +655,7 @@ extension _ExploreDataLoading on _ExplorePageState {
           completedInsight = localFallback();
           _insightSignature = null;
         }
-        _setInsightState(
-          text: completedInsight,
-          isLoading: false,
-        );
+        _setInsightState(text: completedInsight, isLoading: false);
         // 空周期的这句话不进洞察历史：它不是对内容的洞察，留在历史里
         // 只会给下一次生成塞进一串"你这周没写"的噪声。
       },
@@ -680,10 +670,7 @@ extension _ExploreDataLoading on _ExplorePageState {
     }
     final pending = _insightPending;
     _insightPending = '';
-    _setInsightState(
-      text: '$_insightText$pending',
-      isLoading: _insightLoading,
-    );
+    _setInsightState(text: '$_insightText$pending', isLoading: _insightLoading);
   }
 
   List<Quote> _filterQuotesByPeriod(List<Quote> quotes) {

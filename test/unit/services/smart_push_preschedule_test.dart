@@ -1947,6 +1947,7 @@ void main() {
         DistributionConfig.debugChannelOverride = DistributionChannel.standard;
         exactAlarmPermitted = true;
         final wallNow = DateTime.now();
+        currentNow = wallNow;
         databaseService.notes = [
           Quote(
             id: 'dddd4444-4444-4444-4444-444444444444',
@@ -6080,6 +6081,7 @@ void main() {
       'foreground previewPush in smart mode resolves weather filter via single-pass computation and degrades gracefully without location',
       () async {
         final wallNow = DateTime.now();
+        currentNow = wallNow;
         databaseService.notes = [
           Quote(
             id: 'smart-rain-note',

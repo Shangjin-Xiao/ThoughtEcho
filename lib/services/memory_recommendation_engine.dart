@@ -325,9 +325,8 @@ class MemoryRecommendationEngine {
             : filterSettings.enabledPastNoteTypes;
     final List<String> requiredTagIds =
         isSmartMode ? const <String>[] : filterSettings.filterTagIds;
-    final Set<WeatherFilterType> weatherFilters = isSmartMode
-        ? const <WeatherFilterType>{}
-        : filterSettings.filterWeatherTypes;
+    final Set<WeatherFilterType> weatherFilters =
+        filterSettings?.filterWeatherTypes ?? const <WeatherFilterType>{};
 
     final activeDated = <_IndexedNote>[];
     for (final note in notes) {
@@ -654,8 +653,9 @@ class MemoryRecommendationEngine {
       addHit(item, HomeMemoryReason.sameTimeOfDay, sameTimePriority);
     }
 
-    // 9. 纯新手 <7 天兜底（仅在已召回池不足 12 条且允许随记/智能模式时启用，绝不误晋升每日一言）
-    if (recalled.length < 12 &&
+    // 9. 纯新手 <7 天兜底（仅限首页卡组；智能推送须严格遵循 >7 天历史规则，不误抢每日一言兜底或新笔记）
+    if (!isPush &&
+        recalled.length < 12 &&
         (isSmartMode || enabledTypes.contains(PastNoteType.randomMemory))) {
       for (final item in recentHistoricalPool) {
         if (!recalled.containsKey(item.note.id)) {
@@ -667,10 +667,6 @@ class MemoryRecommendationEngine {
     if (recalled.isEmpty) return const <MemoryScoredCandidate>[];
 
     // Stage 3: 6 维白盒打分
-    final todayKey = _formatDateKey(now);
-    final hasTodayPushAlready = isPush &&
-        ledgerSnapshot.todayDateKey == todayKey &&
-        ledgerSnapshot.todayPushCount >= 1;
     final applyFullHomeNoise =
         !isPush && (!ledgerSnapshot.isEmpty || totalCount > 8);
     final results = <MemoryScoredCandidate>[];
@@ -874,18 +870,12 @@ class MemoryRecommendationEngine {
           fatigue +
           noise;
 
-      // SmartPush 门控分校准（当日第 2 条起启用同日防打扰克制）
-      final sameDayRestraint = hasTodayPushAlready
-          ? (ledgerSnapshot.todayHadPushOpen ? 10.0 : 28.0)
-          : 0.0;
-      final gateScore = max(
-        0.0,
-        basePriority.toDouble() +
-            (ctypeScore - 0.5) * 10.0 +
-            (fav > 0 ? min((log(fav + 1) / ln2) * 2.0, 6.0) : 0.0) +
-            synergy * 0.5 -
-            min(fatigue * 0.65, 35.0) -
-            sameDayRestraint,
+      // SmartPush 门控分严格对齐 scoreSmartPushCandidate 标尺，
+      // 兼容 extraQualityFloor = 55 / 70 / 85；跨端冷却与多样性由 rankScore 承担。
+      final gateScore = spc.scoreSmartPushCandidate(
+        basePriority: basePriority,
+        note: note,
+        contentTypeScore: ctypeScore,
       );
 
       results.add(

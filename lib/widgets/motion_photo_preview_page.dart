@@ -10,6 +10,7 @@ import 'package:video_player/video_player.dart';
 import '../gen_l10n/app_localizations.dart';
 import '../utils/app_logger.dart';
 import '../utils/delta_media_extractor.dart';
+import '../utils/feature_guide_helper.dart';
 import '../utils/local_video_controller.dart';
 import '../utils/motion_photo_utils.dart';
 import '../utils/optimized_image_loader.dart';
@@ -155,6 +156,10 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
   bool _preparingVideo = false;
   bool _showVideo = false;
   String? _videoErrorMessage;
+  bool _guideScheduled = false;
+
+  bool get _shouldShowMediaPreviewGuide =>
+      widget.items.length > 1 || widget.items.any((item) => item.isVideo);
 
   PreviewMediaItem? get _currentItem =>
       widget.items.isEmpty ? null : widget.items[_currentIndex];
@@ -199,6 +204,19 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
           ),
         );
       }
+      if (_shouldShowMediaPreviewGuide && !_guideScheduled) {
+        _guideScheduled = true;
+        unawaited(
+          FeatureGuideHelper.show(
+            context: context,
+            guideId: 'media_preview_gestures',
+            targetKey: null,
+            autoDismissDuration: const Duration(milliseconds: 3000),
+            shouldShow: () =>
+                mounted && (ModalRoute.of(context)?.isCurrent ?? true),
+          ),
+        );
+      }
     });
   }
 
@@ -240,10 +258,7 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
 
     if (nextItem.isVideo) {
       unawaited(
-        _openStandaloneVideo(
-          pageIndex: index,
-          generation: nextGeneration,
-        ),
+        _openStandaloneVideo(pageIndex: index, generation: nextGeneration),
       );
       return;
     }
@@ -303,8 +318,9 @@ class _MotionPhotoPreviewPageState extends State<MotionPhotoPreviewPage> {
 
       final localPath = _resolveLocalFilePath(item.source);
       if (widget._hasCustomVideoControllerBuilder) {
-        videoController =
-            widget.videoControllerBuilder(localPath ?? item.source);
+        videoController = widget.videoControllerBuilder(
+          localPath ?? item.source,
+        );
       } else if (localPath != null) {
         final file = File(localPath);
         if (!await file.exists()) {

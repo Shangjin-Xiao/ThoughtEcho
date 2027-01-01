@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
+
 import '../controllers/home_card_deck_controller.dart';
 import '../controllers/home_page_controller.dart';
 import '../services/database_service.dart';
@@ -56,11 +57,7 @@ class HomePage extends StatefulWidget {
   final int initialPage; // 添加初始页面参数
   final String? initialTargetNoteId;
 
-  const HomePage({
-    super.key,
-    this.initialPage = 0,
-    this.initialTargetNoteId,
-  });
+  const HomePage({super.key, this.initialPage = 0, this.initialTargetNoteId});
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -103,11 +100,7 @@ class HomeLocationWeatherDisplay extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
-                  Icons.location_on,
-                  size: 14,
-                  color: color,
-                ),
+                Icon(Icons.location_on, size: 14, color: color),
                 const SizedBox(width: 4),
                 Text(
                   locationText,
@@ -125,11 +118,7 @@ class HomeLocationWeatherDisplay extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Icon(
-                  weatherIcon,
-                  size: 18,
-                  color: color,
-                ),
+                Icon(weatherIcon, size: 18, color: color),
                 const SizedBox(width: 4),
                 Text(
                   weatherText,
@@ -151,8 +140,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   late final Set<int> _activatedTabs;
 
   // 新增：NoteListView的全局Key
-  final ValueNotifier<bool> _noteSelectionModeNotifier =
-      ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _noteSelectionModeNotifier = ValueNotifier<bool>(
+    false,
+  );
   final GlobalKey<NoteListViewState> _noteListViewKey =
       GlobalKey<NoteListViewState>();
   final GlobalKey<DailyQuoteViewState> _dailyQuoteViewKey =
@@ -174,6 +164,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final GlobalKey _noteFavoriteGuideKey = GlobalKey();
   final GlobalKey _noteMoreGuideKey = GlobalKey(); // 功能引导：更多按钮 Key
   final GlobalKey _noteFoldGuideKey = GlobalKey();
+  final GlobalKey _noteMultiselectGuideKey = GlobalKey();
+  final GlobalKey _exploreMapGuideKey = GlobalKey();
   final GlobalKey _settingsTabGuideKey = GlobalKey(); // 功能引导：设置标签 Key（用于回收站引导）
   final GlobalKey<SettingsPageState> _settingsPageKey =
       GlobalKey<SettingsPageState>();
@@ -291,6 +283,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       noteFavoriteKey: _noteFavoriteGuideKey,
       noteMoreKey: _noteMoreGuideKey,
       noteFoldKey: _noteFoldGuideKey,
+      noteMultiselectKey: _noteMultiselectGuideKey,
+      exploreMapKey: _exploreMapGuideKey,
       settingsTabKey: _settingsTabGuideKey,
       settingsPageKey: _settingsPageKey,
       isDailyQuoteSlotActive: () =>
@@ -424,9 +418,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     final aiService = context.read<AIService>();
     final settingsService = context.read<SettingsService>();
-    _cardActions.configure(
-      AICardGenerationService(aiService, settingsService),
-    );
+    _cardActions.configure(AICardGenerationService(aiService, settingsService));
   }
 
   @override
@@ -1033,17 +1025,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       logDebug('加载标签数据...');
       if (!context.mounted) return; // 添加 mounted 检查
-      await _pageController.loadTags(
-        context.read<DatabaseService>().getTags,
-      );
+      await _pageController.loadTags(context.read<DatabaseService>().getTags);
       if (mounted) logDebug('标签加载完成，共 ${_pageController.tags.length} 个标签');
     } catch (e, stack) {
-      logError(
-        '加载标签时出错',
-        error: e,
-        stackTrace: stack,
-        source: 'HomePage',
-      );
+      logError('加载标签时出错', error: e, stackTrace: stack, source: 'HomePage');
     }
   }
 
@@ -1401,9 +1386,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         sortAscending: _pageController.sortAscending,
                         onSortChanged: _handleSortChanged,
                         onSearchChanged: (query) {
-                          context
-                              .read<NoteSearchController>()
-                              .updateSearch(query);
+                          context.read<NoteSearchController>().updateSearch(
+                                query,
+                              );
                         },
                         onEdit: _showEditQuoteDialog,
                         onDelete: _deleteQuote,
@@ -1437,6 +1422,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         favoriteButtonGuideKey: _noteFavoriteGuideKey,
                         moreButtonGuideKey: _noteMoreGuideKey,
                         foldToggleGuideKey: _noteFoldGuideKey,
+                        multiselectGuideKey: _noteMultiselectGuideKey,
                         onGuideTargetsReady: _handleNoteGuideTargetsReady,
                       );
                     },
@@ -1449,13 +1435,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               2,
               () => ExplorePage(
                 isActive: _pageController.currentIndex == 2,
+                mapMemoryGuideKey: _exploreMapGuideKey,
+                onGuideTargetsReady: _guideCoordinator.onExploreTargetsReady,
               ),
             ),
             // 设置页
-            _buildTabSlot(
-              3,
-              () => SettingsPage(key: _settingsPageKey),
-            ),
+            _buildTabSlot(3, () => SettingsPage(key: _settingsPageKey)),
           ],
         ),
         floatingActionButton: RepaintBoundary(

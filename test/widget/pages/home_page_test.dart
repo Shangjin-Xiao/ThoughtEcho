@@ -32,6 +32,7 @@ import 'package:thoughtecho/services/insight_history_service.dart';
 import 'package:thoughtecho/services/location_service.dart';
 import 'package:thoughtecho/services/settings_service.dart';
 import 'package:thoughtecho/services/smart_push_service.dart';
+import 'package:thoughtecho/services/memory_interaction_ledger.dart';
 import 'package:thoughtecho/services/weather_service.dart';
 import 'package:thoughtecho/widgets/add_note_dialog.dart';
 import 'package:thoughtecho/widgets/daily_quote_view.dart';
@@ -379,6 +380,12 @@ class MockExcerptIntentService implements ExcerptIntentService {
 }
 
 class MockSmartPushService extends ChangeNotifier implements SmartPushService {
+  final MemoryInteractionLedger _interactionLedger =
+      MemoryInteractionLedger.inMemory();
+
+  @override
+  MemoryInteractionLedger get interactionLedger => _interactionLedger;
+
   @override
   SmartPushSettings get settings => SmartPushSettings.defaultSettings();
   @override

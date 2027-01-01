@@ -5,20 +5,26 @@ extension _ExploreTimeSelector on _ExplorePageState {
     return Scaffold(
       body: SafeArea(
         bottom: false,
-        child: CustomScrollView(
-          slivers: [
-            if (_isLoadingData)
-              const SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else
-              SliverToBoxAdapter(
-                child: _buildDataOverview(),
-              ),
-            // 底部悬浮的 + 按钮会盖住最后一条内容，留出它的高度
-            const SliverToBoxAdapter(child: SizedBox(height: 88)),
-          ],
+        child: NotificationListener<ScrollEndNotification>(
+          onNotification: (_) {
+            if (widget.isActive) {
+              widget.onGuideTargetsReady?.call();
+            }
+            return false;
+          },
+          child: CustomScrollView(
+            slivers: [
+              if (_isLoadingData)
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else
+                SliverToBoxAdapter(child: _buildDataOverview()),
+              // 底部悬浮的 + 按钮会盖住最后一条内容，留出它的高度
+              const SliverToBoxAdapter(child: SizedBox(height: 88)),
+            ],
+          ),
         ),
       ),
     );
@@ -46,8 +52,12 @@ extension _ExploreTimeSelector on _ExplorePageState {
           },
           borderRadius: BorderRadius.circular(20),
           child: Container(
-            padding:
-                const EdgeInsets.only(left: 12, right: 8, top: 7, bottom: 7),
+            padding: const EdgeInsets.only(
+              left: 12,
+              right: 8,
+              top: 7,
+              bottom: 7,
+            ),
             decoration: BoxDecoration(
               color: theme.colorScheme.secondaryContainer,
               borderRadius: BorderRadius.circular(20),
@@ -77,7 +87,10 @@ extension _ExploreTimeSelector on _ExplorePageState {
       menuChildren: [
         _buildPeriodMenuItem('week', l10n.thisWeek, Icons.view_week),
         _buildPeriodMenuItem(
-            'month', l10n.thisMonth, Icons.calendar_view_month),
+          'month',
+          l10n.thisMonth,
+          Icons.calendar_view_month,
+        ),
         _buildPeriodMenuItem('year', l10n.thisYear, Icons.today),
         const Divider(height: 8),
         MenuItemButton(
@@ -93,11 +106,7 @@ extension _ExploreTimeSelector on _ExplorePageState {
     );
   }
 
-  Widget _buildPeriodMenuItem(
-    String value,
-    String label,
-    IconData icon,
-  ) {
+  Widget _buildPeriodMenuItem(String value, String label, IconData icon) {
     final theme = Theme.of(context);
     final selected = _selectedPeriod == value;
     return MenuItemButton(
@@ -128,7 +137,8 @@ extension _ExploreTimeSelector on _ExplorePageState {
         });
         try {
           unawaited(
-              context.read<SettingsService>().setExploreSelectedPeriod(value));
+            context.read<SettingsService>().setExploreSelectedPeriod(value),
+          );
         } catch (_) {}
         _loadPeriodData();
       },
