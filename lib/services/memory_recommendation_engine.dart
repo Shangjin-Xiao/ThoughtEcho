@@ -8,10 +8,7 @@ import 'memory_interaction_ledger.dart';
 import 'smart_push_computation.dart' as spc;
 
 /// 推荐目标表面（首页卡组 vs 智能推送）。
-enum MemorySurfaceProfile {
-  homeDeck,
-  smartPush,
-}
+enum MemorySurfaceProfile { homeDeck, smartPush }
 
 /// 引擎产出的带可解释分项与多通道共鸣信息的候选条目。
 class MemoryScoredCandidate {
@@ -341,21 +338,25 @@ class MemoryRecommendationEngine {
     final Set<WeatherFilterType> weatherFilters =
         filterSettings?.filterWeatherTypes ?? const <WeatherFilterType>{};
 
+    final allValidDated = <_IndexedNote>[];
     final activeDated = <_IndexedNote>[];
     for (final note in notes) {
       if (note.isDeleted) continue;
       final id = note.id;
       if (id == null || id.isEmpty) continue;
-      if (strictExcludedIds.contains(id)) continue;
       if (note.tagIds.contains(DatabaseService.hiddenTagId)) continue;
       final date = note.tryParsedDate;
       if (date == null) continue;
-      activeDated.add(_IndexedNote(note, date));
+      final indexed = _IndexedNote(note, date);
+      allValidDated.add(indexed);
+      if (!strictExcludedIds.contains(id)) {
+        activeDated.add(indexed);
+      }
     }
 
     if (activeDated.isEmpty) return const <MemoryScoredCandidate>[];
 
-    final totalCount = activeDated.length;
+    final totalCount = allValidDated.length;
     final todayYear = now.year;
     final todayMonth = now.month;
     final todayDay = now.day;
@@ -419,24 +420,27 @@ class MemoryRecommendationEngine {
     final sevenDaysCutoff = now.subtract(const Duration(days: 7));
     final longTailCutoff = now.subtract(const Duration(days: 180));
 
-    // 统计全部历史笔记的地点分布与近期驻留情况（不受标签筛选遮蔽），
-    // 防止在常驻地或近期刚写过笔记的地点每日误触「故地重游」。
+    // 统计全部有效非未来笔记的地点分布与近期驻留情况（在排除 strictExcludedIds 之前，
+    // 包含当天笔记、排除未来日期笔记、且不受标签筛选遮蔽），防止因推送去重或当天记录
+    // 扭曲常驻比例与近期驻留判断。
     var totalLocationTaggedHistorical = 0;
     var districtHistoricalCount = 0;
     var hasRecentDistrictPresence = false;
     var totalGeoTaggedHistorical = 0;
     var preciseGeoHistoricalCount = 0;
     var hasRecentPreciseGeoPresence = false;
+    final preciseMatchedIds = <String>{};
+    final districtMatchedIds = <String>{};
 
-    for (final item in activeDated) {
-      final note = item.note;
-      final d = item.date;
-      if (!isHistorical(d)) continue;
+    if (hasLocationCriteria) {
+      for (final item in allValidDated) {
+        final note = item.note;
+        final d = item.date;
+        if (d.isAfter(now)) continue;
 
-      var matchedPrecise = false;
-      var matchedDistrict = false;
-      if (hasLocationCriteria) {
         final ageDays = now.difference(d).inDays;
+        final isWithinAbsenceWindow =
+            ageDays >= 0 && ageDays < revisitAbsenceWindowDays;
         final notePoi = note.poiName?.trim().toLowerCase();
         final hasNotePoi = notePoi != null && notePoi.isNotEmpty;
         final hasNoteGps = note.latitude != null &&
@@ -446,6 +450,7 @@ class MemoryRecommendationEngine {
 
         if (hasNotePoi || hasNoteGps) {
           totalGeoTaggedHistorical++;
+          var matchedPrecise = false;
           if (targetPoiLower != null &&
               hasNotePoi &&
               notePoi == targetPoiLower) {
@@ -464,7 +469,8 @@ class MemoryRecommendationEngine {
           }
           if (matchedPrecise) {
             preciseGeoHistoricalCount++;
-            if (ageDays < revisitAbsenceWindowDays) {
+            preciseMatchedIds.add(note.id!);
+            if (isWithinAbsenceWindow) {
               hasRecentPreciseGeoPresence = true;
             }
           }
@@ -475,14 +481,20 @@ class MemoryRecommendationEngine {
           totalLocationTaggedHistorical++;
           if (targetDistrict != null &&
               spc.extractNormalizedDistrict(noteLocation) == targetDistrict) {
-            matchedDistrict = true;
             districtHistoricalCount++;
-            if (ageDays < revisitAbsenceWindowDays) {
+            districtMatchedIds.add(note.id!);
+            if (isWithinAbsenceWindow) {
               hasRecentDistrictPresence = true;
             }
           }
         }
       }
+    }
+
+    for (final item in activeDated) {
+      final note = item.note;
+      final d = item.date;
+      if (!isHistorical(d)) continue;
 
       if (!matchesTagFilter(note)) continue;
 
@@ -510,9 +522,10 @@ class MemoryRecommendationEngine {
       }
 
       if (hasLocationCriteria) {
-        if (matchedPrecise) {
+        final noteId = note.id!;
+        if (preciseMatchedIds.contains(noteId)) {
           preciseGeoHits.add(item);
-        } else if (matchedDistrict) {
+        } else if (districtMatchedIds.contains(noteId)) {
           districtHits.add(item);
         }
       }
@@ -686,8 +699,11 @@ class MemoryRecommendationEngine {
       var takenLongTail = 0;
       if (longTailPool.isNotEmpty) {
         final kLt = min(longTailPool.length, (sampleCap * 2) ~/ 3);
-        for (final item
-            in _sampleWithoutReplacement(longTailPool, kLt, random)) {
+        for (final item in _sampleWithoutReplacement(
+          longTailPool,
+          kLt,
+          random,
+        )) {
           addHit(item, HomeMemoryReason.randomMemory, randomPriority);
           takenLongTail++;
         }
@@ -695,8 +711,11 @@ class MemoryRecommendationEngine {
       if (midAgePool.isNotEmpty) {
         final kMid = min(midAgePool.length, sampleCap - takenLongTail);
         if (kMid > 0) {
-          for (final item
-              in _sampleWithoutReplacement(midAgePool, kMid, random)) {
+          for (final item in _sampleWithoutReplacement(
+            midAgePool,
+            kMid,
+            random,
+          )) {
             addHit(item, HomeMemoryReason.randomMemory, randomPriority);
           }
         }
@@ -948,8 +967,9 @@ class MemoryRecommendationEngine {
           basePriority: basePriority,
           rankScore: rankScore,
           gateScore: gateScore,
-          matchedReasons:
-              Set<HomeMemoryReason>.unmodifiable(rec.matchedReasons),
+          matchedReasons: Set<HomeMemoryReason>.unmodifiable(
+            rec.matchedReasons,
+          ),
           yearsAgo: rec.yearsAgo,
           locationLabel: _resolvePlaceLabel(
             note,
@@ -1155,10 +1175,7 @@ class MemoryRecommendationEngine {
     return '$author::$work';
   }
 
-  static String? _resolvePlaceLabel(
-    Quote quote, {
-    String? fallbackLocation,
-  }) {
+  static String? _resolvePlaceLabel(Quote quote, {String? fallbackLocation}) {
     final poi = quote.poiName?.trim();
     if (poi != null && poi.isNotEmpty) return poi;
     final loc = quote.location?.trim();

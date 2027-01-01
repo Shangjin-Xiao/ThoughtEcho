@@ -325,10 +325,10 @@ class HomeCardDeckController extends ChangeNotifier {
       if (activeId != null && activeId.isNotEmpty) {
         final existingIdx = nextPool.indexWhere((c) => c.quote.id == activeId);
         if (existingIdx != -1) {
-          nextPool.removeAt(existingIdx);
+          final refreshed = nextPool.removeAt(existingIdx);
+          nextPool.insert(0, refreshed.copyWith(quote: currentActive.quote));
         }
       }
-      nextPool.insert(0, currentActive);
     }
     _candidates = nextPool;
 
@@ -522,20 +522,14 @@ class HomeCardDeckController extends ChangeNotifier {
   void recordMemoryOpened(HomeMemoryCandidate candidate) {
     final id = candidate.quote.id;
     if (id == null || id.isEmpty) return;
-    _recordLedgerInteraction(
-      candidate,
-      MemoryInteractionKind.homeOpen,
-    );
+    _recordLedgerInteraction(candidate, MemoryInteractionKind.homeOpen);
   }
 
   /// 记录用户在首页回忆卡/阅读器点击珍藏的正向反馈信号。
   void recordMemoryFavorited(HomeMemoryCandidate candidate) {
     final id = candidate.quote.id;
     if (id == null || id.isEmpty) return;
-    _recordLedgerInteraction(
-      candidate,
-      MemoryInteractionKind.homeFavorite,
-    );
+    _recordLedgerInteraction(candidate, MemoryInteractionKind.homeFavorite);
   }
 
   /// 用户点击「故地重游」非抢占提示条：将回忆卡切换为该地点回忆并跳转到回忆槽位。
@@ -1032,10 +1026,7 @@ class HomeCardDeckController extends ChangeNotifier {
       } else if (!dailyQuoteEnabled) {
         // 每日一言关闭且无回忆笔记时保留回忆槽位，以便 UI 展示空态引导。
         slots.add(
-          const HomeCardSlotDescriptor(
-            id: HomeCardSlotId.memory,
-            priority: 0,
-          ),
+          const HomeCardSlotDescriptor(id: HomeCardSlotId.memory, priority: 0),
         );
       }
     }

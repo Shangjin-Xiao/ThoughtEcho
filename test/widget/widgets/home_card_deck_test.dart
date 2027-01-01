@@ -20,6 +20,8 @@ import 'package:thoughtecho/services/weather_service.dart';
 import 'package:thoughtecho/theme/theme_style.dart';
 import 'package:thoughtecho/widgets/home/home_card_deck.dart';
 import 'package:thoughtecho/widgets/home/home_memory_card.dart';
+import 'package:thoughtecho/widgets/note_list/collapsed_media_image.dart';
+import 'package:thoughtecho/widgets/note_list/collapsed_rich_text.dart';
 import 'package:thoughtecho/widgets/home/home_memory_reader.dart';
 
 class _DeckTestSettingsService extends ChangeNotifier
@@ -1021,6 +1023,59 @@ void main() {
         // 首屏前卡保持稳定，不发生跳闪
         expect(find.text('往月今日的首屏回忆卡片'), findsOneWidget);
         expect(find.text('晚到定位命中的远行回忆'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'HomeMemoryCard steps down typography tier to retain media thumbnail for short rich-text caption',
+      (tester) async {
+        // 构造带视频嵌入的短富文本：在较大字阶（titleLarge）下会触发媒体空间保护门槛，
+        // 但回落到 bodyLarge 时可以同时容纳三行正文空间与媒体缩略图。
+        const deltaWithMedia =
+            '[{"insert":"夏夜的风\\n"},{"insert":{"video":"media/sample.mp4"}},{"insert":"\\n"}]';
+        final mediaCandidate = HomeMemoryCandidate(
+          quote: Quote(
+            id: 'rich-media-short',
+            content: '夏夜的风',
+            deltaContent: deltaWithMedia,
+            editSource: 'fullscreen',
+            date: DateTime(2025, 6, 15, 20, 0).toIso8601String(),
+          ),
+          reason: HomeMemoryReason.yearAgoToday,
+          basePriority: 100,
+          score: 100,
+          yearsAgo: 1,
+        );
+
+        // 卡片高度 ~224px（bodyHeight ≈ 128px，thumbSize ≈ 38.4px）：
+        // titleLarge 行高较大无法满足 3 * lineHeight + thumbSize + 12，
+        // 应自动回落至更小字阶并保留媒体缩略图，而不是在较大字阶处直接丢弃缩略图。
+        await tester.pumpWidget(
+          _wrapWithApp(
+            SizedBox(
+              width: 320,
+              height: 230,
+              child: HomeMemoryCard(
+                candidate: mediaCandidate,
+                showFavoriteButton: false,
+                onTapCard: (_) {},
+                onFavoriteTap: () {},
+                onFavoriteLongPress: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final theme = Theme.of(tester.element(find.byType(HomeMemoryCard)));
+        final richExcerpt = tester.widget<CollapsedRichText>(
+          find.byType(CollapsedRichText),
+        );
+        expect(find.byType(CollapsedMediaPlaceholder), findsOneWidget);
+        expect(
+          richExcerpt.baseStyle.fontSize!,
+          lessThan(theme.textTheme.titleLarge!.fontSize!),
+        );
       },
     );
   });

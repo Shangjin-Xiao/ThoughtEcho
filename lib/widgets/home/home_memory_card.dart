@@ -398,12 +398,26 @@ class _MemoryBodyAndFooter extends StatelessWidget {
         );
 
         final isRich = HomeMemoryCard.isRichText(quote);
+        final richBlocks = isRich
+            ? DeltaRichTextCache.of(quote.deltaContent)
+            : const <RichTextBlock>[];
+        final visibleRichBlocks = isRich
+            ? CollapsedRichText.visibleBlocks(richBlocks, showMedia: false)
+            : const <RichTextBlock>[];
         final media = isRich
             ? DeltaMediaCache.of(quote.deltaContent)
             : DeltaMediaSummary.empty;
-        final plainText = isRich
-            ? QuoteTextExtractor.extractPlainText(quote).trim()
-            : quote.content.trim();
+        final String plainText;
+        if (visibleRichBlocks.isNotEmpty) {
+          plainText = visibleRichBlocks
+              .map((block) => block.plainText)
+              .join('\n')
+              .trim();
+        } else if (isRich && richBlocks.isNotEmpty) {
+          plainText = '';
+        } else {
+          plainText = quote.content.trim();
+        }
         final candidateStyles = HomeMemoryCard.adaptiveBodyStyles(
           theme.textTheme,
           color: colorScheme.onSurface,
@@ -412,13 +426,18 @@ class _MemoryBodyAndFooter extends StatelessWidget {
         );
 
         final thumbSize = math.min(_maxThumbSize, bodyHeight * 0.3);
+        final wantsMedia = media.hasMedia && width.isFinite && thumbSize >= 36;
         late double lineHeight;
         late bool showMedia;
         late _Excerpt excerpt;
         var isBaseBodyTier = true;
+        double? fallbackLineHeight;
+        _Excerpt? fallbackExcerpt;
+        bool? fallbackIsBaseBodyTier;
 
         // 从最匹配的展示字阶开始尝试；若受小屏或大号无障碍字阶限制发生截断，
-        // 自动逐级回落至 bodyLarge，保证短笔记不溢出、长笔记平滑衔接底栏淡出。
+        // 或带媒体卡片在更大字阶下触碰媒体空间保护门槛，自动逐级回落至 bodyLarge，
+        // 优先保证短笔记不溢出且保留缩略图；仅当所有字阶均放不下媒体时才舍弃缩略图。
         for (var i = 0; i < candidateStyles.length; i++) {
           final style = candidateStyles[i];
           final candidateLineHeight = _lineHeightOf(
@@ -428,16 +447,16 @@ class _MemoryBodyAndFooter extends StatelessWidget {
             locale,
           );
           // 空间放不下「至少三行字 + 缩略图」时舍弃缩略图，正文优先。
-          final candidateShowMedia = media.hasMedia &&
-              width.isFinite &&
-              bodyHeight >= candidateLineHeight * 3 + thumbSize + _mediaGap &&
-              thumbSize >= 36;
+          final candidateShowMedia = wantsMedia &&
+              bodyHeight >= candidateLineHeight * 3 + thumbSize + _mediaGap;
           final textHeight = candidateShowMedia
               ? math.max(0.0, bodyHeight - thumbSize - _mediaGap)
               : bodyHeight;
           final candidateExcerpt = _buildExcerpt(
             context: context,
             isRich: isRich,
+            visibleRichBlocks: visibleRichBlocks,
+            plainText: plainText,
             style: style,
             width: width,
             height: textHeight,
@@ -446,11 +465,30 @@ class _MemoryBodyAndFooter extends StatelessWidget {
             textDirection: textDirection,
             locale: locale,
           );
+          final candidateIsBase = i == candidateStyles.length - 1;
           lineHeight = candidateLineHeight;
           showMedia = candidateShowMedia;
           excerpt = candidateExcerpt;
-          isBaseBodyTier = i == candidateStyles.length - 1;
-          if (!candidateExcerpt.truncated || isBaseBodyTier) {
+          isBaseBodyTier = candidateIsBase;
+          if (!candidateExcerpt.truncated &&
+              (!wantsMedia || candidateShowMedia)) {
+            break;
+          }
+          if (wantsMedia &&
+              !candidateShowMedia &&
+              !candidateExcerpt.truncated &&
+              fallbackExcerpt == null) {
+            fallbackLineHeight = candidateLineHeight;
+            fallbackExcerpt = candidateExcerpt;
+            fallbackIsBaseBodyTier = candidateIsBase;
+          }
+          if (candidateIsBase) {
+            if (!candidateShowMedia && fallbackExcerpt != null) {
+              lineHeight = fallbackLineHeight!;
+              showMedia = false;
+              excerpt = fallbackExcerpt;
+              isBaseBodyTier = fallbackIsBaseBodyTier!;
+            }
             break;
           }
         }
@@ -565,6 +603,8 @@ class _MemoryBodyAndFooter extends StatelessWidget {
   _Excerpt _buildExcerpt({
     required BuildContext context,
     required bool isRich,
+    required List<RichTextBlock> visibleRichBlocks,
+    required String plainText,
     required TextStyle style,
     required double width,
     required double height,
@@ -581,37 +621,29 @@ class _MemoryBodyAndFooter extends StatelessWidget {
       );
     }
 
-    if (isRich) {
-      final blocks = CollapsedRichText.visibleBlocks(
-        DeltaRichTextCache.of(quote.deltaContent),
+    if (isRich && visibleRichBlocks.isNotEmpty) {
+      // 绝不在首页挂 QuillEditor：复用笔记列表的折叠排版计划，整行截断。
+      final plan = CollapsedRichTextMetrics.plan(
+        blocks: visibleRichBlocks,
+        baseStyle: style,
+        maxWidth: width,
+        limit: height,
         showMedia: false,
+        textDirection: textDirection,
+        textScaler: textScaler,
+        locale: locale,
+        cacheContent: quote.deltaContent,
       );
-      if (blocks.isNotEmpty) {
-        // 绝不在首页挂 QuillEditor：复用笔记列表的折叠排版计划，整行截断。
-        final plan = CollapsedRichTextMetrics.plan(
-          blocks: blocks,
-          baseStyle: style,
-          maxWidth: width,
-          limit: height,
-          showMedia: false,
-          textDirection: textDirection,
-          textScaler: textScaler,
-          locale: locale,
-          cacheContent: quote.deltaContent,
+      if (plan.entries.isNotEmpty) {
+        return _Excerpt(
+          child: CollapsedRichText(plan: plan, baseStyle: style),
+          height: plan.truncated ? height : math.min(height, plan.height),
+          truncated: plan.truncated,
         );
-        if (plan.entries.isNotEmpty) {
-          return _Excerpt(
-            child: CollapsedRichText(plan: plan, baseStyle: style),
-            height: plan.truncated ? height : math.min(height, plan.height),
-            truncated: plan.truncated,
-          );
-        }
       }
     }
 
-    final text = isRich
-        ? QuoteTextExtractor.extractPlainText(quote).trim()
-        : quote.content.trim();
+    final text = plainText;
 
     final maxLines = math.max(1, (height / lineHeight + 0.001).floor());
     final painter = TextPainter(
