@@ -1153,13 +1153,23 @@ extension SmartPushScheduling on SmartPushService {
       );
       for (final candidate in batchedQuoteCandidates) {
         final hash = _contentHash(candidate.quote.content.trim());
-        if (!reserved.contains(hash)) {
+        if (!reserved.contains(hash) &&
+            (useLocalQuotesOnly ||
+                !recentDeliveredQuoteHashes.contains(hash))) {
           reserved.add(hash);
           return candidate;
         }
       }
       if (allowReuseWhenSoleChannel && batchedQuoteCandidates.isNotEmpty) {
-        return batchedQuoteCandidates.first;
+        if (useLocalQuotesOnly) {
+          return batchedQuoteCandidates.first;
+        }
+        for (final candidate in batchedQuoteCandidates) {
+          final hash = _contentHash(candidate.quote.content.trim());
+          if (!recentDeliveredQuoteHashes.contains(hash)) {
+            return candidate;
+          }
+        }
       }
       return null;
     }
@@ -1312,13 +1322,6 @@ extension SmartPushScheduling on SmartPushService {
 
       if (!onlineFetchAvailable) return null;
 
-      ({
-        Quote quote,
-        String? sourceNoteId,
-        Map<String, dynamic> quoteData,
-        String? quoteSourceFingerprint,
-      })? lastOnlineCandidate;
-
       for (var attempt = 0;
           attempt < SmartPushService._maxOnlineQuoteDedupAttempts;
           attempt++) {
@@ -1356,17 +1359,8 @@ extension SmartPushScheduling on SmartPushService {
           assignedOnlineHashes.add(hash);
           return resolved;
         }
-        lastOnlineCandidate = resolved;
       }
 
-      if (lastOnlineCandidate != null) {
-        final hash = _contentHash(lastOnlineCandidate.quote.content.trim());
-        if (!reservedForDay.contains(hash)) {
-          reservedForDay.add(hash);
-          assignedOnlineHashes.add(hash);
-          return lastOnlineCandidate;
-        }
-      }
       return null;
     }
 
@@ -3594,13 +3588,13 @@ extension SmartPushScheduling on SmartPushService {
             data,
             verifiedForCurrentSettings: verifiedOnline,
           );
-          if (built != null) {
+          if (built != null && !isExcludedContent(built.quote.content)) {
             return built;
           }
         }
       }
 
-      return cachedFallback;
+      return null;
     } catch (e) {
       AppLogger.w('解析独立每日一言失败', error: e);
       return null;

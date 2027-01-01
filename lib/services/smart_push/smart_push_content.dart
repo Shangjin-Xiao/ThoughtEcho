@@ -256,7 +256,6 @@ extension SmartPushContentSelection on SmartPushService {
         data = cachedData;
       } else {
         AppLogger.d('每日一言缓存未命中、已推送过或非在线内容，优先拉取新内容');
-        data = cachedData;
         for (var attempt = 0;
             attempt < SmartPushService._maxOnlineQuoteDedupAttempts;
             attempt++) {
@@ -267,16 +266,19 @@ extension SmartPushContentSelection on SmartPushService {
           );
           if (fresh == null) break;
           final isOnline = SmartPushService._isOnlineDailyQuotePayload(fresh);
-          if (data == null ||
-              isOnline ||
-              !SmartPushService._isOnlineDailyQuotePayload(data)) {
-            data = fresh;
-          }
           if (!useLocalQuotesOnly && !isOnline) {
             // 离线、网络异常或限流时已触发回退，停止继续请求避免重复超时
+            final freshType = (fresh['type'] as String?)?.trim() ?? '';
+            final freshContent = (fresh['hitokoto'] as String?)?.trim() ?? '';
+            if (freshType != 'offline' &&
+                freshType != 'local-empty' &&
+                freshContent.isNotEmpty) {
+              data = fresh;
+            }
             break;
           }
           if (isUsable(fresh)) {
+            data = fresh;
             break;
           }
         }

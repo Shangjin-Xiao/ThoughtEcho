@@ -589,5 +589,263 @@ void main() {
         );
       },
     );
+
+    test(
+      'immediate daily quote push discards stale recently-delivered online cache and falls back to local quote on 429',
+      () async {
+        final now = DateTime.now();
+        currentNow = now;
+        const staleOnlineQuote = '两天前已推送过的过期在线缓存。';
+        const localFallbackQuote = '限流后应选用的本地回退短句。';
+
+        databaseService.localDailyQuoteResult = {
+          'content': localFallbackQuote,
+          'type': 'local',
+          'local_quote_id': '11111111-1111-1111-1111-111111111111',
+          'from_who': '示例作者',
+          'from': '示例笔记',
+        };
+        storage.values['smart_push_prescheduled_entries_v1'] = jsonEncode([
+          {
+            'id': 100000002,
+            'epochMs':
+                now.subtract(const Duration(days: 2)).millisecondsSinceEpoch,
+            'isDailyQuote': true,
+            'contentType': 'dailyQuote',
+            'accounted': true,
+            'dailyQuoteData': {
+              'hitokoto': staleOnlineQuote,
+              'from_who': '示例作者',
+              'from': '示例来源',
+              'type': 'i',
+              'provider': 'hitokoto',
+            },
+          },
+        ]);
+        storage.values['smart_push_last_daily_quote'] = jsonEncode({
+          'hitokoto': staleOnlineQuote,
+          'from_who': '示例作者',
+          'from': '示例来源',
+          'type': 'i',
+          'provider': 'hitokoto',
+        });
+        storage.values['smart_push_last_daily_quote_date'] =
+            now.toIso8601String().substring(0, 10);
+
+        ApiService.debugIsConnectedOverride = true;
+        ApiService.debugHttpGetOverride = (
+          url, {
+          headers,
+          timeoutSeconds,
+        }) async =>
+            HttpResponse('Too Many Requests', 429);
+
+        storage.values['smart_push_settings_v2'] = jsonEncode(
+          const SmartPushSettings(
+            enabled: false,
+            dailyQuotePushEnabled: true,
+            dailyQuotePushTime: PushTimeSlot(hour: 8, minute: 0),
+          ).toJson(),
+        );
+        final service = SmartPushService(
+          databaseService: databaseService,
+          locationService: LocationService(),
+          mmkvService: storage,
+          notificationsPlugin: notificationsPlugin,
+          isAndroidOverride: true,
+          isIOSOverride: false,
+          timeZoneOverride: 'Etc/GMT-8',
+          canScheduleExactAlarmsOverride: () async => true,
+          nowProvider: () => now,
+        );
+        addTearDown(service.dispose);
+        notificationsPlugin.shownCalls.clear();
+
+        await service.checkAndPush(
+          isBackground: true,
+          triggerKind: 'dailyQuote',
+        );
+
+        expect(notificationsPlugin.shownCalls, hasLength(1));
+        expect(
+          notificationsPlugin.shownCalls.single.body,
+          contains(localFallbackQuote),
+        );
+        expect(
+          notificationsPlugin.shownCalls.single.body,
+          isNot(contains(staleOnlineQuote)),
+        );
+      },
+    );
+
+    test(
+      'Android 3-day pre-schedule falls back to non-recent local note when online retries only return recently delivered quotes',
+      () async {
+        const recentOnlineQuote = '最近七天已推过的在线重复句。';
+        const recentLocalQuote = '最近七天已推过的本地回退句。';
+        const freshLocalNote = '本地历史笔记一：不应覆盖在线一言。';
+
+        databaseService.localDailyQuoteResult = {
+          'content': recentLocalQuote,
+          'type': 'local',
+          'local_quote_id': '11111111-1111-1111-1111-111111111111',
+          'from_who': '示例作者',
+          'from': '示例笔记',
+        };
+        storage.values['smart_push_prescheduled_entries_v1'] = jsonEncode([
+          {
+            'id': 100000010,
+            'epochMs': currentNow
+                .subtract(const Duration(days: 2))
+                .millisecondsSinceEpoch,
+            'isDailyQuote': true,
+            'contentType': 'dailyQuote',
+            'accounted': true,
+            'dailyQuoteData': {
+              'hitokoto': recentOnlineQuote,
+              'type': 'i',
+              'provider': 'hitokoto',
+            },
+          },
+          {
+            'id': 100000011,
+            'epochMs': currentNow
+                .subtract(const Duration(days: 1))
+                .millisecondsSinceEpoch,
+            'isDailyQuote': true,
+            'contentType': 'dailyQuote',
+            'accounted': true,
+            'dailyQuoteData': {
+              'hitokoto': recentLocalQuote,
+              'type': 'local',
+              'local_quote_id': '11111111-1111-1111-1111-111111111111',
+            },
+          },
+        ]);
+
+        var httpCalls = 0;
+        ApiService.debugIsConnectedOverride = true;
+        ApiService.debugHttpGetOverride = (
+          url, {
+          headers,
+          timeoutSeconds,
+        }) async {
+          httpCalls++;
+          return HttpResponse(
+            jsonEncode({
+              'hitokoto': recentOnlineQuote,
+              'from_who': '示例作者',
+              'from': '示例来源',
+              'type': 'i',
+            }),
+            200,
+          );
+        };
+
+        storage.values['smart_push_settings_v2'] = jsonEncode(
+          const SmartPushSettings(
+            enabled: true,
+            dailyQuotePushEnabled: true,
+            dailyQuotePushTime: PushTimeSlot(hour: 8, minute: 0),
+          ).toJson(),
+        );
+        final service = createAndroidService();
+        addTearDown(service.dispose);
+        await service.initialize();
+
+        expect(httpCalls, greaterThanOrEqualTo(2));
+        final dailyCalls = notificationsPlugin.scheduledCalls
+            .where((c) => (c.payload ?? '').contains('contentType:dailyQuote'))
+            .toList();
+        expect(dailyCalls, isNotEmpty);
+        final bodies = dailyCalls.map((c) => c.body ?? '').toList();
+        expect(bodies.every((b) => !b.contains(recentOnlineQuote)), isTrue);
+        expect(bodies.every((b) => !b.contains(recentLocalQuote)), isTrue);
+        expect(
+          bodies.any((b) => b.contains(freshLocalNote)),
+          isTrue,
+          reason: 'bodies=$bodies',
+        );
+      },
+    );
+
+    test(
+      'iOS standalone daily quote skips excluded cached and repeated online quotes instead of scheduling duplicates',
+      () async {
+        const recentQuote = 'iOS七天内已推过的重复一言。';
+        storage.values['smart_push_settings_v2'] = jsonEncode(
+          const SmartPushSettings(
+            enabled: false,
+            dailyQuotePushEnabled: true,
+            dailyQuotePushTime: PushTimeSlot(hour: 8, minute: 0),
+          ).toJson(),
+        );
+        storage.values['smart_push_prescheduled_entries_v1'] = jsonEncode([
+          {
+            'id': 100000020,
+            'epochMs': currentNow
+                .subtract(const Duration(days: 3))
+                .millisecondsSinceEpoch,
+            'isDailyQuote': true,
+            'contentType': 'dailyQuote',
+            'accounted': true,
+            'dailyQuoteData': {
+              'hitokoto': recentQuote,
+              'type': 'i',
+              'provider': 'hitokoto',
+            },
+          },
+        ]);
+        storage.values['smart_push_last_daily_quote'] = jsonEncode({
+          'hitokoto': recentQuote,
+          'type': 'i',
+          'provider': 'hitokoto',
+        });
+        storage.values['smart_push_last_daily_quote_date'] =
+            currentNow.toIso8601String().substring(0, 10);
+
+        var httpCalls = 0;
+        ApiService.debugIsConnectedOverride = true;
+        ApiService.debugHttpGetOverride = (
+          url, {
+          headers,
+          timeoutSeconds,
+        }) async {
+          httpCalls++;
+          return HttpResponse(
+            jsonEncode({
+              'hitokoto': recentQuote,
+              'from_who': '示例作者',
+              'from': '示例来源',
+              'type': 'i',
+            }),
+            200,
+          );
+        };
+
+        final service = SmartPushService(
+          databaseService: databaseService,
+          locationService: LocationService(),
+          mmkvService: storage,
+          notificationsPlugin: notificationsPlugin,
+          isAndroidOverride: false,
+          isIOSOverride: true,
+          timeZoneOverride: 'Etc/GMT-8',
+          canScheduleExactAlarmsOverride: () async => true,
+          registerPreScheduleRenewalOverride: () async {},
+          cancelPreScheduleRenewalOverride: () async {},
+          nowProvider: () => currentNow,
+        );
+        addTearDown(service.dispose);
+        await service.initialize();
+
+        expect(httpCalls, equals(2));
+        expect(notificationsPlugin.scheduledCalls, hasLength(1));
+        expect(
+          notificationsPlugin.scheduledCalls.single.body ?? '',
+          isNot(contains(recentQuote)),
+        );
+      },
+    );
   });
 }
