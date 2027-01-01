@@ -110,6 +110,7 @@ android {
                 'enableSoftwareRendering': 'true',
                 'enableImpeller': 'false'
             ]
+            proguardFile 'proguard-rules-arm32.pro'
         }
         play {
             dimension "distribution"
@@ -150,6 +151,11 @@ android {
             // 性能优化
             zipAlignEnabled true
             debuggable false
+
+            // 生成原生符号表供 Play 崩溃分析，不影响用户下载体积
+            ndk {
+                debugSymbolLevel = 'SYMBOL_TABLE'
+            }
         }
         profile {
             initWith debug

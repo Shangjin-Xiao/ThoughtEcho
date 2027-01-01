@@ -206,6 +206,57 @@ void main() {
         expect(content, isNot(contains('com.tencent:mmkv')));
       }
     });
+
+    test(
+        'isolates arm32 R8 disable flags and configures release native debug symbols',
+        () {
+      final buildGradle = File('android/app/build.gradle').readAsStringSync();
+      final sharedProguardRules =
+          File('android/app/proguard-rules.pro').readAsStringSync();
+      final arm32ProguardRules =
+          File('android/app/proguard-rules-arm32.pro').readAsStringSync();
+
+      expect(sharedProguardRules, isNot(contains('-dontoptimize')));
+      expect(sharedProguardRules, isNot(contains('-dontpreverify')));
+      expect(arm32ProguardRules, contains('-dontoptimize'));
+      expect(arm32ProguardRules, contains('-dontpreverify'));
+
+      final arm32Block = RegExp(
+        r'arm32Compat\s*\{[\s\S]*?\r?\n        \}',
+      ).firstMatch(buildGradle);
+      expect(arm32Block, isNotNull);
+      expect(
+        arm32Block!.group(0),
+        contains("proguardFile 'proguard-rules-arm32.pro'"),
+      );
+
+      for (final flavor in ['standard64', 'play']) {
+        final flavorBlock = RegExp(
+          '$flavor' r'\s*\{[\s\S]*?\r?\n        \}',
+        ).firstMatch(buildGradle);
+        expect(flavorBlock, isNotNull);
+        expect(
+          flavorBlock!.group(0),
+          isNot(contains('proguard-rules-arm32.pro')),
+        );
+      }
+
+      final releaseBlock = RegExp(
+        r'buildTypes\s*\{[\s\S]*?release\s*\{([\s\S]*?)\r?\n        \}',
+      ).firstMatch(buildGradle);
+      expect(releaseBlock, isNotNull);
+      final releaseBody = releaseBlock!.group(1)!;
+      expect(releaseBody, contains('proguard-android-optimize.txt'));
+      expect(releaseBody, isNot(contains('proguard-rules-arm32.pro')));
+      expect(
+        releaseBody,
+        matches(
+          RegExp(
+            r'ndk\s*\{\s*debugSymbolLevel\s*=\s*[\x27"]SYMBOL_TABLE[\x27"]\s*\}',
+          ),
+        ),
+      );
+    });
   });
 
   group('Android Play API 36 and foreground service manifest config', () {
