@@ -5083,5 +5083,6 @@
   "aiResponseLanguageSheetDesc": "오늘의 생각, 주기 인사이트, AI 카드에 주로 적용됩니다. Thoughter 대화는 입력한 언어를 우선 따릅니다.",
   "aiResponseLanguageCustom": "사용자 지정 언어",
   "aiResponseLanguageCustomHint": "예: Čeština, Polski, Tiếng Việt",
-  "aiResponseLanguageSaved": "AI 응답 언어를 {language}(으)로 설정했습니다"
+  "aiResponseLanguageSaved": "AI 응답 언어를 {language}(으)로 설정했습니다",
+  "aiResponseLanguageSaveFailed": "AI 응답 언어를 저장하지 못했습니다. 다시 시도해 주세요."
 }

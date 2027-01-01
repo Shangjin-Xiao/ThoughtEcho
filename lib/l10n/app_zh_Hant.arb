@@ -5368,5 +5368,6 @@
   "aiResponseLanguageSheetDesc": "主要用於今日思考、週期洞察與 AI 卡片；Thoughter 自由對話仍優先跟隨你輸入的語言。",
   "aiResponseLanguageCustom": "自訂語言",
   "aiResponseLanguageCustomHint": "例如：Čeština、捷克語、粵語",
-  "aiResponseLanguageSaved": "AI 回覆語言已設為：{language}"
+  "aiResponseLanguageSaved": "AI 回覆語言已設為：{language}",
+  "aiResponseLanguageSaveFailed": "儲存 AI 回覆語言失敗，請重試"
 }

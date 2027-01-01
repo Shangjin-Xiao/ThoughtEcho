@@ -387,7 +387,7 @@ class _AISettingsPageState extends State<AISettingsPage> {
         source: 'AISettingsPage',
       );
       if (!context.mounted) return;
-      AppSnackBar.error(context, l10n.aiCardSaveFailedGeneric);
+      AppSnackBar.error(context, l10n.aiResponseLanguageSaveFailed);
     }
   }
 }

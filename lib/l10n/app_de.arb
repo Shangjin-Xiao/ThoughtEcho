@@ -248,5 +248,6 @@
   "aiResponseLanguageSheetDesc": "Legt die Sprache für Tagesimpuls, periodische Einblicke und KI-Karten fest. Der Thoughter-Chat folgt weiterhin deiner Eingabesprache.",
   "aiResponseLanguageCustom": "Benutzerdefinierte Sprache",
   "aiResponseLanguageCustomHint": "z. B. Čeština, Polski, Schweizerdeutsch",
-  "aiResponseLanguageSaved": "KI-Antwortsprache auf {language} eingestellt"
+  "aiResponseLanguageSaved": "KI-Antwortsprache auf {language} eingestellt",
+  "aiResponseLanguageSaveFailed": "KI-Antwortsprache konnte nicht gespeichert werden. Bitte versuche es erneut."
 }

@@ -5083,5 +5083,6 @@
   "aiResponseLanguageSheetDesc": "今日のヒント・定期インサイト・AIカードに適用されます。Thoughter の自由会話は入力言語を優先します。",
   "aiResponseLanguageCustom": "カスタム言語",
   "aiResponseLanguageCustomHint": "例：Čeština、Polski、関西弁",
-  "aiResponseLanguageSaved": "AI の返答言語を「{language}」に設定しました"
+  "aiResponseLanguageSaved": "AI の返答言語を「{language}」に設定しました",
+  "aiResponseLanguageSaveFailed": "AI の返答言語を保存できませんでした。もう一度お試しください。"
 }

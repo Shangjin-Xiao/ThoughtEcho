@@ -5428,5 +5428,6 @@
         "type": "String"
       }
     }
-  }
+  },
+  "aiResponseLanguageSaveFailed": "Failed to save AI response language. Please try again."
 }

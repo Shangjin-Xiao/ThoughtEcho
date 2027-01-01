@@ -5451,5 +5451,6 @@
         "type": "String"
       }
     }
-  }
+  },
+  "aiResponseLanguageSaveFailed": "保存 AI 回复语言失败，请重试"
 }

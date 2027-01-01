@@ -248,5 +248,6 @@
   "aiResponseLanguageSheetDesc": "Define el idioma para la inspiración diaria, los análisis periódicos y las tarjetas de IA. El chat de Thoughter sigue el idioma que escribas.",
   "aiResponseLanguageCustom": "Idioma personalizado",
   "aiResponseLanguageCustomHint": "p. ej., Čeština, Polski, Català",
-  "aiResponseLanguageSaved": "Idioma de respuesta de la IA establecido en {language}"
+  "aiResponseLanguageSaved": "Idioma de respuesta de la IA establecido en {language}",
+  "aiResponseLanguageSaveFailed": "No se pudo guardar el idioma de respuesta de la IA. Inténtalo de nuevo."
 }

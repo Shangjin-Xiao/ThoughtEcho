@@ -5076,5 +5076,6 @@
   "aiResponseLanguageSheetDesc": "Définit la langue des pistes quotidiennes, analyses périodiques et cartes IA. Le chat Thoughter suit toujours la langue que vous écrivez.",
   "aiResponseLanguageCustom": "Langue personnalisée",
   "aiResponseLanguageCustomHint": "ex. : Čeština, Polski, Occitan",
-  "aiResponseLanguageSaved": "Langue de réponse de l'IA définie sur {language}"
+  "aiResponseLanguageSaved": "Langue de réponse de l'IA définie sur {language}",
+  "aiResponseLanguageSaveFailed": "Impossible d'enregistrer la langue de réponse de l'IA. Veuillez réessayer."
 }
