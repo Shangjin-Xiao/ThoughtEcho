@@ -987,6 +987,11 @@ extension SmartPushScheduling on SmartPushService {
         useLocalQuotesOnly && offlineQuoteSource != 'tagOnly';
     final todayKeyForQuotes =
         tz.TZDateTime.from(_now(), tz.local).toIso8601String().substring(0, 10);
+    final currentDailyQuoteFp =
+        _currentDailyQuoteSourceFingerprint(appSettingsForQuotes);
+    final recentDeliveredQuoteHashes = _getRecentDeliveredDailyQuoteHashes(
+      now: _now(),
+    );
     final reservedQuoteHashesByDay = <String, Set<String>>{
       if (_getDailyQuotePushedHashesForDate(todayKeyForQuotes).isNotEmpty)
         todayKeyForQuotes: Set<String>.from(
@@ -1006,6 +1011,41 @@ extension SmartPushScheduling on SmartPushService {
       reservedQuoteHashesByDay
           .putIfAbsent(prevDayKey, () => <String>{})
           .add(_contentHash(prevQuoteText));
+    }
+
+    ({
+      Quote quote,
+      String? sourceNoteId,
+      Map<String, dynamic> quoteData,
+      String? quoteSourceFingerprint,
+    })? buildResolvedQuoteFromMap(
+      Map<String, dynamic> map, {
+      required bool verifiedForCurrentSettings,
+    }) {
+      final content = (map['hitokoto'] as String?)?.trim() ?? '';
+      if (content.isEmpty) return null;
+      final fromWho = (map['from_who'] as String?)?.trim() ?? '';
+      final from = (map['from'] as String?)?.trim() ?? '';
+      final rawLocalId = map['local_quote_id'];
+      final sourceNoteId =
+          (rawLocalId is String && rawLocalId.isNotEmpty) ? rawLocalId : null;
+      final fp = verifiedForCurrentSettings ? currentDailyQuoteFp : null;
+      final copied = Map<String, dynamic>.from(map);
+      if (fp != null) {
+        copied['quote_source_fingerprint'] = fp;
+      }
+      return (
+        quote: Quote(
+          id: sourceNoteId,
+          content: content,
+          date: _now().toIso8601String(),
+          sourceAuthor: fromWho.isNotEmpty ? fromWho : null,
+          source: from.isNotEmpty ? from : null,
+        ),
+        sourceNoteId: sourceNoteId,
+        quoteData: copied,
+        quoteSourceFingerprint: fp,
+      );
     }
 
     final batchedQuoteCandidates = <({
@@ -1034,10 +1074,17 @@ extension SmartPushScheduling on SmartPushService {
 
     var primaryQuoteLoaded = false;
     var notesCandidatesLoaded = false;
+    var onlineFetchAvailable = !useLocalQuotesOnly;
+    var localFallbackAlreadyQueried = false;
+    var todayOnlineCacheChecked = false;
+    final assignedOnlineHashes = <String>{};
+
     Future<void> ensureQuoteCandidatesLoaded({List<Quote>? loadedNotes}) async {
       if (!primaryQuoteLoaded) {
         primaryQuoteLoaded = true;
-        addCandidateIfDistinct(await resolvePrimaryDailyQuoteOnce());
+        if (!localFallbackAlreadyQueried) {
+          addCandidateIfDistinct(await resolvePrimaryDailyQuoteOnce());
+        }
       }
       if (!notesCandidatesLoaded &&
           loadedNotes != null &&
@@ -1106,13 +1153,23 @@ extension SmartPushScheduling on SmartPushService {
       );
       for (final candidate in batchedQuoteCandidates) {
         final hash = _contentHash(candidate.quote.content.trim());
-        if (!reserved.contains(hash)) {
+        if (!reserved.contains(hash) &&
+            (useLocalQuotesOnly ||
+                !recentDeliveredQuoteHashes.contains(hash))) {
           reserved.add(hash);
           return candidate;
         }
       }
       if (allowReuseWhenSoleChannel && batchedQuoteCandidates.isNotEmpty) {
-        return batchedQuoteCandidates.first;
+        if (useLocalQuotesOnly) {
+          return batchedQuoteCandidates.first;
+        }
+        for (final candidate in batchedQuoteCandidates) {
+          final hash = _contentHash(candidate.quote.content.trim());
+          if (!recentDeliveredQuoteHashes.contains(hash)) {
+            return candidate;
+          }
+        }
       }
       return null;
     }
@@ -1170,6 +1227,143 @@ extension SmartPushScheduling on SmartPushService {
       }
     }
 
+    final reusablePendingDailyByDay = <String,
+        ({
+      Quote quote,
+      String? sourceNoteId,
+      Map<String, dynamic> quoteData,
+      String? quoteSourceFingerprint,
+    })>{};
+    if (!useLocalQuotesOnly && _settings.dailyQuotePushEnabled) {
+      for (final prev in previousEntries) {
+        if (!prev.isDailyQuote || prev.epochMs <= nowMsForQuotes) continue;
+        final isStillPending =
+            pendingRequestIds != null && pendingRequestIds.contains(prev.id);
+        if (!isStillPending) continue;
+        final data = prev.dailyQuoteData;
+        if (data == null ||
+            !SmartPushService._isOnlineDailyQuotePayload(data)) {
+          continue;
+        }
+        if (prev.quoteSourceFingerprint != currentDailyQuoteFp) continue;
+        final prevLocal = tz.TZDateTime.fromMillisecondsSinceEpoch(
+          tz.local,
+          prev.epochMs,
+        );
+        final effHour = prev.slotHour ?? prevLocal.hour;
+        final effMinute = prev.slotMinute ?? prevLocal.minute;
+        if (effHour != dailySlot.hour || effMinute != dailySlot.minute) {
+          continue;
+        }
+        final resolved = buildResolvedQuoteFromMap(
+          data,
+          verifiedForCurrentSettings: true,
+        );
+        if (resolved == null) continue;
+        final hash = _contentHash(resolved.quote.content.trim());
+        if (recentDeliveredQuoteHashes.contains(hash)) continue;
+        final prevDayKey = prevLocal.toIso8601String().substring(0, 10);
+        reusablePendingDailyByDay[prevDayKey] = resolved;
+        assignedOnlineHashes.add(hash);
+      }
+    }
+
+    Future<
+        ({
+          Quote quote,
+          String? sourceNoteId,
+          Map<String, dynamic> quoteData,
+          String? quoteSourceFingerprint,
+        })?> tryResolveOnlineDailyQuoteForDay(
+      String dayKey, {
+      required bool isToday,
+      bool isIndependentDailySlot = false,
+    }) async {
+      if (useLocalQuotesOnly) return null;
+      final reservedForDay = reservedQuoteHashesByDay.putIfAbsent(
+        dayKey,
+        () => <String>{},
+      );
+
+      if (isIndependentDailySlot) {
+        final reused = reusablePendingDailyByDay[dayKey];
+        if (reused != null) {
+          final hash = _contentHash(reused.quote.content.trim());
+          if (!reservedForDay.contains(hash)) {
+            reservedForDay.add(hash);
+            assignedOnlineHashes.add(hash);
+            return reused;
+          }
+        }
+      }
+
+      if (isToday && !todayOnlineCacheChecked) {
+        todayOnlineCacheChecked = true;
+        final cached = await getCachedDailyQuoteForToday();
+        if (cached != null &&
+            _doesDailyQuoteMatchAppSettings(cached, appSettingsForQuotes) &&
+            SmartPushService._isOnlineDailyQuotePayload(cached)) {
+          final resolved = buildResolvedQuoteFromMap(
+            cached,
+            verifiedForCurrentSettings: true,
+          );
+          if (resolved != null) {
+            final hash = _contentHash(resolved.quote.content.trim());
+            if (!reservedForDay.contains(hash) &&
+                !recentDeliveredQuoteHashes.contains(hash) &&
+                !assignedOnlineHashes.contains(hash)) {
+              reservedForDay.add(hash);
+              assignedOnlineHashes.add(hash);
+              return resolved;
+            }
+          }
+        }
+      }
+
+      if (!onlineFetchAvailable) return null;
+
+      for (var attempt = 0;
+          attempt < SmartPushService._maxOnlineQuoteDedupAttempts;
+          attempt++) {
+        final fetched = await _loadDailyQuoteData(
+          preferCache: false,
+          updateTodayCache: isToday,
+          timeoutSeconds:
+              SmartPushService._preScheduleOnlineQuoteTimeoutSeconds,
+        );
+        if (fetched == null ||
+            !SmartPushService._isOnlineDailyQuotePayload(fetched)) {
+          // 本轮遇到离线、网络异常或限流回退时立刻短路，避免对后续日期重复等待超时
+          onlineFetchAvailable = false;
+          localFallbackAlreadyQueried = true;
+          if (fetched != null && (fetched['type'] as String?) == 'local') {
+            addCandidateIfDistinct(
+              buildResolvedQuoteFromMap(
+                fetched,
+                verifiedForCurrentSettings: false,
+              ),
+            );
+          }
+          break;
+        }
+        final resolved = buildResolvedQuoteFromMap(
+          fetched,
+          verifiedForCurrentSettings: true,
+        );
+        if (resolved == null) break;
+        final hash = _contentHash(resolved.quote.content.trim());
+        if (!reservedForDay.contains(hash) &&
+            !recentDeliveredQuoteHashes.contains(hash) &&
+            !assignedOnlineHashes.contains(hash)) {
+          reservedForDay.add(hash);
+          assignedOnlineHashes.add(hash);
+          return resolved;
+        }
+      }
+
+      return null;
+    }
+
     final preClaimedIndependentDailyQuotes = <String,
         ({
       Quote quote,
@@ -1181,11 +1375,20 @@ extension SmartPushScheduling on SmartPushService {
     Future<void> ensureIndependentDailyQuotesClaimed({
       List<Quote>? loadedNotes,
     }) async {
-      await ensureQuoteCandidatesLoaded(loadedNotes: loadedNotes);
       if (independentDailyQuotesClaimed) return;
       independentDailyQuotesClaimed = true;
       for (final scheduledDate in dailyDates) {
         final dayKey = scheduledDate.toIso8601String().substring(0, 10);
+        final online = await tryResolveOnlineDailyQuoteForDay(
+          dayKey,
+          isToday: dayKey == todayKeyForQuotes,
+          isIndependentDailySlot: true,
+        );
+        if (online != null) {
+          preClaimedIndependentDailyQuotes[dayKey] = online;
+          continue;
+        }
+        await ensureQuoteCandidatesLoaded(loadedNotes: loadedNotes);
         preClaimedIndependentDailyQuotes[dayKey] = claimQuoteForDate(
           dayKey,
           allowReuseWhenSoleChannel: true,
@@ -1205,9 +1408,15 @@ extension SmartPushScheduling on SmartPushService {
     }) async {
       if (independentDailyQuoteDays.isNotEmpty) {
         await ensureIndependentDailyQuotesClaimed(loadedNotes: loadedNotes);
-      } else {
-        await ensureQuoteCandidatesLoaded(loadedNotes: loadedNotes);
       }
+      final online = await tryResolveOnlineDailyQuoteForDay(
+        dayKey,
+        isToday: dayKey == todayKeyForQuotes,
+      );
+      if (online != null) {
+        return online;
+      }
+      await ensureQuoteCandidatesLoaded(loadedNotes: loadedNotes);
       final hasIndependentOnDay = independentDailyQuoteDays.contains(dayKey);
       final distinct = claimQuoteForDate(
         dayKey,
@@ -3261,11 +3470,12 @@ extension SmartPushScheduling on SmartPushService {
       final appSettings = _loadStoredAppSettings();
       final currentFp = _currentDailyQuoteSourceFingerprint(appSettings);
       final excluded = excludeQuoteContent?.trim() ?? '';
+      final recentHashes = _getRecentDeliveredDailyQuoteHashes();
       bool isExcludedContent(String candidate) {
         final trimmed = candidate.trim();
         if (trimmed.isEmpty) return false;
         if (excluded.isNotEmpty && trimmed == excluded) return true;
-        return _hasDailyQuoteContentPushed(trimmed);
+        return recentHashes.contains(_contentHash(trimmed));
       }
 
       ({
@@ -3339,6 +3549,7 @@ extension SmartPushScheduling on SmartPushService {
             )
           : null;
       if (cachedFallback != null &&
+          SmartPushService._isOnlineDailyQuotePayload(cachedToday!) &&
           !isExcludedContent(cachedFallback.quote.content)) {
         return cachedFallback;
       }
@@ -3346,13 +3557,16 @@ extension SmartPushScheduling on SmartPushService {
       var data = await _loadDailyQuoteData(
         preferCache: false,
         updateTodayCache: updateTodayCache,
+        timeoutSeconds: SmartPushService._preScheduleOnlineQuoteTimeoutSeconds,
       );
-      if (data != null) {
+      if (data != null && SmartPushService._isOnlineDailyQuotePayload(data)) {
         final firstContent = (data['hitokoto'] as String?)?.trim() ?? '';
         if (firstContent.isNotEmpty && isExcludedContent(firstContent)) {
           final secondAttempt = await _loadDailyQuoteData(
             preferCache: false,
             updateTodayCache: updateTodayCache,
+            timeoutSeconds:
+                SmartPushService._preScheduleOnlineQuoteTimeoutSeconds,
           );
           if (secondAttempt != null) {
             data = secondAttempt;
@@ -3366,19 +3580,20 @@ extension SmartPushScheduling on SmartPushService {
         if (type != 'offline' &&
             type != 'local-empty' &&
             provider != 'offline') {
-          final verifiedOnline = type != 'local' &&
-              _doesDailyQuoteMatchAppSettings(data, appSettings);
+          final verifiedOnline =
+              SmartPushService._isOnlineDailyQuotePayload(data) &&
+                  _doesDailyQuoteMatchAppSettings(data, appSettings);
           final built = buildResolvedFromMap(
             data,
             verifiedForCurrentSettings: verifiedOnline,
           );
-          if (built != null) {
+          if (built != null && !isExcludedContent(built.quote.content)) {
             return built;
           }
         }
       }
 
-      return cachedFallback ?? await _resolvePreScheduleDailyQuote();
+      return null;
     } catch (e) {
       AppLogger.w('解析独立每日一言失败', error: e);
       return null;

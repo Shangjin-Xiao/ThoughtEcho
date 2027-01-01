@@ -98,6 +98,8 @@ class SmartPushService extends ChangeNotifier {
   static const Duration _preScheduleRenewalFrequency = Duration(hours: 24);
   static const Duration _deliveredEntryRetention = Duration(days: 7);
   static const Duration _resumeRefreshMinInterval = Duration(hours: 6);
+  static const int _preScheduleOnlineQuoteTimeoutSeconds = 5;
+  static const int _maxOnlineQuoteDedupAttempts = 2;
   static const String _notificationChannelId = 'smart_push_channel';
   static const String _notificationChannelName = '智能推送';
   static const String kFavoriteNotificationActionId =
@@ -680,6 +682,44 @@ class SmartPushService extends ChangeNotifier {
   String _contentHash(String content) {
     final key = content.length > 50 ? content.substring(0, 50) : content;
     return key.hashCode.toRadixString(36);
+  }
+
+  /// 获取最近 [window] 天内已推送过的每日一言内容哈希集合（兼容跨日去重）
+  Set<String> _getRecentDeliveredDailyQuoteHashes({
+    Duration window = _deliveredEntryRetention,
+    DateTime? now,
+  }) {
+    final referenceNow = now ?? _now();
+    final todayKey = referenceNow.toIso8601String().substring(0, 10);
+    final hashes = <String>{
+      ..._getDailyQuotePushedHashesForDate(todayKey),
+    };
+    final nowMs = referenceNow.millisecondsSinceEpoch;
+    final cutoffMs = nowMs - window.inMilliseconds;
+    for (final entry in _loadTrackedPreScheduledEntries()) {
+      if (entry.epochMs <= 0 ||
+          entry.epochMs > nowMs ||
+          entry.epochMs < cutoffMs) {
+        continue;
+      }
+      final quoteText =
+          (entry.dailyQuoteData?['hitokoto'] as String?)?.trim() ?? '';
+      if (quoteText.isNotEmpty) {
+        hashes.add(_contentHash(quoteText));
+      }
+    }
+    return hashes;
+  }
+
+  /// 判断每日一言数据是否来自在线提供商（排除本地笔记、离线占位、空状态及默认回退语录）
+  static bool _isOnlineDailyQuotePayload(Map<String, dynamic> data) {
+    final type = (data['type'] as String?)?.trim() ?? '';
+    final provider = (data['provider'] as String?)?.trim() ?? '';
+    return type != 'local' &&
+        type != 'offline' &&
+        type != 'local-empty' &&
+        provider != 'offline' &&
+        provider != 'default';
   }
 
   // ================================================================

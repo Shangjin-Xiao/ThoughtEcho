@@ -236,33 +236,74 @@ extension SmartPushContentSelection on SmartPushService {
         String? quoteSourceFingerprint,
       })?> _fetchDailyQuoteResolved() async {
     try {
-      // 先尝试缓存
-      var data = await _loadDailyQuoteData();
-      if (data == null) return null;
-
-      // 如果缓存的内容已经推送过，请求新的
-      final cachedContent = data['hitokoto'] as String? ?? '';
-      if (cachedContent.isNotEmpty &&
-          _hasDailyQuoteContentPushed(cachedContent)) {
-        AppLogger.d('缓存的每日一言已推送过，请求新内容');
-        data = await _loadDailyQuoteData(preferCache: false);
-        if (data == null) return null;
+      final useLocalQuotesOnly = _loadStoredAppSettings().useLocalQuotesOnly;
+      final recentHashes = _getRecentDeliveredDailyQuoteHashes();
+      bool isUsable(Map<String, dynamic> candidate) {
+        final content = (candidate['hitokoto'] as String?)?.trim() ?? '';
+        if (content.isEmpty) return false;
+        if (recentHashes.contains(_contentHash(content))) return false;
+        if (!useLocalQuotesOnly &&
+            !SmartPushService._isOnlineDailyQuotePayload(candidate)) {
+          return false;
+        }
+        return true;
       }
 
-      final fromWho = data['from_who'] as String? ?? '';
-      final from = data['from'] as String? ?? '';
-      final rawLocalId = data['local_quote_id'];
+      // 先尝试当日缓存；仅在缓存命中且未近期推送、且符合在线模式要求时直接复用
+      final cachedData = await getCachedDailyQuoteForToday();
+      Map<String, dynamic>? data;
+      if (cachedData != null && isUsable(cachedData)) {
+        data = cachedData;
+      } else {
+        AppLogger.d('每日一言缓存未命中、已推送过或非在线内容，优先拉取新内容');
+        for (var attempt = 0;
+            attempt < SmartPushService._maxOnlineQuoteDedupAttempts;
+            attempt++) {
+          final fresh = await _loadDailyQuoteData(
+            preferCache: false,
+            timeoutSeconds:
+                SmartPushService._preScheduleOnlineQuoteTimeoutSeconds,
+          );
+          if (fresh == null) break;
+          final isOnline = SmartPushService._isOnlineDailyQuotePayload(fresh);
+          if (!useLocalQuotesOnly && !isOnline) {
+            // 离线、网络异常或限流时已触发回退，停止继续请求避免重复超时
+            final freshType = (fresh['type'] as String?)?.trim() ?? '';
+            final freshContent = (fresh['hitokoto'] as String?)?.trim() ?? '';
+            if (freshType != 'offline' &&
+                freshType != 'local-empty' &&
+                freshContent.isNotEmpty) {
+              data = fresh;
+            }
+            break;
+          }
+          if (isUsable(fresh)) {
+            data = fresh;
+            break;
+          }
+        }
+      }
+      if (data == null) return null;
+
+      final resolvedData = data;
+      final resolvedContent =
+          (resolvedData['hitokoto'] as String?)?.trim() ?? '';
+      if (resolvedContent.isEmpty) return null;
+      final fromWho = resolvedData['from_who'] as String? ?? '';
+      final from = resolvedData['from'] as String? ?? '';
+      final rawLocalId = resolvedData['local_quote_id'];
       final sourceNoteId =
           (rawLocalId is String && rawLocalId.isNotEmpty) ? rawLocalId : null;
-      final rawFp = (data['quote_source_fingerprint'] as String?)?.trim() ?? '';
+      final rawFp =
+          (resolvedData['quote_source_fingerprint'] as String?)?.trim() ?? '';
       return (
         quote: Quote(
-          content: data['hitokoto'] as String,
+          content: resolvedContent,
           date: _now().toIso8601String(),
           sourceAuthor: fromWho,
           source: from.isNotEmpty ? from : null,
         ),
-        quoteData: Map<String, dynamic>.from(data),
+        quoteData: Map<String, dynamic>.from(resolvedData),
         sourceNoteId: sourceNoteId,
         quoteSourceFingerprint: rawFp.isNotEmpty ? rawFp : null,
       );

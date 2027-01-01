@@ -695,8 +695,7 @@ extension SmartPushPlatform on SmartPushService {
   }) async {
     try {
       await _ensureNotificationReady();
-      // Android 批量预调度优先复用本地预计算内容，绝不在调度阶段请求外网；
-      // iOS/非 Android 单条独立每日一言恢复提供商感知解析，保证无本地笔记时仍能展示在线一言
+      // 预调度未命中预计算内容时，统一遵循用户一言源配置（仅本地或优先在线并在离线时平滑回退本地）
       _PushContent? content = precomputedContent;
       if (content == null && allowContentLookup) {
         if (isDailyQuote) {
@@ -704,11 +703,9 @@ extension SmartPushPlatform on SmartPushService {
           final isFutureCalendarDay = scheduledDate.year != nowLocal.year ||
               scheduledDate.month != nowLocal.month ||
               scheduledDate.day != nowLocal.day;
-          final resolved = _isAndroid
-              ? await _resolvePreScheduleDailyQuote()
-              : await _resolveStandaloneDailyQuote(
-                  updateTodayCache: !isFutureCalendarDay,
-                );
+          final resolved = await _resolveStandaloneDailyQuote(
+            updateTodayCache: !isFutureCalendarDay,
+          );
           if (resolved != null) {
             content = _PushContent(
               title: '📖 每日一言',
