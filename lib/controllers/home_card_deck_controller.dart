@@ -114,6 +114,8 @@ class HomeCardDeckController extends ChangeNotifier {
   /// 是否应在本次会话首次回忆卡晋升至首位时播放轻推预览提示动效。
   bool get shouldPlayNudgePeek => _shouldPlayNudgePeek;
 
+  static const int _maxInitializeMutationRetries = 1;
+
   /// 本地数据库快速冷启动初始化（不阻塞等待 GPS 定位）。
   Future<void> initialize({
     String? currentLocation,
@@ -121,6 +123,24 @@ class HomeCardDeckController extends ChangeNotifier {
     double? currentLongitude,
     String? currentPoiName,
     String? currentWeather,
+  }) {
+    return _initializeAttempt(
+      currentLocation: currentLocation,
+      currentLatitude: currentLatitude,
+      currentLongitude: currentLongitude,
+      currentPoiName: currentPoiName,
+      currentWeather: currentWeather,
+      retryCount: 0,
+    );
+  }
+
+  Future<void> _initializeAttempt({
+    String? currentLocation,
+    double? currentLatitude,
+    double? currentLongitude,
+    String? currentPoiName,
+    String? currentWeather,
+    required int retryCount,
   }) async {
     if (_disposed) return;
 
@@ -208,14 +228,17 @@ class HomeCardDeckController extends ChangeNotifier {
       return;
     }
 
-    // 若在初始化读取/回填期间数据库发生写入，放弃旧快照并基于最新数据重新加载。
-    if (_lastSyncedMutationEpoch != startEpoch) {
-      await initialize(
+    // 若在初始化读取/回填期间数据库发生写入，有界重试一次以放弃旧快照并基于最新数据重新加载；
+    // 超过重试上限时直接落地当前已回填结果并保留已失效缓存，避免持续写入引发无界全库重读。
+    if (_lastSyncedMutationEpoch != startEpoch &&
+        retryCount < _maxInitializeMutationRetries) {
+      await _initializeAttempt(
         currentLocation: _lastKnownLocation,
         currentLatitude: _lastKnownLatitude,
         currentLongitude: _lastKnownLongitude,
         currentPoiName: _lastKnownPoiName,
         currentWeather: _lastKnownWeather,
+        retryCount: retryCount + 1,
       );
       return;
     }
@@ -280,6 +303,7 @@ class HomeCardDeckController extends ChangeNotifier {
 
     final envGen = ++_envUpdateGeneration;
     final startRevision = _stateRevision;
+    final startEpoch = _lastSyncedMutationEpoch;
     final ranked = await _selectRankedMemories(
       currentLocation: effectiveLocation,
       currentLatitude: effectiveLatitude,
@@ -329,8 +353,48 @@ class HomeCardDeckController extends ChangeNotifier {
           candidate: hydrated,
           placeLabel: placeLabel,
         );
+        var stateChanged = false;
         if (_pendingLocationCue != nextCue) {
           _pendingLocationCue = nextCue;
+          stateChanged = true;
+        }
+        // 启动期间定位先到会令初始化被 envGen 取消；此处静默回填回忆槽位且不抢占焦点，
+        // 避免用户关闭「故地重游」提示条后首页仅剩每日一言。
+        if (_activeMemory == null &&
+            !_isNotificationLocked &&
+            _stateRevision == startRevision &&
+            _lastSyncedMutationEpoch == startEpoch) {
+          final backgroundHydrated = await _hydrateFirstAvailableFromCandidates(
+            preferredExcludedId: hydrated.quote.id,
+            isStale: () =>
+                _disposed ||
+                envGen != _envUpdateGeneration ||
+                _isNotificationLocked ||
+                _stateRevision != startRevision ||
+                _lastSyncedMutationEpoch != startEpoch ||
+                !_isMemoryCardEnabled(),
+          );
+          if (_disposed ||
+              envGen != _envUpdateGeneration ||
+              _isNotificationLocked ||
+              _stateRevision != startRevision ||
+              _lastSyncedMutationEpoch != startEpoch ||
+              !_isMemoryCardEnabled()) {
+            if (stateChanged) _notifyIfAlive();
+            return;
+          }
+          final slotCandidate = backgroundHydrated ?? hydrated;
+          if (_activeMemory == null) {
+            _activeMemory = slotCandidate;
+            _recomputeVisibleSlots();
+            _ensureActiveSlotValid();
+            if (_activeSlotId == HomeCardSlotId.memory) {
+              _recordImpressionIfNeeded(slotCandidate);
+            }
+            stateChanged = true;
+          }
+        }
+        if (stateChanged) {
           _notifyIfAlive();
         }
         return;
@@ -666,7 +730,6 @@ class HomeCardDeckController extends ChangeNotifier {
     _cachedNotesEpoch = null;
 
     final syncGen = ++_syncGeneration;
-    final startRevision = _stateRevision;
     var changed = false;
 
     final currentMemory = _activeMemory;
@@ -674,8 +737,8 @@ class HomeCardDeckController extends ChangeNotifier {
       final refreshed = await _selector.hydrateCandidate(currentMemory);
       if (_disposed ||
           syncGen != _syncGeneration ||
-          _stateRevision != startRevision ||
-          _activeMemory?.quote.id != currentMemory.quote.id) {
+          _activeMemory?.quote.id != currentMemory.quote.id ||
+          (!_isMemoryCardEnabled() && !_isNotificationLocked)) {
         return;
       }
 
@@ -699,11 +762,11 @@ class HomeCardDeckController extends ChangeNotifier {
           isStale: () =>
               _disposed ||
               syncGen != _syncGeneration ||
-              _stateRevision != startRevision,
+              !_isMemoryCardEnabled(),
         );
         if (_disposed ||
             syncGen != _syncGeneration ||
-            _stateRevision != startRevision) {
+            !_isMemoryCardEnabled()) {
           return;
         }
 
@@ -726,7 +789,6 @@ class HomeCardDeckController extends ChangeNotifier {
       );
       if (_disposed ||
           syncGen != _syncGeneration ||
-          _stateRevision != startRevision ||
           _activeMemory != null ||
           !_isMemoryCardEnabled()) {
         return;
@@ -737,13 +799,11 @@ class HomeCardDeckController extends ChangeNotifier {
           isStale: () =>
               _disposed ||
               syncGen != _syncGeneration ||
-              _stateRevision != startRevision ||
               _activeMemory != null ||
               !_isMemoryCardEnabled(),
         );
         if (_disposed ||
             syncGen != _syncGeneration ||
-            _stateRevision != startRevision ||
             _activeMemory != null ||
             !_isMemoryCardEnabled()) {
           return;
@@ -765,7 +825,7 @@ class HomeCardDeckController extends ChangeNotifier {
       final refreshedCue = await _selector.hydrateCandidate(cue.candidate);
       if (_disposed ||
           syncGen != _syncGeneration ||
-          _stateRevision != startRevision) {
+          _pendingLocationCue?.candidate.quote.id != cue.candidate.quote.id) {
         return;
       }
 
@@ -997,9 +1057,14 @@ class HomeCardDeckController extends ChangeNotifier {
 
   Future<HomeMemoryCandidate?> _hydrateFirstAvailableFromCandidates({
     required bool Function() isStale,
+    String? preferredExcludedId,
   }) async {
     final snapshot = List<HomeMemoryCandidate>.of(_candidates);
     for (final candidate in snapshot) {
+      if (preferredExcludedId != null &&
+          candidate.quote.id == preferredExcludedId) {
+        continue;
+      }
       if (isStale()) return null;
       final result = await _selector.hydrateCandidateWithStatus(candidate);
       if (isStale()) return null;

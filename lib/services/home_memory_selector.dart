@@ -41,6 +41,7 @@ class HomeMemorySelector {
   final HomeMemoryQuotesLoader? _loadQuotes;
   final HomeMemoryQuoteByIdLoader? _loadQuoteById;
   final HomeMemoryQuoteHiddenChecker? _isQuoteHidden;
+  final DatabaseService? _strictDatabaseService;
   final MemoryInteractionLedger? _interactionLedger;
   final DateTime Function() _nowProvider;
   final Random _random;
@@ -66,6 +67,11 @@ class HomeMemorySelector {
             (databaseService != null
                 ? (id) => databaseService.isQuoteHidden(id)
                 : null),
+        _strictDatabaseService = (databaseService != null &&
+                loadQuoteById == null &&
+                isQuoteHidden == null)
+            ? databaseService
+            : null,
         _interactionLedger = interactionLedger,
         _nowProvider = nowProvider ?? DateTime.now,
         _random = random ?? Random();
@@ -284,6 +290,31 @@ class HomeMemorySelector {
 
   Future<({Quote? quote, bool transientError})> _loadVisibleQuoteByIdWithStatus(
       String id) async {
+    final strictDb = _strictDatabaseService;
+    if (strictDb != null) {
+      try {
+        final result = await strictDb.getQuoteVisibilityAndDataStrict(id);
+        if (result.isHidden) {
+          return (quote: null, transientError: false);
+        }
+        final quote = result.quote;
+        if (quote == null ||
+            quote.isDeleted ||
+            quote.tagIds.contains(DatabaseService.hiddenTagId)) {
+          return (quote: null, transientError: false);
+        }
+        return (quote: quote, transientError: false);
+      } catch (e, stackTrace) {
+        AppLogger.w(
+          '回填首页回忆笔记失败: id=$id, error=${e.runtimeType}',
+          source: 'HomeMemorySelector',
+          error: e is FormatException ? e.runtimeType : e,
+          stackTrace: stackTrace,
+        );
+        return (quote: null, transientError: true);
+      }
+    }
+
     final loadById = _loadQuoteById;
     final checkHidden = _isQuoteHidden;
     if (loadById == null || checkHidden == null) {

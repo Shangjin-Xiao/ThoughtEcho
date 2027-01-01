@@ -1,5 +1,59 @@
 part of '../database_service.dart';
 
+/// 供需要区分「记录不存在/已隐藏」与「数据库读取失败」的调用方使用的严格查询扩展。
+///
+/// 通过扩展而非修改 `_DatabaseServiceBase` 抽象契约，避免破坏现有测试 mock/fake。
+extension DatabaseQuoteLookupStrict on DatabaseService {
+  /// 读取单个笔记正文及隐藏状态；遇到数据库或解析异常时直接抛出而非返回 `null`。
+  Future<({Quote? quote, bool isHidden})> getQuoteVisibilityAndDataStrict(
+    String id, {
+    bool includeDeleted = false,
+  }) async {
+    if (!_isInitialized) {
+      if (_isInitializing && _initCompleter != null) {
+        await _initCompleter!.future;
+      } else {
+        await init();
+      }
+    }
+
+    final db = await safeDatabase;
+    final hiddenRows = await db.query(
+      'quote_tags',
+      where: 'quote_id = ? AND tag_id = ?',
+      whereArgs: [id, _DatabaseServiceBase.hiddenTagId],
+      limit: 1,
+    );
+    if (hiddenRows.isNotEmpty) {
+      return (quote: null, isHidden: true);
+    }
+
+    final maps = await db.rawQuery(
+      '''
+      SELECT q.*
+      FROM quotes q
+      WHERE q.id = ?
+        ${includeDeleted ? '' : 'AND (q.is_deleted = 0 OR q.is_deleted IS NULL)'}
+    ''',
+      [id],
+    );
+    if (maps.isEmpty) {
+      return (quote: null, isHidden: false);
+    }
+
+    final tagMaps = await db.rawQuery(
+      'SELECT tag_id FROM quote_tags WHERE quote_id = ?',
+      [id],
+    );
+    final tags = tagMaps.map((t) => t['tag_id']).whereType<String>().toList();
+    final quote = _tryParseQuoteRow(
+      maps.first,
+      tagsByQuoteId: <String, List<String>>{id: tags},
+    );
+    return (quote: quote, isHidden: false);
+  }
+}
+
 /// Mixin providing query helper operations for DatabaseService.
 mixin _DatabaseQueryHelpersMixin on _DatabaseServiceBase {
   /// 检查并修复数据库结构，确保所有必要的列都存在

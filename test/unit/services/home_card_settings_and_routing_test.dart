@@ -242,6 +242,25 @@ void main() {
       expect(appSettingsJson['homeMemoryCardEnabled'], isTrue);
       expect(appSettingsJson['homeDailyQuoteCardEnabled'], isFalse);
     });
+
+    test('serializes concurrent disabling of both home cards', () async {
+      await settingsService.setHomeMemoryCardEnabled(true);
+      await settingsService.setHomeDailyQuoteCardEnabled(true);
+
+      final results = await Future.wait<bool>([
+        settingsService.setHomeMemoryCardEnabled(false),
+        settingsService.setHomeDailyQuoteCardEnabled(false),
+      ]);
+
+      expect(results, [true, false]);
+      expect(settingsService.homeMemoryCardEnabled, isFalse);
+      expect(settingsService.homeDailyQuoteCardEnabled, isTrue);
+
+      final backup = settingsService.getAllSettingsForBackup();
+      final appSettingsJson = backup['app_settings'] as Map<String, dynamic>;
+      expect(appSettingsJson['homeMemoryCardEnabled'], isFalse);
+      expect(appSettingsJson['homeDailyQuoteCardEnabled'], isTrue);
+    });
   });
 
   group('SmartPushService split routing', () {

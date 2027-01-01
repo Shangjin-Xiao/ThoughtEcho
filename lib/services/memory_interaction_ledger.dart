@@ -173,6 +173,7 @@ class MemoryInteractionLedger {
   final Map<String, int> _typeLastPushEpochMs = <String, int>{};
   Set<String> _lastPushTags = <String>{};
   String? _lastPushType;
+  int _lastPushEpochMs = 0;
   final Map<String, MemoryBetaStat> _tagAffinityStats =
       <String, MemoryBetaStat>{};
   final Map<String, MemoryBetaStat> _typeAffinityStats =
@@ -214,16 +215,18 @@ class MemoryInteractionLedger {
     }
   }
 
-  /// 强制从共享存储重新加载（跨 Isolate 同步场景）。
-  Future<void> reloadFromStorage() async {
+  /// 强制从共享存储重新加载（跨 Isolate 同步场景），并与写队列串行化。
+  Future<void> reloadFromStorage() {
     final storage = _storage;
-    if (storage == null) return;
-    try {
-      await storage.reload();
-    } catch (_) {}
-    _clearInMemory();
-    _loaded = false;
-    ensureLoaded();
+    if (storage == null) return Future<void>.value();
+    return _enqueueWrite(() async {
+      try {
+        await storage.reload();
+      } catch (_) {}
+      _clearInMemory();
+      _loaded = false;
+      ensureLoaded();
+    });
   }
 
   /// 导出不可变快照供 [MemoryRecommendationEngine]（或 `compute()` Isolate）使用。
@@ -282,7 +285,12 @@ class MemoryInteractionLedger {
       if (_todayDateKey == dayKey) {
         _todayPushCount++;
       }
-      _lastPushType = contentType;
+      final isNewerOrSamePush = ms >= _lastPushEpochMs;
+      if (isNewerOrSamePush) {
+        _lastPushEpochMs = ms;
+        _lastPushType = contentType;
+        _lastPushTags = tagIds.where((t) => t.isNotEmpty).toSet();
+      }
       final prevTypeMs = _typeLastPushEpochMs[contentType];
       if (prevTypeMs == null || ms > prevTypeMs) {
         _typeLastPushEpochMs[contentType] = ms;
@@ -304,11 +312,12 @@ class MemoryInteractionLedger {
           _everSurfacedEpochMs[noteId] = ms;
         }
       }
-      _lastPushTags = tagIds.where((t) => t.isNotEmpty).toSet();
-      for (final tag in _lastPushTags) {
-        final prevTagMs = _tagLastPushEpochMs[tag];
-        if (prevTagMs == null || ms > prevTagMs) {
-          _tagLastPushEpochMs[tag] = ms;
+      for (final tag in tagIds) {
+        if (tag.isNotEmpty) {
+          final prevTagMs = _tagLastPushEpochMs[tag];
+          if (prevTagMs == null || ms > prevTagMs) {
+            _tagLastPushEpochMs[tag] = ms;
+          }
         }
       }
       _prune(now);
@@ -509,14 +518,23 @@ class MemoryInteractionLedger {
     mergeBetaStats(_tagAffinityStats, map['ta']);
     mergeBetaStats(_typeAffinityStats, map['ca']);
 
+    final remoteLastPushMs = map['lpm'] is int ? max(0, map['lpm'] as int) : 0;
     final lpt = map['lpt'];
-    if (lpt is List && _lastPushTags.isEmpty) {
-      _lastPushTags =
-          lpt.whereType<String>().where((s) => s.isNotEmpty).toSet();
-    }
     final lpr = map['lpr'];
-    if (lpr is String && lpr.isNotEmpty && _lastPushType == null) {
-      _lastPushType = lpr;
+    if (remoteLastPushMs > _lastPushEpochMs) {
+      _lastPushEpochMs = remoteLastPushMs;
+      _lastPushTags = lpt is List
+          ? lpt.whereType<String>().where((s) => s.isNotEmpty).toSet()
+          : <String>{};
+      _lastPushType = (lpr is String && lpr.isNotEmpty) ? lpr : null;
+    } else if (remoteLastPushMs == 0 && _lastPushEpochMs == 0) {
+      if (lpt is List && _lastPushTags.isEmpty) {
+        _lastPushTags =
+            lpt.whereType<String>().where((s) => s.isNotEmpty).toSet();
+      }
+      if (lpr is String && lpr.isNotEmpty && _lastPushType == null) {
+        _lastPushType = lpr;
+      }
     }
 
     final remoteDay = map['td'];
@@ -547,6 +565,7 @@ class MemoryInteractionLedger {
       'ty': _typeLastPushEpochMs,
       'lpt': _lastPushTags.toList(growable: false),
       'lpr': _lastPushType,
+      'lpm': _lastPushEpochMs,
       'ta': _tagAffinityStats.map((k, v) => MapEntry(k, v.toJson())),
       'ca': _typeAffinityStats.map((k, v) => MapEntry(k, v.toJson())),
       'dt': _recordedDeliveryTokens,
@@ -650,6 +669,7 @@ class MemoryInteractionLedger {
     _typeLastPushEpochMs.clear();
     _lastPushTags = <String>{};
     _lastPushType = null;
+    _lastPushEpochMs = 0;
     _tagAffinityStats.clear();
     _typeAffinityStats.clear();
     _recordedDeliveryTokens.clear();
@@ -717,6 +737,10 @@ class MemoryInteractionLedger {
     final lpr = map['lpr'];
     if (lpr is String && lpr.isNotEmpty) {
       _lastPushType = lpr;
+    }
+    final lpm = map['lpm'];
+    if (lpm is int) {
+      _lastPushEpochMs = max(0, lpm);
     }
     final ta = map['ta'];
     if (ta is Map) {

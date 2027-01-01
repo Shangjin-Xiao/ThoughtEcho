@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -5,10 +6,36 @@ import 'package:thoughtecho/controllers/home_card_deck_controller.dart';
 import 'package:thoughtecho/models/home_card_slot.dart';
 import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/models/smart_push_settings.dart';
+import 'package:thoughtecho/services/app_preferences_service.dart';
 import 'package:thoughtecho/services/home_memory_selector.dart';
 import 'package:thoughtecho/services/memory_interaction_ledger.dart';
 import 'package:thoughtecho/services/memory_recommendation_engine.dart';
 import 'package:thoughtecho/services/smart_push_computation.dart';
+
+class _FakePrefsStorage extends Fake implements AppPreferencesService {
+  final Map<String, String> values = <String, String>{};
+  Completer<void>? reloadGate;
+  Completer<void>? writeGate;
+
+  @override
+  String? getString(String key) => values[key];
+
+  @override
+  Future<bool> setString(String key, String value) async {
+    if (writeGate != null) {
+      await writeGate!.future;
+    }
+    values[key] = value;
+    return true;
+  }
+
+  @override
+  Future<void> reload() async {
+    if (reloadGate != null) {
+      await reloadGate!.future;
+    }
+  }
+}
 
 Quote _makeQuote({
   required String id,
@@ -429,6 +456,91 @@ void main() {
       expect(loadCount, 1);
 
       controller.dispose();
+    });
+
+    test(
+        'MemoryInteractionLedger keeps latest push metadata by timestamp across late writes and merges',
+        () async {
+      final storage = _FakePrefsStorage();
+      final foreground = MemoryInteractionLedger(
+        storage: storage,
+        nowProvider: () => now,
+      );
+      final background = MemoryInteractionLedger(
+        storage: storage,
+        nowProvider: () => now,
+      );
+
+      final t1 = DateTime(2026, 6, 15, 9, 0);
+      final t2 = DateTime(2026, 6, 15, 12, 0);
+
+      // 先记录较新的推送（非空标签）
+      await foreground.recordPushSent(
+        noteId: 'n-new',
+        contentType: 'yearAgoToday',
+        tagIds: const <String>['tag-a'],
+        at: t2,
+      );
+      // 迟到的旧推送记账不应覆盖较新推送的 type / tags
+      await foreground.recordPushSent(
+        noteId: 'n-old',
+        contentType: 'sameWeather',
+        tagIds: const <String>['old-tag'],
+        at: t1,
+      );
+
+      final snapAfterLate = foreground.snapshot();
+      expect(snapAfterLate.lastPushType, 'yearAgoToday');
+      expect(snapAfterLate.lastPushTags, {'tag-a'});
+
+      // 后台写入更新的推送（t3，空标签），前台后续写入必须按时间戳合并并保留空标签集合
+      final t3 = DateTime(2026, 6, 15, 15, 0);
+      await background.recordPushSent(
+        noteId: 'n-newest',
+        contentType: 'weekAgoToday',
+        tagIds: const <String>[],
+        at: t3,
+      );
+      await foreground.recordHomeInteraction(
+        noteId: 'n-home',
+        reasonKey: 'sameLocation',
+        kind: MemoryInteractionKind.homeOpen,
+        at: t3,
+      );
+
+      final merged = foreground.snapshot();
+      expect(merged.lastPushType, 'weekAgoToday');
+      expect(merged.lastPushTags, isEmpty);
+    });
+
+    test('MemoryInteractionLedger.reloadFromStorage waits for in-flight writes',
+        () async {
+      final storage = _FakePrefsStorage();
+      final ledger = MemoryInteractionLedger(
+        storage: storage,
+        nowProvider: () => now,
+      );
+
+      final writeGate = Completer<void>();
+      storage.writeGate = writeGate;
+
+      final writeFuture = ledger.recordPushSent(
+        noteId: 'n-inflight',
+        contentType: 'yearAgoToday',
+        tagIds: const <String>['tag-a'],
+        at: now,
+      );
+      final reloadFuture = ledger.reloadFromStorage();
+
+      // 放行在途写入后，重载必须看到已落盘的新事件而不是提前清空内存
+      writeGate.complete();
+      storage.writeGate = null;
+      await Future.wait([writeFuture, reloadFuture]);
+
+      final snap = ledger.snapshot();
+      expect(snap.lastPushNoteEvents.containsKey('n-inflight'), isTrue);
+      expect(snap.lastPushType, 'yearAgoToday');
+      expect(snap.lastPushTags, {'tag-a'});
     });
   });
 

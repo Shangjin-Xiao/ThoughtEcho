@@ -808,5 +808,150 @@ void main() {
         expect(controller.activeMemory, isNull);
       },
     );
+
+    test(
+      'bounds initialize retries when database mutations keep firing',
+      () async {
+        final store = _FakeMemoryStore()
+          ..put(_quote(id: 'm1', date: DateTime(2025, 6, 15, 9, 0)));
+        var loadCalls = 0;
+        var nextEpoch = 2;
+        late HomeCardDeckController controller;
+
+        final selector = HomeMemorySelector(
+          loadQuotes: ({int limit = 5000}) async {
+            loadCalls++;
+            final notes = await store.loadLightweight(limit: limit);
+            unawaited(controller.syncWithDatabaseMutation(nextEpoch++));
+            return notes;
+          },
+          loadQuoteById: store.loadById,
+          isQuoteHidden: store.isHidden,
+          nowProvider: () => now,
+          random: Random(42),
+        );
+        controller = HomeCardDeckController(
+          selector: selector,
+          isMemoryCardEnabled: () => true,
+          isDailyQuoteCardEnabled: () => true,
+          nowProvider: () => now,
+          initialDatabaseMutationEpoch: 1,
+        );
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        // 首次加载 + 最多 1 次有界重试 = 2 次
+        expect(loadCalls, 2);
+        expect(controller.isLoadingMemory, isFalse);
+        expect(controller.activeMemory?.quote.id, 'm1');
+      },
+    );
+
+    test(
+      'populates memory slot when location cue arrives during startup without stealing focus',
+      () async {
+        final store = _FakeMemoryStore()
+          ..put(_quote(id: 'year-1', date: DateTime(2025, 6, 15, 9, 0)));
+        for (var i = 0; i < 20; i++) {
+          store.put(
+            _quote(
+              id: 'hist-$i',
+              date: now.subtract(Duration(days: 30 + i)),
+              location: i == 0 ? '示例省,示例市,示例区' : '示例省,示例市,其它区$i',
+            ),
+          );
+        }
+
+        final initLoadGate = Completer<List<Quote>>();
+        var loadCall = 0;
+        final selector = HomeMemorySelector(
+          loadQuotes: ({int limit = 5000}) {
+            loadCall++;
+            if (loadCall == 1) return initLoadGate.future;
+            return store.loadLightweight(limit: limit);
+          },
+          loadQuoteById: store.loadById,
+          isQuoteHidden: store.isHidden,
+          nowProvider: () => now,
+          random: Random(42),
+        );
+        final controller = HomeCardDeckController(
+          selector: selector,
+          isMemoryCardEnabled: () => true,
+          isDailyQuoteCardEnabled: () => true,
+          nowProvider: () => now,
+        );
+        addTearDown(controller.dispose);
+
+        final initFuture = controller.initialize();
+        await controller.onEnvironmentUpdated(
+          currentLocation: '示例省,示例市,示例区',
+        );
+        initLoadGate.complete(await store.loadLightweight());
+        await initFuture;
+
+        expect(controller.activeSlotId, HomeCardSlotId.dailyQuote);
+        expect(controller.pendingLocationCue?.candidate.quote.id, 'hist-0');
+        expect(controller.activeMemory, isNotNull);
+        expect(controller.activeMemory?.quote.id, isNot('hist-0'));
+
+        controller.dismissLocationCue();
+        expect(controller.pendingLocationCue, isNull);
+        expect(
+          controller.visibleSlots.map((s) => s.id).toSet(),
+          contains(HomeCardSlotId.memory),
+        );
+      },
+    );
+
+    test(
+      'keeps mutation validation pending when only slot focus changes',
+      () async {
+        final store = _FakeMemoryStore()
+          ..put(_quote(id: 'year-1', date: DateTime(2025, 6, 15, 9, 0)))
+          ..put(_quote(id: 'month-1', date: DateTime(2026, 5, 15, 9, 0)));
+        final refreshGate = Completer<Quote?>();
+        var interceptNext = false;
+        final invalidated = <String>[];
+
+        final selector = HomeMemorySelector(
+          loadQuotes: store.loadLightweight,
+          loadQuoteById: (id) {
+            if (interceptNext && id == 'year-1') {
+              interceptNext = false;
+              return refreshGate.future;
+            }
+            return store.loadById(id);
+          },
+          isQuoteHidden: store.isHidden,
+          nowProvider: () => now,
+          random: Random(42),
+        );
+        final controller = HomeCardDeckController(
+          selector: selector,
+          isMemoryCardEnabled: () => true,
+          isDailyQuoteCardEnabled: () => true,
+          nowProvider: () => now,
+          initialDatabaseMutationEpoch: 1,
+          onMemoryInvalidated: invalidated.add,
+        );
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        expect(controller.activeMemory?.quote.id, 'year-1');
+        expect(controller.activeSlotId, HomeCardSlotId.memory);
+
+        // 在删除校验异步等待期间仅切换槽位焦点，校验结果仍应落地
+        interceptNext = true;
+        final syncFuture = controller.syncWithDatabaseMutation(2);
+        controller.selectSlot(HomeCardSlotId.dailyQuote, userInitiated: true);
+        refreshGate.complete(null);
+        await syncFuture;
+
+        expect(invalidated, ['year-1']);
+        expect(controller.activeMemory?.quote.id, 'month-1');
+        expect(controller.activeSlotId, HomeCardSlotId.dailyQuote);
+      },
+    );
   });
 }

@@ -70,10 +70,13 @@ extension SmartPushContentSelection on SmartPushService {
       topCandidate = runSmartPushEngineTopCandidate(engineInput);
     }
 
+    final hasPositiveFloor = minGateScore != null && minGateScore > 0;
     final isLowTierFallback = topCandidate != null &&
         (topCandidate.reason == HomeMemoryReason.randomMemory ||
             topCandidate.reason == HomeMemoryReason.sameTimeOfDay);
-    if (topCandidate != null && !isLowTierFallback) {
+    // 当次推存在正质量门槛时，每日一言 priority=0 无法通过执行门槛，
+    // 不得挤掉已通过门槛的兜底回忆。
+    if (topCandidate != null && (!isLowTierFallback || hasPositiveFloor)) {
       final title = _buildTitleForScoredCandidate(topCandidate, now);
       AppLogger.w(
         '智能选择：统一引擎选中 ${topCandidate.contentTypeKey} '
