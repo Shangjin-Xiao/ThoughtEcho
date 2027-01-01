@@ -490,8 +490,13 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
 
     // 构建笔记对象
     // 优先使用 _editorState.fullInitialQuote 中的数据，以保留未加载的字段（如aiAnalysis等）
+    final draftNewNoteId = widget.draftNewNoteId;
+    final effectiveDraftNewNoteId =
+        (draftNewNoteId != null && draftNewNoteId.isNotEmpty)
+            ? draftNewNoteId
+            : null;
     final quote = Quote(
-      id: baseQuote?.id ?? const Uuid().v4(),
+      id: baseQuote?.id ?? effectiveDraftNewNoteId ?? const Uuid().v4(),
       content: plainTextContent,
       date: baseQuote?.date ?? now,
       aiAnalysis: _metadataState.currentAiAnalysis ?? baseQuote?.aiAnalysis,
