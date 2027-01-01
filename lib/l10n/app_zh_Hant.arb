@@ -5280,5 +5280,86 @@
   "homeMemoryDismissCue": "關閉提示",
   "homeCardPrevSemantics": "上一張卡片",
   "homeCardNextSemantics": "下一張卡片",
-  "homeMemoryFavoriteSemantics": "珍藏回憶"
+  "homeMemoryFavoriteSemantics": "珍藏回憶",
+  "aiProviderSearchHint": "搜尋服務商名稱或識別碼…",
+  "aiProviderMoreFromCatalogGroup": "更多服務商（models.dev）",
+  "aiProviderCatalogLoading": "正在載入目錄服務商…",
+  "aiProviderCatalogEmpty": "未找到相符的服務商",
+  "aiProviderCatalogModelCount": "{count} 個模型",
+  "@aiProviderCatalogModelCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiProviderCatalogRefreshTooltip": "重新整理目錄",
+  "aiProviderSelectedCatalogDesc": "來自 models.dev 目錄 · OpenAI 相容",
+  "aiSelectModelButton": "選擇模型",
+  "aiModelPickerTitle": "選擇模型",
+  "aiModelSearchHint": "搜尋模型名稱或 ID…",
+  "aiModelFilterAll": "全部",
+  "aiModelFilterThinking": "思考模型",
+  "aiModelFilterVision": "支援圖片",
+  "aiModelFetchRemoteButton": "從服務商取得",
+  "aiModelFetchingRemote": "正在取得服務商可用模型…",
+  "aiModelFetchRemoteFailed": "取得服務商模型失敗：{error}",
+  "@aiModelFetchRemoteFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "aiModelFetchRemoteNeedUrl": "請先填寫有效的 API 位址",
+  "aiModelFetchRemoteSuccess": "已取得 {count} 個可用模型",
+  "@aiModelFetchRemoteSuccess": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiModelPickerEmpty": "未找到相符的模型，你也可以直接手動輸入模型 ID",
+  "aiModelSourceRemoteBadge": "即時",
+  "aiModelDeprecatedBadge": "已棄用",
+  "aiModelContextBadge": "{tokens} 上下文",
+  "@aiModelContextBadge": {
+    "placeholders": {
+      "tokens": {
+        "type": "String"
+      }
+    }
+  },
+  "aiCapabilityThinkingBadge": "思考",
+  "aiCapabilityVisionBadge": "圖片",
+  "aiCapabilityToolsBadge": "工具",
+  "aiThinkingLevelLabel": "思考等級",
+  "aiThinkingLevelHelperAuto": "自動：由程式依任務決定（短洞察對思考模型使用低檔）",
+  "aiThinkingLevelHelperNonReasoning": "目前模型未識別為思考模型，可在下方折疊區手動覆寫",
+  "aiThinkingLevelAuto": "自動",
+  "aiThinkingLevelOff": "關閉",
+  "aiThinkingLevelLow": "低",
+  "aiThinkingLevelMedium": "中",
+  "aiThinkingLevelHigh": "高",
+  "aiThinkingLevelMax": "極高",
+  "aiCapabilitiesAndAdvancedTitle": "模型能力與進階設定",
+  "aiCapabilityThinkingOverrideTitle": "是否為思考模型",
+  "aiCapabilityThinkingOverrideSubtitle": "手動指定模型是否支援深度思考，覆寫目錄與自動識別",
+  "aiCapabilityVisionOverrideTitle": "是否支援圖片讀取",
+  "aiCapabilityVisionOverrideSubtitle": "標記目前模型是否支援識圖，為後續圖片讀取功能做準備",
+  "aiOverrideAuto": "自動",
+  "aiOverrideSupported": "支援",
+  "aiOverrideUnsupported": "不支援",
+  "aiAddModelSameProvider": "同服務商新增模型",
+  "aiClonedFromProviderHint": "已沿用「{name}」的位址與金鑰，選擇新模型即可儲存",
+  "@aiClonedFromProviderHint": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "aiModelFetchRemoteInvalidPayload": "服務商返回的模型列表格式無效",
+  "aiCatalogUnsupportedProtocol": "該服務商僅支援原生協議，暫未接入目前 OpenAI 相容執行鏈路"
 }

@@ -185,7 +185,7 @@ extension SmartPushContentSelection on SmartPushService {
 
   /// 生成推送标题
   String _generateTitle(Quote note) {
-    final now = DateTime.now();
+    final now = _now();
     final noteDate = note.tryParsedDate;
 
     if (noteDate != null) {

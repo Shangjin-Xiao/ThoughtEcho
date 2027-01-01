@@ -128,5 +128,29 @@ void main() {
       expect(updated.inputCostPerMillion, isNull);
       expect(updated.maxOutputTokens, 16384);
     });
+
+    test(
+        'resolveEffortWireValue returns null when advertised reasoningEfforts excludes target',
+        () {
+      const highOnly = AIModelMetadata(
+        reasoning: true,
+        reasoningEfforts: ['high'],
+        reasoningToggle: false,
+      );
+      expect(highOnly.resolveEffortWireValue(AIThinkingLevel.low), isNull);
+      expect(highOnly.resolveEffortWireValue(AIThinkingLevel.off), isNull);
+      expect(highOnly.resolveEffortWireValue(AIThinkingLevel.high), 'high');
+      expect(highOnly.resolveEffortWireValue(AIThinkingLevel.max), 'high');
+
+      const xhighOnly = AIModelMetadata(
+        reasoning: true,
+        reasoningEfforts: ['xhigh'],
+        reasoningToggle: false,
+      );
+      expect(xhighOnly.resolveEffortWireValue(AIThinkingLevel.low), isNull);
+      expect(xhighOnly.resolveEffortWireValue(AIThinkingLevel.medium), isNull);
+      expect(xhighOnly.resolveEffortWireValue(AIThinkingLevel.high), isNull);
+      expect(xhighOnly.resolveEffortWireValue(AIThinkingLevel.max), 'xhigh');
+    });
   });
 }

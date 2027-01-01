@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:thoughtecho/gen_l10n/app_localizations.dart';
 import 'package:thoughtecho/models/thoughter_entry.dart';
+import 'package:thoughtecho/models/ai_model_metadata.dart';
 import 'package:thoughtecho/models/ai_provider_settings.dart';
 import 'package:thoughtecho/models/ai_task.dart';
 import 'package:thoughtecho/models/chat_message.dart' as app_chat;
@@ -1237,6 +1238,88 @@ void main() {
 
       expect(find.byIcon(Icons.lightbulb), findsNothing);
       expect(find.byIcon(Icons.lightbulb_outline), findsNothing);
+    });
+
+    test(
+        'thinking flag mapping handles off, explicit, auto, and preserves custom model override on re-enable',
+        () {
+      expect(resolveThoughterThinkingFlag(null), isFalse);
+
+      const reasoningAuto = AIProviderSettings(
+        id: 'openai',
+        name: 'OpenAI',
+        apiUrl: 'https://api.openai.com/v1',
+        model: 'o3-mini',
+      );
+      expect(resolveThoughterThinkingFlag(reasoningAuto), isTrue);
+
+      const nonReasoningAuto = AIProviderSettings(
+        id: 'openai_4o',
+        name: 'OpenAI 4o',
+        apiUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+      );
+      expect(resolveThoughterThinkingFlag(nonReasoningAuto), isFalse);
+
+      final explicitOff = reasoningAuto.copyWith(
+        thinkingLevel: AIThinkingLevel.off,
+      );
+      expect(resolveThoughterThinkingFlag(explicitOff), isFalse);
+
+      final explicitHigh = nonReasoningAuto.copyWith(
+        thinkingLevel: AIThinkingLevel.high,
+      );
+      expect(resolveThoughterThinkingFlag(explicitHigh), isTrue);
+
+      // Uncataloged custom model with legacy enableThinking: true
+      const customLocal = AIProviderSettings(
+        id: 'custom_local',
+        name: 'Custom Local',
+        apiUrl: 'http://localhost:11434/v1',
+        model: 'my-custom-model',
+        enableThinking: true,
+      );
+      expect(resolveThoughterThinkingFlag(customLocal), isTrue);
+
+      final toggledOff = applyThoughterThinkingToggle(customLocal, false);
+      expect(toggledOff.thinkingLevel, AIThinkingLevel.off);
+      expect(toggledOff.enableThinking, isFalse);
+      expect(resolveThoughterThinkingFlag(toggledOff), isFalse);
+
+      final toggledBackOn = applyThoughterThinkingToggle(toggledOff, true);
+      expect(toggledBackOn.thinkingLevel, isNull);
+      expect(toggledBackOn.enableThinking, isTrue);
+      expect(toggledBackOn.supportsThinking, isTrue);
+      expect(resolveThoughterThinkingFlag(toggledBackOn), isTrue);
+
+      // Preserves explicit thinkingLevel when re-enabling
+      final explicitPreserved = applyThoughterThinkingToggle(
+        reasoningAuto.copyWith(thinkingLevel: AIThinkingLevel.high),
+        true,
+      );
+      expect(explicitPreserved.thinkingLevel, AIThinkingLevel.high);
+      expect(explicitPreserved.enableThinking, isTrue);
+
+      // Known non-reasoning catalog model keeps auto instead of clearing to null
+      final catalogNonReasoning = nonReasoningAuto.copyWith(
+        modelMetadata: const AIModelMetadata(reasoning: false),
+        thinkingLevel: AIThinkingLevel.off,
+      );
+      final nonReasoningToggledOn =
+          applyThoughterThinkingToggle(catalogNonReasoning, true);
+      expect(nonReasoningToggledOn.thinkingLevel, AIThinkingLevel.auto);
+      expect(nonReasoningToggledOn.supportsThinking, isFalse);
+      expect(resolveThoughterThinkingFlag(nonReasoningToggledOn), isFalse);
+
+      // Explicit user override still allows clearing to null when re-enabling
+      final overriddenNonReasoning = catalogNonReasoning.copyWith(
+        supportsThinkingOverride: true,
+      );
+      final overriddenToggledOn =
+          applyThoughterThinkingToggle(overriddenNonReasoning, true);
+      expect(overriddenToggledOn.thinkingLevel, isNull);
+      expect(overriddenToggledOn.supportsThinking, isTrue);
+      expect(resolveThoughterThinkingFlag(overriddenToggledOn), isTrue);
     });
 
     testWidgets('note entry keeps note context and defaults to agent',
