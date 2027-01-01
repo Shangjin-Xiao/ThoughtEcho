@@ -92,6 +92,14 @@ int? decodeHeightBudgetFor(int? decodeWidth) {
   return budget > 0 ? budget : null;
 }
 
+final RegExp _windowsDrivePathPattern = RegExp(r'^[a-zA-Z]:[\\/]');
+
+/// 判断字符串是否为 Windows 盘符绝对路径（如 `C:\...` 或 `D:/...`）。
+///
+/// 这类路径会被 `Uri.tryParse` 误判为单字母 scheme，需在 URI 解析前优先识别。
+bool isWindowsDrivePath(String source) =>
+    _windowsDrivePathPattern.hasMatch(source);
+
 bool isDataUrl(String source) =>
     source.length >= 5 && source.substring(0, 5).toLowerCase() == 'data:';
 

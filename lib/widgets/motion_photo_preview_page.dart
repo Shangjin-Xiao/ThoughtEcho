@@ -961,8 +961,6 @@ class _CircleIconButton extends StatelessWidget {
 String? _resolveLocalFilePath(String source) =>
     resolveMotionPhotoLocalFilePath(source);
 
-final RegExp _windowsDrivePathPattern = RegExp(r'^[a-zA-Z]:[\\/]');
-
 String? resolveMotionPhotoLocalFilePath(String source) {
   if (source.isEmpty ||
       source.startsWith('assets/') ||
@@ -971,7 +969,7 @@ String? resolveMotionPhotoLocalFilePath(String source) {
   }
 
   // Windows 盘符绝对路径（如 C:\... 或 D:/...）会被 Uri.tryParse 误判为单字母 scheme。
-  if (_windowsDrivePathPattern.hasMatch(source)) {
+  if (isWindowsDrivePath(source)) {
     return source;
   }
 
