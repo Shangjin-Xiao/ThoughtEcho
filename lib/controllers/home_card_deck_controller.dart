@@ -318,7 +318,19 @@ class HomeCardDeckController extends ChangeNotifier {
       return;
     }
 
-    _candidates = List<HomeMemoryCandidate>.from(ranked);
+    final nextPool = List<HomeMemoryCandidate>.from(ranked);
+    final currentActive = _activeMemory;
+    if (currentActive != null) {
+      final activeId = currentActive.quote.id;
+      if (activeId != null && activeId.isNotEmpty) {
+        final existingIdx = nextPool.indexWhere((c) => c.quote.id == activeId);
+        if (existingIdx != -1) {
+          final refreshed = nextPool.removeAt(existingIdx);
+          nextPool.insert(0, refreshed.copyWith(quote: currentActive.quote));
+        }
+      }
+    }
+    _candidates = nextPool;
 
     if (!_isMemoryCardEnabled()) {
       return;
@@ -400,21 +412,34 @@ class HomeCardDeckController extends ChangeNotifier {
         return;
       }
 
-      if (!_userManuallyCycledMemory) {
-        _activeMemory = hydrated;
+      var stateChanged = false;
+      if (_pendingLocationCue != null) {
         _pendingLocationCue = null;
+        stateChanged = true;
+      }
+
+      // 前卡一旦已呈现给用户，后台定位/天气晚到绝不原地覆写前卡，彻底消除冷启动连闪；
+      // 仅在尚未展示任何回忆卡时补全，否则新候选保留在候选池供下次手动切换平滑展示。
+      if (_activeMemory == null && !_userManuallyCycledMemory) {
+        _activeMemory = hydrated;
         _recomputeVisibleSlots();
         _ensureActiveSlotValid();
         if (_activeSlotId == HomeCardSlotId.memory) {
           _recordImpressionIfNeeded(hydrated);
         }
+        stateChanged = true;
+      }
+      if (stateChanged) {
         _notifyIfAlive();
       }
       return;
     }
 
     var cueCleared = false;
-    if (topLocationCandidate == null && _pendingLocationCue != null) {
+    if (_pendingLocationCue != null &&
+        (topLocationCandidate == null ||
+            _pendingLocationCue!.candidate.quote.id !=
+                topLocationCandidate.quote.id)) {
       _pendingLocationCue = null;
       cueCleared = true;
     }
@@ -508,20 +533,14 @@ class HomeCardDeckController extends ChangeNotifier {
   void recordMemoryOpened(HomeMemoryCandidate candidate) {
     final id = candidate.quote.id;
     if (id == null || id.isEmpty) return;
-    _recordLedgerInteraction(
-      candidate,
-      MemoryInteractionKind.homeOpen,
-    );
+    _recordLedgerInteraction(candidate, MemoryInteractionKind.homeOpen);
   }
 
   /// 记录用户在首页回忆卡/阅读器点击珍藏的正向反馈信号。
   void recordMemoryFavorited(HomeMemoryCandidate candidate) {
     final id = candidate.quote.id;
     if (id == null || id.isEmpty) return;
-    _recordLedgerInteraction(
-      candidate,
-      MemoryInteractionKind.homeFavorite,
-    );
+    _recordLedgerInteraction(candidate, MemoryInteractionKind.homeFavorite);
   }
 
   /// 用户点击「故地重游」非抢占提示条：将回忆卡切换为该地点回忆并跳转到回忆槽位。
@@ -1018,10 +1037,7 @@ class HomeCardDeckController extends ChangeNotifier {
       } else if (!dailyQuoteEnabled) {
         // 每日一言关闭且无回忆笔记时保留回忆槽位，以便 UI 展示空态引导。
         slots.add(
-          const HomeCardSlotDescriptor(
-            id: HomeCardSlotId.memory,
-            priority: 0,
-          ),
+          const HomeCardSlotDescriptor(id: HomeCardSlotId.memory, priority: 0),
         );
       }
     }

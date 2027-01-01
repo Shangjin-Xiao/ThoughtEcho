@@ -183,6 +183,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String? _lastDispatchedDeckWeather;
   Map<String, double>? _cachedContentTypeScores;
   bool _deckInitialized = false;
+  static const Duration _environmentSyncDebounce = Duration(milliseconds: 250);
+  Timer? _environmentSyncDebounceTimer;
 
   late HomeCardActions _cardActions;
   late final HomeCaptureActions _captureActions;
@@ -427,6 +429,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _initialGuideTimer?.cancel();
     _resumeClipboardTimer?.cancel();
+    _environmentSyncDebounceTimer?.cancel();
     _tagsSubscription?.cancel();
     _databaseService?.removeListener(_onDatabaseServiceChanged);
     _settingsService?.removeListener(_onSettingsServiceChanged);
@@ -522,6 +525,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _syncEnvironmentToDeck() async {
+    _environmentSyncDebounceTimer?.cancel();
+    _environmentSyncDebounceTimer = null;
     if (!mounted || !_deckInitialized) return;
     final location = _currentNormalizedLocation();
     final position = _locationService?.currentPosition;
@@ -555,7 +560,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _onEnvironmentServiceChanged() {
     if (!mounted || !_deckInitialized) return;
-    unawaited(_syncEnvironmentToDeck());
+    // 合并冷启动期间 GPS 坐标 -> 逆地理编码 -> 天气接连到达的突发通知，
+    // 避免短时间内重复重算候选池。
+    _environmentSyncDebounceTimer?.cancel();
+    _environmentSyncDebounceTimer = Timer(_environmentSyncDebounce, () {
+      _environmentSyncDebounceTimer = null;
+      if (!mounted || !_deckInitialized) return;
+      unawaited(_syncEnvironmentToDeck());
+    });
   }
 
   Future<void> _loadContentTypeScores() async {
