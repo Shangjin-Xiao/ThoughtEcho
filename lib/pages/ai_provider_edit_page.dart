@@ -1141,6 +1141,7 @@ class _AIProviderEditPageState extends State<AIProviderEditPage> {
             const SizedBox(height: 16),
             TextFormField(
               controller: _apiKeyController,
+              enabled: !_isLoadingApiKey,
               obscureText: _obscureApiKey,
               decoration: InputDecoration(
                 labelText: l10n.apiKeyField,

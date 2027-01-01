@@ -1330,6 +1330,85 @@ void main() {
       });
     });
 
+    group('chatCompletionWithCustomBody', () {
+      test(
+          'does not retry on TimeoutException to avoid concurrent duplicate POST requests',
+          () async {
+        var attempts = 0;
+        final service = OpenAIStreamService();
+        final config = openai.OpenAIConfig(
+          baseUrl: 'https://example.test/v1',
+          timeout: const Duration(milliseconds: 30),
+          retryPolicy: const openai.RetryPolicy(
+            maxRetries: 2,
+            initialDelay: Duration(milliseconds: 1),
+          ),
+        );
+        final client = MockClient((request) async {
+          attempts++;
+          await Completer<void>().future;
+          return http.Response('{}', 200);
+        });
+
+        await expectLater(
+          service.chatCompletionWithCustomBody(
+            config: config,
+            requestBody: {'model': 'gpt-4o-mini', 'messages': []},
+            httpClient: client,
+          ),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(attempts, 1);
+      });
+
+      test('retries HTTP 429 and returns completion on subsequent success',
+          () async {
+        var attempts = 0;
+        final service = OpenAIStreamService();
+        final config = openai.OpenAIConfig(
+          baseUrl: 'https://example.test/v1',
+          timeout: const Duration(seconds: 2),
+          retryPolicy: const openai.RetryPolicy(
+            maxRetries: 2,
+            initialDelay: Duration(milliseconds: 1),
+          ),
+        );
+        final client = MockClient((request) async {
+          attempts++;
+          if (attempts == 1) {
+            return http.Response('{"error":"rate_limited"}', 429);
+          }
+          return http.Response(
+            jsonEncode({
+              'id': 'chatcmpl-retry-ok',
+              'object': 'chat.completion',
+              'created': 0,
+              'model': 'gpt-4o-mini',
+              'choices': [
+                {
+                  'index': 0,
+                  'message': {'role': 'assistant', 'content': 'ok'},
+                  'finish_reason': 'stop',
+                },
+              ],
+            }),
+            200,
+          );
+        });
+
+        final completion = await service.chatCompletionWithCustomBody(
+          config: config,
+          requestBody: {'model': 'gpt-4o-mini', 'messages': []},
+          httpClient: client,
+        );
+        expect(attempts, 2);
+        expect(
+          OpenAIStreamService.extractTextFromCompletion(completion),
+          'ok',
+        );
+      });
+    });
+
     group('extractTextFromCompletion', () {
       test('strips Gemini <thought> block from non-stream content', () {
         final completion = openai.ChatCompletion.fromJson({

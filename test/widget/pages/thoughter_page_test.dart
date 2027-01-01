@@ -1299,6 +1299,27 @@ void main() {
       );
       expect(explicitPreserved.thinkingLevel, AIThinkingLevel.high);
       expect(explicitPreserved.enableThinking, isTrue);
+
+      // Known non-reasoning catalog model keeps auto instead of clearing to null
+      final catalogNonReasoning = nonReasoningAuto.copyWith(
+        modelMetadata: const AIModelMetadata(reasoning: false),
+        thinkingLevel: AIThinkingLevel.off,
+      );
+      final nonReasoningToggledOn =
+          applyThoughterThinkingToggle(catalogNonReasoning, true);
+      expect(nonReasoningToggledOn.thinkingLevel, AIThinkingLevel.auto);
+      expect(nonReasoningToggledOn.supportsThinking, isFalse);
+      expect(resolveThoughterThinkingFlag(nonReasoningToggledOn), isFalse);
+
+      // Explicit user override still allows clearing to null when re-enabling
+      final overriddenNonReasoning = catalogNonReasoning.copyWith(
+        supportsThinkingOverride: true,
+      );
+      final overriddenToggledOn =
+          applyThoughterThinkingToggle(overriddenNonReasoning, true);
+      expect(overriddenToggledOn.thinkingLevel, isNull);
+      expect(overriddenToggledOn.supportsThinking, isTrue);
+      expect(resolveThoughterThinkingFlag(overriddenToggledOn), isTrue);
     });
 
     testWidgets('note entry keeps note context and defaults to agent',

@@ -22,7 +22,10 @@ AIProviderSettings applyThoughterThinkingToggle(
         ? (provider.thinkingLevel == null ||
                 provider.thinkingLevel == AIThinkingLevel.auto ||
                 provider.thinkingLevel == AIThinkingLevel.off
-            ? null
+            ? (provider.modelMetadata?.reasoning == false &&
+                    provider.supportsThinkingOverride != true
+                ? AIThinkingLevel.auto
+                : null)
             : provider.thinkingLevel)
         : AIThinkingLevel.off,
   );

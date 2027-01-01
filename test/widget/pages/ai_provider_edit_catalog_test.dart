@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -691,6 +692,81 @@ void main() {
       expect(saved.thinkingLevel, isNull);
       expect(saved.enableThinking, isNull);
       expect(saved.supportsThinking, isFalse);
+    });
+
+    testWidgets(
+        'disables API key input while stored key is loading so user edits cannot be overwritten',
+        (tester) async {
+      const existing = AIProviderSettings(
+        id: 'p_delayed',
+        name: 'Delayed Key Provider',
+        apiUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+      );
+      final readGate = Completer<void>();
+      var gateReads = false;
+      final store = <String, String>{};
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_secureStorageChannel, (call) async {
+        final args = (call.arguments as Map?)?.cast<String, dynamic>() ?? {};
+        switch (call.method) {
+          case 'read':
+            if (gateReads) {
+              await readGate.future;
+            }
+            return store[args['key'] as String];
+          case 'readAll':
+            return Map<String, String>.from(store);
+          case 'write':
+            store[args['key'] as String] = args['value'] as String;
+            return null;
+          case 'delete':
+            store.remove(args['key'] as String);
+            return null;
+          default:
+            return null;
+        }
+      });
+      addTearDown(() {
+        gateReads = false;
+        if (!readGate.isCompleted) readGate.complete();
+        _installSecureStorageFake();
+      });
+
+      await APIKeyManager().saveProviderApiKey('p_delayed', 'sk-stored-1234');
+      await settingsService.saveMultiAISettings(
+        const MultiAISettings(
+          providers: [existing],
+          currentProviderId: 'p_delayed',
+        ),
+      );
+      gateReads = true;
+
+      await tester.pumpWidget(
+        _wrapEditPage(
+          settingsService,
+          AIProviderEditPage(
+            provider: existing,
+            catalogService: _createMockCatalogService(const {}),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final l10n = _l10n(tester);
+      final keyFieldWhileLoading = tester.widget<TextFormField>(
+        find.widgetWithText(TextFormField, l10n.apiKeyField),
+      );
+      expect(keyFieldWhileLoading.enabled, isFalse);
+
+      readGate.complete();
+      await tester.pumpAndSettle();
+
+      final keyFieldAfterLoad = tester.widget<TextFormField>(
+        find.widgetWithText(TextFormField, l10n.apiKeyField),
+      );
+      expect(keyFieldAfterLoad.enabled, isTrue);
+      expect(keyFieldAfterLoad.controller?.text, 'sk-stored-1234');
     });
   });
 }

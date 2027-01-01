@@ -651,37 +651,29 @@ class OpenAIStreamService extends ChangeNotifier {
     final client = httpClient ?? http.Client();
     try {
       for (var attempt = 0;; attempt++) {
-        try {
-          final response = await client
-              .post(url, headers: headers, body: encodedBody)
-              .timeout(config.timeout);
-          if (response.statusCode == 200) {
-            final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-            if (decoded is! Map<String, dynamic>) {
-              throw const FormatException('AI 非流式响应格式无效');
-            }
-            return openai.ChatCompletion.fromJson(decoded);
+        // 不对 TimeoutException 重试：package:http 的 Future.timeout 不会取消底层
+        // HTTP POST 请求，重试会导致并发重复调用与额外计费（与 openai_dart RetryWrapper 一致）。
+        final response = await client
+            .post(url, headers: headers, body: encodedBody)
+            .timeout(config.timeout);
+        if (response.statusCode == 200) {
+          final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+          if (decoded is! Map<String, dynamic>) {
+            throw const FormatException('AI 非流式响应格式无效');
           }
-
-          final isRetryableStatus = response.statusCode == 429 ||
-              (response.statusCode >= 500 && response.statusCode < 600);
-          if (isRetryableStatus && attempt < maxRetries) {
-            await Future<void>.delayed(delay);
-            delay *= 2;
-            continue;
-          }
-
-          final rawError =
-              utf8.decode(response.bodyBytes, allowMalformed: true);
-          throw Exception('AI 请求失败 (HTTP ${response.statusCode}): $rawError');
-        } on TimeoutException {
-          if (attempt < maxRetries) {
-            await Future<void>.delayed(delay);
-            delay *= 2;
-            continue;
-          }
-          rethrow;
+          return openai.ChatCompletion.fromJson(decoded);
         }
+
+        final isRetryableStatus = response.statusCode == 429 ||
+            (response.statusCode >= 500 && response.statusCode < 600);
+        if (isRetryableStatus && attempt < maxRetries) {
+          await Future<void>.delayed(delay);
+          delay *= 2;
+          continue;
+        }
+
+        final rawError = utf8.decode(response.bodyBytes, allowMalformed: true);
+        throw Exception('AI 请求失败 (HTTP ${response.statusCode}): $rawError');
       }
     } finally {
       if (httpClient == null) {
