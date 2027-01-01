@@ -492,8 +492,8 @@ void main() {
         timingsMs.add(sw.elapsedMicroseconds / 1000.0);
       }
       timingsMs.sort();
-      final p95Ms = timingsMs[
-          (timingsMs.length * 0.95).floor().clamp(0, timingsMs.length - 1)];
+      final p95Ms = timingsMs[((timingsMs.length * 0.95).ceil() - 1)
+          .clamp(0, timingsMs.length - 1)];
       // 在常规设备与 CI 虚拟机上保证远低于单帧/卡顿上限（目标真机 < 15ms，CI 容器放宽至 < 80ms 防抖）
       expect(p95Ms, lessThan(80.0));
     });

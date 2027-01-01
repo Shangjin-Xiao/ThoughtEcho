@@ -190,9 +190,11 @@ void main() {
 
     test('equality and hashCode track home card fields', () {
       final base = AppSettings.defaultSettings();
+      final same = base.copyWith();
       final changed = base.copyWith(homeMemoryCardEnabled: false);
+      expect(same == base, isTrue);
+      expect(same.hashCode, base.hashCode);
       expect(changed == base, isFalse);
-      expect(changed.hashCode == base.hashCode, isFalse);
     });
   });
 

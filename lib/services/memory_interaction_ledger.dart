@@ -177,10 +177,12 @@ class MemoryInteractionLedger {
       <String, MemoryBetaStat>{};
   final Map<String, MemoryBetaStat> _typeAffinityStats =
       <String, MemoryBetaStat>{};
+  final Map<String, int> _recordedDeliveryTokens = <String, int>{};
   String? _todayDateKey;
   int _todayPushCount = 0;
   bool _todayHadPushOpen = false;
   bool _loaded = false;
+  Future<void> _writeChain = Future<void>.value();
 
   MemoryInteractionLedger({
     AppPreferencesService? storage,
@@ -249,37 +251,69 @@ class MemoryInteractionLedger {
   }
 
   /// 记录智能推送发送。
+  ///
+  /// 传入 [deliveryToken]（如 `notificationId:epochMs`）可保证重复记账幂等，
+  /// 且迟到的发送记账不会覆盖已记录的 `pushOpen` 或当日打开状态。
   Future<void> recordPushSent({
     required String noteId,
     required String contentType,
     List<String> tagIds = const <String>[],
     DateTime? at,
-  }) async {
-    ensureLoaded();
-    final now = at ?? _nowProvider();
-    final ms = now.millisecondsSinceEpoch;
-    final dayKey = _formatDateKey(now);
-    if (_todayDateKey != dayKey) {
-      _todayDateKey = dayKey;
-      _todayPushCount = 0;
-      _todayHadPushOpen = false;
-    }
-    _todayPushCount++;
-    _lastPushType = contentType;
-    _typeLastPushEpochMs[contentType] = ms;
-    if (noteId.isNotEmpty) {
-      _lastPushNoteEvents[noteId] = MemoryNoteEventRecord(
-        epochMs: ms,
-        kind: MemoryInteractionKind.pushSent,
-      );
-      _everSurfacedEpochMs[noteId] = ms;
-    }
-    _lastPushTags = tagIds.where((t) => t.isNotEmpty).toSet();
-    for (final tag in _lastPushTags) {
-      _tagLastPushEpochMs[tag] = ms;
-    }
-    _prune(now);
-    await _persist();
+    String? deliveryToken,
+  }) {
+    return _enqueueWrite(() async {
+      await _reloadAndMergeBeforeWrite();
+      final now = at ?? _nowProvider();
+      final ms = now.millisecondsSinceEpoch;
+      final token = deliveryToken?.trim();
+      if (token != null && token.isNotEmpty) {
+        if (_recordedDeliveryTokens.containsKey(token)) {
+          return;
+        }
+        _recordedDeliveryTokens[token] = ms;
+      }
+
+      final dayKey = _formatDateKey(now);
+      if (_todayDateKey == null || _todayDateKey!.compareTo(dayKey) < 0) {
+        _todayDateKey = dayKey;
+        _todayPushCount = 0;
+        _todayHadPushOpen = false;
+      }
+      if (_todayDateKey == dayKey) {
+        _todayPushCount++;
+      }
+      _lastPushType = contentType;
+      final prevTypeMs = _typeLastPushEpochMs[contentType];
+      if (prevTypeMs == null || ms > prevTypeMs) {
+        _typeLastPushEpochMs[contentType] = ms;
+      }
+      if (noteId.isNotEmpty) {
+        final existing = _lastPushNoteEvents[noteId];
+        final shouldPreserveExistingOutcome = existing != null &&
+            existing.kind != MemoryInteractionKind.pushSent &&
+            existing.epochMs >= ms;
+        if (!shouldPreserveExistingOutcome &&
+            (existing == null || ms >= existing.epochMs)) {
+          _lastPushNoteEvents[noteId] = MemoryNoteEventRecord(
+            epochMs: ms,
+            kind: MemoryInteractionKind.pushSent,
+          );
+        }
+        final prevSurfaced = _everSurfacedEpochMs[noteId];
+        if (prevSurfaced == null || ms > prevSurfaced) {
+          _everSurfacedEpochMs[noteId] = ms;
+        }
+      }
+      _lastPushTags = tagIds.where((t) => t.isNotEmpty).toSet();
+      for (final tag in _lastPushTags) {
+        final prevTagMs = _tagLastPushEpochMs[tag];
+        if (prevTagMs == null || ms > prevTagMs) {
+          _tagLastPushEpochMs[tag] = ms;
+        }
+      }
+      _prune(now);
+      await _persist();
+    });
   }
 
   /// 记录智能推送交互结果（打开 / 划掉 / 忽略）。
@@ -289,42 +323,54 @@ class MemoryInteractionLedger {
     required MemoryInteractionKind outcome,
     List<String> tagIds = const <String>[],
     DateTime? at,
-  }) async {
-    ensureLoaded();
-    final now = at ?? _nowProvider();
-    final ms = now.millisecondsSinceEpoch;
-    final dayKey = _formatDateKey(now);
+  }) {
+    return _enqueueWrite(() async {
+      await _reloadAndMergeBeforeWrite();
+      final now = at ?? _nowProvider();
+      final ms = now.millisecondsSinceEpoch;
+      final dayKey = _formatDateKey(now);
 
-    if (noteId != null && noteId.isNotEmpty) {
-      _lastPushNoteEvents[noteId] = MemoryNoteEventRecord(
-        epochMs: ms,
-        kind: outcome,
-      );
-      _everSurfacedEpochMs[noteId] = ms;
-    }
-
-    switch (outcome) {
-      case MemoryInteractionKind.pushOpen:
-        if (_todayDateKey == dayKey) {
-          _todayHadPushOpen = true;
+      if (noteId != null && noteId.isNotEmpty) {
+        final existing = _lastPushNoteEvents[noteId];
+        if (existing == null || ms >= existing.epochMs) {
+          _lastPushNoteEvents[noteId] = MemoryNoteEventRecord(
+            epochMs: ms,
+            kind: outcome,
+          );
         }
-        _updateTagAffinity(tagIds, pos: 1.2, neg: 0.0);
-        _updateTypeAffinity(contentType, pos: 1.0, neg: 0.0);
-        break;
-      case MemoryInteractionKind.pushDismiss:
-        _updateTagAffinity(tagIds, pos: 0.0, neg: 1.4);
-        _updateTypeAffinity(contentType, pos: 0.0, neg: 1.0);
-        break;
-      case MemoryInteractionKind.pushIgnore:
-        _updateTagAffinity(tagIds, pos: 0.0, neg: 0.45);
-        _updateTypeAffinity(contentType, pos: 0.0, neg: 0.6);
-        break;
-      default:
-        break;
-    }
+        final prevSurfaced = _everSurfacedEpochMs[noteId];
+        if (prevSurfaced == null || ms > prevSurfaced) {
+          _everSurfacedEpochMs[noteId] = ms;
+        }
+      }
 
-    _prune(now);
-    await _persist();
+      switch (outcome) {
+        case MemoryInteractionKind.pushOpen:
+          if (_todayDateKey == null || _todayDateKey!.compareTo(dayKey) < 0) {
+            _todayDateKey = dayKey;
+            _todayPushCount = 0;
+            _todayHadPushOpen = true;
+          } else if (_todayDateKey == dayKey) {
+            _todayHadPushOpen = true;
+          }
+          _updateTagAffinity(tagIds, pos: 1.2, neg: 0.0);
+          _updateTypeAffinity(contentType, pos: 1.0, neg: 0.0);
+          break;
+        case MemoryInteractionKind.pushDismiss:
+          _updateTagAffinity(tagIds, pos: 0.0, neg: 1.4);
+          _updateTypeAffinity(contentType, pos: 0.0, neg: 1.0);
+          break;
+        case MemoryInteractionKind.pushIgnore:
+          _updateTagAffinity(tagIds, pos: 0.0, neg: 0.45);
+          _updateTypeAffinity(contentType, pos: 0.0, neg: 0.6);
+          break;
+        default:
+          break;
+      }
+
+      _prune(now);
+      await _persist();
+    });
   }
 
   /// 记录首页回忆卡交互（曝光 / 打开全文 / 珍藏 / 换一条跳过 / 忽略）。
@@ -334,46 +380,158 @@ class MemoryInteractionLedger {
     required MemoryInteractionKind kind,
     List<String> tagIds = const <String>[],
     DateTime? at,
-  }) async {
-    if (noteId.isEmpty) return;
-    ensureLoaded();
-    final now = at ?? _nowProvider();
-    final ms = now.millisecondsSinceEpoch;
+  }) {
+    if (noteId.isEmpty) return Future<void>.value();
+    return _enqueueWrite(() async {
+      await _reloadAndMergeBeforeWrite();
+      final now = at ?? _nowProvider();
+      final ms = now.millisecondsSinceEpoch;
 
-    _lastHomeNoteEvents[noteId] = MemoryNoteEventRecord(
-      epochMs: ms,
-      kind: kind,
-    );
-    _everSurfacedEpochMs[noteId] = ms;
-    for (final tag in tagIds) {
-      if (tag.isNotEmpty) {
-        _tagLastHomeEpochMs[tag] = ms;
+      final existing = _lastHomeNoteEvents[noteId];
+      if (existing == null || ms >= existing.epochMs) {
+        _lastHomeNoteEvents[noteId] = MemoryNoteEventRecord(
+          epochMs: ms,
+          kind: kind,
+        );
+      }
+      final prevSurfaced = _everSurfacedEpochMs[noteId];
+      if (prevSurfaced == null || ms > prevSurfaced) {
+        _everSurfacedEpochMs[noteId] = ms;
+      }
+      for (final tag in tagIds) {
+        if (tag.isNotEmpty) {
+          final prevTagMs = _tagLastHomeEpochMs[tag];
+          if (prevTagMs == null || ms > prevTagMs) {
+            _tagLastHomeEpochMs[tag] = ms;
+          }
+        }
+      }
+
+      switch (kind) {
+        case MemoryInteractionKind.homeFavorite:
+          _updateTagAffinity(tagIds, pos: 1.3, neg: 0.0);
+          _updateTypeAffinity(reasonKey, pos: 0.35, neg: 0.0);
+          break;
+        case MemoryInteractionKind.homeOpen:
+          _updateTagAffinity(tagIds, pos: 0.8, neg: 0.0);
+          _updateTypeAffinity(reasonKey, pos: 0.25, neg: 0.0);
+          break;
+        case MemoryInteractionKind.homeSkip:
+          _updateTagAffinity(tagIds, pos: 0.0, neg: 0.60);
+          _updateTypeAffinity(reasonKey, pos: 0.0, neg: 0.15);
+          break;
+        case MemoryInteractionKind.homeIgnore:
+          _updateTagAffinity(tagIds, pos: 0.0, neg: 0.18);
+          break;
+        case MemoryInteractionKind.homeImpression:
+        default:
+          break;
+      }
+
+      _prune(now);
+      await _persist();
+    });
+  }
+
+  Future<void> _enqueueWrite(Future<void> Function() action) {
+    final next = _writeChain.then((_) => action());
+    _writeChain = next.catchError((Object _, StackTrace __) {});
+    return next;
+  }
+
+  Future<void> _reloadAndMergeBeforeWrite() async {
+    ensureLoaded();
+    final storage = _storage;
+    if (storage == null) return;
+    try {
+      await storage.reload();
+    } catch (_) {}
+    try {
+      final raw = storage.getString(storageKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      _mergeFromJsonMap(decoded);
+    } catch (_) {}
+  }
+
+  void _mergeFromJsonMap(Map<dynamic, dynamic> map) {
+    void mergeNoteEvents(
+      Map<String, MemoryNoteEventRecord> target,
+      Object? rawMap,
+    ) {
+      if (rawMap is! Map) return;
+      rawMap.forEach((key, value) {
+        final rec = MemoryNoteEventRecord.fromJson(value);
+        if (key is! String || key.isEmpty || rec == null) return;
+        final existing = target[key];
+        if (existing == null ||
+            rec.epochMs > existing.epochMs ||
+            (rec.epochMs == existing.epochMs &&
+                existing.kind == MemoryInteractionKind.pushSent &&
+                rec.kind != MemoryInteractionKind.pushSent)) {
+          target[key] = rec;
+        }
+      });
+    }
+
+    void mergeIntMax(Map<String, int> target, Object? rawMap) {
+      if (rawMap is! Map) return;
+      rawMap.forEach((key, value) {
+        if (key is! String || key.isEmpty || value is! int) return;
+        final existing = target[key];
+        if (existing == null || value > existing) {
+          target[key] = value;
+        }
+      });
+    }
+
+    void mergeBetaStats(Map<String, MemoryBetaStat> target, Object? rawMap) {
+      if (rawMap is! Map) return;
+      rawMap.forEach((key, value) {
+        final stat = MemoryBetaStat.fromJson(value);
+        if (key is! String || key.isEmpty || stat == null) return;
+        final existing = target[key];
+        if (existing == null ||
+            (stat.alpha + stat.beta) > (existing.alpha + existing.beta)) {
+          target[key] = stat;
+        }
+      });
+    }
+
+    mergeNoteEvents(_lastPushNoteEvents, map['pn']);
+    mergeNoteEvents(_lastHomeNoteEvents, map['hn']);
+    mergeIntMax(_everSurfacedEpochMs, map['es']);
+    mergeIntMax(_tagLastPushEpochMs, map['tp']);
+    mergeIntMax(_tagLastHomeEpochMs, map['th']);
+    mergeIntMax(_typeLastPushEpochMs, map['ty']);
+    mergeIntMax(_recordedDeliveryTokens, map['dt']);
+    mergeBetaStats(_tagAffinityStats, map['ta']);
+    mergeBetaStats(_typeAffinityStats, map['ca']);
+
+    final lpt = map['lpt'];
+    if (lpt is List && _lastPushTags.isEmpty) {
+      _lastPushTags =
+          lpt.whereType<String>().where((s) => s.isNotEmpty).toSet();
+    }
+    final lpr = map['lpr'];
+    if (lpr is String && lpr.isNotEmpty && _lastPushType == null) {
+      _lastPushType = lpr;
+    }
+
+    final remoteDay = map['td'];
+    final remoteCount = map['tc'] is int ? max(0, map['tc'] as int) : 0;
+    final remoteHadOpen = map['to'] is bool ? map['to'] as bool : false;
+    if (remoteDay is String && remoteDay.isNotEmpty) {
+      if (_todayDateKey == null || _todayDateKey!.compareTo(remoteDay) < 0) {
+        _todayDateKey = remoteDay;
+        _todayPushCount = remoteCount;
+        _todayHadPushOpen = remoteHadOpen;
+      } else if (_todayDateKey == remoteDay) {
+        _todayPushCount = max(_todayPushCount, remoteCount);
+        _todayHadPushOpen = _todayHadPushOpen || remoteHadOpen;
       }
     }
-
-    switch (kind) {
-      case MemoryInteractionKind.homeFavorite:
-        _updateTagAffinity(tagIds, pos: 1.3, neg: 0.0);
-        _updateTypeAffinity(reasonKey, pos: 0.35, neg: 0.0);
-        break;
-      case MemoryInteractionKind.homeOpen:
-        _updateTagAffinity(tagIds, pos: 0.8, neg: 0.0);
-        _updateTypeAffinity(reasonKey, pos: 0.25, neg: 0.0);
-        break;
-      case MemoryInteractionKind.homeSkip:
-        _updateTagAffinity(tagIds, pos: 0.0, neg: 0.60);
-        _updateTypeAffinity(reasonKey, pos: 0.0, neg: 0.15);
-        break;
-      case MemoryInteractionKind.homeIgnore:
-        _updateTagAffinity(tagIds, pos: 0.0, neg: 0.18);
-        break;
-      case MemoryInteractionKind.homeImpression:
-      default:
-        break;
-    }
-
-    _prune(now);
-    await _persist();
   }
 
   /// 导出当前紧凑 JSON 字符串（供测试与诊断校验）。
@@ -391,6 +549,7 @@ class MemoryInteractionLedger {
       'lpr': _lastPushType,
       'ta': _tagAffinityStats.map((k, v) => MapEntry(k, v.toJson())),
       'ca': _typeAffinityStats.map((k, v) => MapEntry(k, v.toJson())),
+      'dt': _recordedDeliveryTokens,
       'td': _todayDateKey,
       'tc': _todayPushCount,
       'to': _todayHadPushOpen,
@@ -440,10 +599,12 @@ class MemoryInteractionLedger {
     _tagLastPushEpochMs.removeWhere((_, ms) => ms < cutoffMs);
     _tagLastHomeEpochMs.removeWhere((_, ms) => ms < cutoffMs);
     _typeLastPushEpochMs.removeWhere((_, ms) => ms < cutoffMs);
+    _recordedDeliveryTokens.removeWhere((_, ms) => ms < cutoffMs);
 
     _trimNoteEventMap(_lastPushNoteEvents, maxNoteEvents);
     _trimNoteEventMap(_lastHomeNoteEvents, maxNoteEvents);
     _trimIntMap(_everSurfacedEpochMs, maxNoteEvents);
+    _trimIntMap(_recordedDeliveryTokens, maxNoteEvents);
     _trimIntMap(_tagLastPushEpochMs, maxTagEntries);
     _trimIntMap(_tagLastHomeEpochMs, maxTagEntries);
 
@@ -491,6 +652,7 @@ class MemoryInteractionLedger {
     _lastPushType = null;
     _tagAffinityStats.clear();
     _typeAffinityStats.clear();
+    _recordedDeliveryTokens.clear();
     _todayDateKey = null;
     _todayPushCount = 0;
     _todayHadPushOpen = false;
@@ -571,6 +733,14 @@ class MemoryInteractionLedger {
         final stat = MemoryBetaStat.fromJson(value);
         if (key is String && key.isNotEmpty && stat != null) {
           _typeAffinityStats[key] = stat;
+        }
+      });
+    }
+    final dt = map['dt'];
+    if (dt is Map) {
+      dt.forEach((key, value) {
+        if (key is String && key.isNotEmpty && value is int) {
+          _recordedDeliveryTokens[key] = value;
         }
       });
     }

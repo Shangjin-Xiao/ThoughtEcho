@@ -739,6 +739,27 @@ extension SmartPushScheduling on SmartPushService {
     if (dueRegularEntries.isNotEmpty) {
       final addedNoteIds = <String>[];
       DateTime? latestPushTime = _settings.lastPushTime;
+      final dueNoteIds = dueRegularEntries
+          .where((e) =>
+              e.noteId != null &&
+              e.noteId!.isNotEmpty &&
+              e.contentType != 'dailyQuote')
+          .map((e) => e.noteId!)
+          .toSet();
+      Map<String, List<String>> deliveredTagsByNoteId =
+          const <String, List<String>>{};
+      if (dueNoteIds.isNotEmpty) {
+        try {
+          deliveredTagsByNoteId =
+              await _databaseService.getTagIdsByQuoteIds(dueNoteIds);
+        } catch (e, stack) {
+          AppLogger.w(
+            '批量加载已送达推送笔记标签失败',
+            error: e,
+            stackTrace: stack,
+          );
+        }
+      }
 
       for (final entry in dueRegularEntries) {
         if (!await _isAccountingContextStillValid(
@@ -771,19 +792,14 @@ extension SmartPushScheduling on SmartPushService {
         if (deliveredNoteId != null &&
             deliveredNoteId.isNotEmpty &&
             entry.contentType != 'dailyQuote') {
-          List<String> deliveredTags = const <String>[];
-          try {
-            final deliveredQuote =
-                await _databaseService.getQuoteById(deliveredNoteId);
-            if (deliveredQuote != null) {
-              deliveredTags = deliveredQuote.tagIds;
-            }
-          } catch (_) {}
+          final deliveredTags =
+              deliveredTagsByNoteId[deliveredNoteId] ?? const <String>[];
           await _interactionLedger.recordPushSent(
             noteId: deliveredNoteId,
             contentType: entry.contentType ?? 'pastNote',
             tagIds: deliveredTags,
             at: deliveredAt,
+            deliveryToken: '${entry.id}:${entry.epochMs}',
           );
         }
 
@@ -2376,8 +2392,9 @@ extension SmartPushScheduling on SmartPushService {
       Future<_PushContent?> selectCandidateForDate(
         tz.TZDateTime scheduledDate,
         Set<String> assignedIds,
-        Set<String> sameDayExcludedIds,
-      ) async {
+        Set<String> sameDayExcludedIds, {
+        double? minGateScore,
+      }) async {
         final dayKey = scheduledDate.toIso8601String().substring(0, 10);
         if (_settings.pushMode == PushMode.dailyQuote) {
           final resolved = await resolveDailyQuoteForDate(
@@ -2438,6 +2455,7 @@ extension SmartPushScheduling on SmartPushService {
             plannedRecentTags: plannedRecentTags,
             plannedRecentSources: plannedRecentSources,
             plannedRecentTypes: plannedRecentTypes,
+            minGateScore: minGateScore,
             random: _random,
             limit: 4,
           );
@@ -2452,6 +2470,9 @@ extension SmartPushScheduling on SmartPushService {
               contentType: chosen.contentTypeKey,
               priority: chosen.gateScore,
             );
+          }
+          if (minGateScore != null && minGateScore > 0) {
+            return null;
           }
         }
 
@@ -2623,10 +2644,17 @@ extension SmartPushScheduling on SmartPushService {
 
         final sameDayExcludedIds =
             sameDayAssignedIds[dayKey] ?? const <String>{};
+        final slotMinGateScore = (isSmartMode &&
+                smartProfile != null &&
+                dayCount > 0 &&
+                smartProfile.extraQualityFloor > 0)
+            ? smartProfile.extraQualityFloor
+            : null;
         final candidateContent = await selectCandidateForDate(
           rawSlot.date,
           assignedIds,
           sameDayExcludedIds,
+          minGateScore: slotMinGateScore,
         );
 
         final id = SmartPushService.deterministicPreScheduledNotificationId(

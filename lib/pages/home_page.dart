@@ -549,6 +549,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       currentLongitude: lon,
       currentPoiName: normalizedPoi,
       currentWeather: weather,
+      replaceSnapshot: true,
     );
   }
 

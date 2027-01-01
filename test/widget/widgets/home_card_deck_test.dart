@@ -424,7 +424,7 @@ void main() {
         expect(find.text(cueLabel), findsOneWidget);
 
         // 点击「关闭提示」：胶囊消失且仍留在每日一言。
-        await tester.tap(find.byTooltip(l10n.homeMemoryDismissCue));
+        await tester.tap(find.bySemanticsLabel(l10n.homeMemoryDismissCue));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
         expect(controller.pendingLocationCue, isNull);

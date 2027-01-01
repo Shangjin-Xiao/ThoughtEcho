@@ -249,7 +249,9 @@ extension SmartPushExecution on SmartPushService {
       switch (_settings.pushMode) {
         case PushMode.smart:
           // 智能模式：使用 SOTA 智能算法选择最佳内容（笔记优先）
-          final result = await _smartSelectContent();
+          final result = await _smartSelectContent(
+            minGateScore: allowance?.qualityFloor,
+          );
           noteToShow = result.note;
           title = result.title;
           isDailyQuote = result.isDailyQuote;

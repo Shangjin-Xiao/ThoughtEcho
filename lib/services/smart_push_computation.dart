@@ -967,7 +967,7 @@ List<String> getWeatherKeywords(WeatherFilterType type) {
     case WeatherFilterType.clear:
       return ['晴', 'clear', 'sunny', '阳光'];
     case WeatherFilterType.cloudy:
-      return ['多云', 'partly_cloudy', 'cloudy', '少云', '阴', '云'];
+      return ['多云', 'partly_cloudy', 'cloudy', 'overcast', '少云', '阴', '云'];
     case WeatherFilterType.rain:
       return [
         '雨',

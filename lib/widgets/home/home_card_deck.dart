@@ -564,7 +564,9 @@ class HomeCardDeckState extends State<HomeCardDeck>
 
     final u = _springCurve.transform(math.min(1.0, t / 0.55));
     if (index == f.to) {
-      final start = _dragPose(-f.dir, f.startDx, g);
+      final startSide = _restingSide(index, f.from, n, f.startDx, false);
+      final start =
+          startSide == 2 ? _hiddenPose() : _dragPose(startSide, f.startDx, g);
       return _Pose.lerp(start, _Pose.front, u).withZ(10);
     }
 
@@ -1268,6 +1270,7 @@ class _LocationCuePill extends StatelessWidget {
               child: Semantics(
                 button: true,
                 label: label,
+                onTap: onAccept,
                 excludeSemantics: true,
                 child: InkWell(
                   onTap: onAccept,
@@ -1297,8 +1300,11 @@ class _LocationCuePill extends StatelessWidget {
                 ),
               ),
             ),
-            Tooltip(
-              message: l10n.homeMemoryDismissCue,
+            Semantics(
+              button: true,
+              label: l10n.homeMemoryDismissCue,
+              onTap: onDismiss,
+              excludeSemantics: true,
               child: InkWell(
                 onTap: onDismiss,
                 child: Padding(

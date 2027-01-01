@@ -734,8 +734,15 @@ class SettingsService extends ChangeNotifier {
     if (!enabled && !_appSettings.homeDailyQuoteCardEnabled) {
       return false;
     }
-    _appSettings = _appSettings.copyWith(homeMemoryCardEnabled: enabled);
-    await _mmkv.setString(_appSettingsKey, json.encode(_appSettings.toJson()));
+    final nextSettings = _appSettings.copyWith(homeMemoryCardEnabled: enabled);
+    final saved = await _mmkv.setString(
+      _appSettingsKey,
+      json.encode(nextSettings.toJson()),
+    );
+    if (!saved) {
+      throw StateError('Failed to persist homeMemoryCardEnabled');
+    }
+    _appSettings = nextSettings;
     AptabaseHelper.trackEvent('feature_used', {
       'action': 'toggle_setting',
       'setting': 'home_memory_card',
@@ -749,8 +756,16 @@ class SettingsService extends ChangeNotifier {
     if (!enabled && !_appSettings.homeMemoryCardEnabled) {
       return false;
     }
-    _appSettings = _appSettings.copyWith(homeDailyQuoteCardEnabled: enabled);
-    await _mmkv.setString(_appSettingsKey, json.encode(_appSettings.toJson()));
+    final nextSettings =
+        _appSettings.copyWith(homeDailyQuoteCardEnabled: enabled);
+    final saved = await _mmkv.setString(
+      _appSettingsKey,
+      json.encode(nextSettings.toJson()),
+    );
+    if (!saved) {
+      throw StateError('Failed to persist homeDailyQuoteCardEnabled');
+    }
+    _appSettings = nextSettings;
     AptabaseHelper.trackEvent('feature_used', {
       'action': 'toggle_setting',
       'setting': 'home_daily_quote_card',

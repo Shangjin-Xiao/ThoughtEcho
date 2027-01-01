@@ -219,11 +219,30 @@ class HomeMemorySelector {
   Future<HomeMemoryCandidate?> hydrateCandidate(
     HomeMemoryCandidate candidate,
   ) async {
-    final id = candidate.quote.id;
-    if (id == null || id.isEmpty) return null;
+    final result = await hydrateCandidateWithStatus(candidate);
+    return result.candidate;
+  }
 
-    final fullQuote = await _loadVisibleQuoteById(id);
-    if (fullQuote == null) return null;
+  /// 带瞬时错误区分的候选回填：仅当笔记确认不存在或已隐藏时返回
+  /// `(candidate: null, transientError: false)`；数据库 I/O 异常返回
+  /// `transientError: true`，避免调用方把临时失败误删出候选池。
+  Future<({HomeMemoryCandidate? candidate, bool transientError})>
+      hydrateCandidateWithStatus(
+    HomeMemoryCandidate candidate,
+  ) async {
+    final id = candidate.quote.id;
+    if (id == null || id.isEmpty) {
+      return (candidate: null, transientError: false);
+    }
+
+    final loaded = await _loadVisibleQuoteByIdWithStatus(id);
+    if (loaded.transientError) {
+      return (candidate: null, transientError: true);
+    }
+    final fullQuote = loaded.quote;
+    if (fullQuote == null) {
+      return (candidate: null, transientError: false);
+    }
 
     final refreshedPlace = resolvePlaceLabel(fullQuote);
     final hadOwnLocation =
@@ -232,13 +251,16 @@ class HomeMemorySelector {
     final resolvedLocationLabel =
         refreshedPlace ?? (hadOwnLocation ? null : candidate.locationLabel);
 
-    return HomeMemoryCandidate(
-      quote: fullQuote,
-      reason: candidate.reason,
-      basePriority: candidate.basePriority,
-      score: candidate.score,
-      yearsAgo: candidate.yearsAgo,
-      locationLabel: resolvedLocationLabel,
+    return (
+      candidate: HomeMemoryCandidate(
+        quote: fullQuote,
+        reason: candidate.reason,
+        basePriority: candidate.basePriority,
+        score: candidate.score,
+        yearsAgo: candidate.yearsAgo,
+        locationLabel: resolvedLocationLabel,
+      ),
+      transientError: false,
     );
   }
 
@@ -247,7 +269,8 @@ class HomeMemorySelector {
     final trimmedId = noteId.trim();
     if (trimmedId.isEmpty) return null;
 
-    final fullQuote = await _loadVisibleQuoteById(trimmedId);
+    final loaded = await _loadVisibleQuoteByIdWithStatus(trimmedId);
+    final fullQuote = loaded.quote;
     if (fullQuote == null) return null;
 
     return HomeMemoryCandidate(
@@ -259,7 +282,8 @@ class HomeMemorySelector {
     );
   }
 
-  Future<Quote?> _loadVisibleQuoteById(String id) async {
+  Future<({Quote? quote, bool transientError})> _loadVisibleQuoteByIdWithStatus(
+      String id) async {
     final loadById = _loadQuoteById;
     final checkHidden = _isQuoteHidden;
     if (loadById == null || checkHidden == null) {
@@ -271,15 +295,15 @@ class HomeMemorySelector {
 
     try {
       final hidden = await checkHidden(id);
-      if (hidden) return null;
+      if (hidden) return (quote: null, transientError: false);
 
       final quote = await loadById(id);
       if (quote == null ||
           quote.isDeleted ||
           quote.tagIds.contains(DatabaseService.hiddenTagId)) {
-        return null;
+        return (quote: null, transientError: false);
       }
-      return quote;
+      return (quote: quote, transientError: false);
     } catch (e, stackTrace) {
       AppLogger.w(
         '回填首页回忆笔记失败: id=$id, error=${e.runtimeType}',
@@ -287,7 +311,7 @@ class HomeMemorySelector {
         error: e is FormatException ? e.runtimeType : e,
         stackTrace: stackTrace,
       );
-      return null;
+      return (quote: null, transientError: true);
     }
   }
 }

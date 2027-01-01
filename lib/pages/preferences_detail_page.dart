@@ -9,6 +9,7 @@ import '../services/clipboard_service.dart';
 import '../services/database_service.dart';
 import '../services/excerpt_intent_service.dart';
 import '../services/settings_service.dart';
+import '../utils/app_logger.dart';
 import '../utils/icon_utils.dart';
 import '../widgets/app_snackbar.dart';
 import 'ai_settings_page.dart';
@@ -601,9 +602,20 @@ class _PreferencesDetailPageState extends State<PreferencesDetailPage> {
     required Future<bool> Function(bool enabled) onToggle,
   }) async {
     final l10n = AppLocalizations.of(context);
-    final updated = await onToggle(enabled);
-    if (!updated && context.mounted) {
-      AppSnackBar.warning(context, l10n.homeCardsAtLeastOneRequired);
+    try {
+      final updated = await onToggle(enabled);
+      if (!updated && context.mounted) {
+        AppSnackBar.warning(context, l10n.homeCardsAtLeastOneRequired);
+      }
+    } catch (e, stackTrace) {
+      AppLogger.w(
+        '保存首页卡片开关失败: enabled=$enabled',
+        error: e,
+        stackTrace: stackTrace,
+      );
+      if (context.mounted) {
+        AppSnackBar.error(context, l10n.operationFailedSimple);
+      }
     }
   }
 

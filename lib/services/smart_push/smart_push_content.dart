@@ -7,7 +7,9 @@ extension SmartPushContentSelection on SmartPushService {
   /// 1. 告别通道内先随机盲抽，对所有通道候选联合执行 6 维白盒打分与跨端冷却；
   /// 2. 透传精确 GPS 经纬度与 POI 名称，支持 `<=500m` / 同 POI 故地重游；
   /// 3. 返回标尺校准后的 `gateScore` 兼容当日次推 `extraQualityFloor` 门控。
-  Future<_SmartSelectResult> _smartSelectContent() async {
+  Future<_SmartSelectResult> _smartSelectContent({
+    double? minGateScore,
+  }) async {
     final now = _now();
 
     // 使用 warning 级别确保后台 Isolate 中也能持久化到日志数据库
@@ -56,6 +58,7 @@ extension SmartPushContentSelection on SmartPushService {
       ledgerSnapshot: _interactionLedger.snapshot(),
       strictExcludedIds: todayPushedIds,
       recentlyPushedIds: _settings.recentlyPushedNoteIds.toSet(),
+      minGateScore: minGateScore,
     );
 
     MemoryScoredCandidate? topCandidate;

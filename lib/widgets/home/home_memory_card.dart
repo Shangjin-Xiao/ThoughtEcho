@@ -839,6 +839,8 @@ class _HomeMemoryFavoriteHeartState extends State<HomeMemoryFavoriteHeart>
       button: true,
       label: l10n.homeMemoryFavoriteSemantics,
       value: active ? HomeMemoryFavoriteHeart.formatCount(count) : null,
+      onTap: _handleTap,
+      onLongPress: widget.onLongPress,
       excludeSemantics: true,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,

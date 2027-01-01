@@ -9,6 +9,59 @@ mixin _DatabaseQueryHelpersMixin on _DatabaseServiceBase {
     await _schemaLifecycle.checkAndFixDatabaseStructure(database);
   }
 
+  @override
+  Future<Map<String, List<String>>> getTagIdsByQuoteIds(
+    Iterable<String> quoteIds,
+  ) async {
+    final ids = quoteIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    if (ids.isEmpty) return const <String, List<String>>{};
+
+    try {
+      if (!_isInitialized) {
+        if (_isInitializing && _initCompleter != null) {
+          await _initCompleter!.future;
+        } else {
+          await init();
+        }
+      }
+
+      final db = await safeDatabase;
+      final result = <String, List<String>>{};
+      const chunkSize = 500;
+      for (var i = 0; i < ids.length; i += chunkSize) {
+        final end = (i + chunkSize < ids.length) ? i + chunkSize : ids.length;
+        final chunk = ids.sublist(i, end);
+        final placeholders = List.filled(chunk.length, '?').join(',');
+        final rows = await db.query(
+          'quote_tags',
+          columns: const ['quote_id', 'tag_id'],
+          where: 'quote_id IN ($placeholders)',
+          whereArgs: chunk,
+        );
+        for (final row in rows) {
+          final qid = row['quote_id'] as String?;
+          final tid = row['tag_id'] as String?;
+          if (qid != null && tid != null && tid.isNotEmpty) {
+            result.putIfAbsent(qid, () => <String>[]).add(tid);
+          }
+        }
+      }
+      return result;
+    } catch (e, stack) {
+      logError(
+        'getTagIdsByQuoteIds 失败: ${e.runtimeType}',
+        error: e,
+        stackTrace: stack,
+        source: 'DatabaseService',
+      );
+      return const <String, List<String>>{};
+    }
+  }
+
   /// 智能推送专用轻量查询
   @override
   Future<List<Quote>> getQuotesForSmartPush({

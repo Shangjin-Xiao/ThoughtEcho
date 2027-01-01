@@ -74,6 +74,7 @@ class MemorySmartPushEngineInput {
   final Set<String> plannedRecentTags;
   final Set<String> plannedRecentSources;
   final List<String> plannedRecentTypes;
+  final double? minGateScore;
   final int? randomSeed;
 
   const MemorySmartPushEngineInput({
@@ -92,6 +93,7 @@ class MemorySmartPushEngineInput {
     this.plannedRecentTags = const <String>{},
     this.plannedRecentSources = const <String>{},
     this.plannedRecentTypes = const <String>[],
+    this.minGateScore,
     this.randomSeed,
   });
 }
@@ -116,6 +118,7 @@ MemoryScoredCandidate? runSmartPushEngineTopCandidate(
     plannedRecentTags: input.plannedRecentTags,
     plannedRecentSources: input.plannedRecentSources,
     plannedRecentTypes: input.plannedRecentTypes,
+    minGateScore: input.minGateScore,
     random: input.randomSeed != null ? Random(input.randomSeed) : Random(),
   );
   return ranked.isEmpty ? null : ranked.first;
@@ -259,6 +262,7 @@ class MemoryRecommendationEngine {
     Set<String> plannedRecentTags = const <String>{},
     Set<String> plannedRecentSources = const <String>{},
     List<String> plannedRecentTypes = const <String>[],
+    double? minGateScore,
     Random? random,
     int limit = 16,
   }) {
@@ -285,7 +289,12 @@ class MemoryRecommendationEngine {
 
     if (scored.isEmpty) return const <MemoryScoredCandidate>[];
 
-    scored.sort((a, b) {
+    final eligible = (minGateScore != null && minGateScore > 0)
+        ? scored.where((c) => c.gateScore >= minGateScore).toList()
+        : scored;
+    if (eligible.isEmpty) return const <MemoryScoredCandidate>[];
+
+    eligible.sort((a, b) {
       final scoreCmp = b.rankScore.compareTo(a.rankScore);
       if (scoreCmp != 0) return scoreCmp;
       final prioCmp = b.basePriority.compareTo(a.basePriority);
@@ -293,8 +302,8 @@ class MemoryRecommendationEngine {
       return (b.quote.id ?? '').compareTo(a.quote.id ?? '');
     });
 
-    if (scored.length <= limit) return scored;
-    return scored.sublist(0, limit);
+    if (eligible.length <= limit) return eligible;
+    return eligible.sublist(0, limit);
   }
 
   static List<MemoryScoredCandidate> _recallAndScore({
@@ -1057,11 +1066,11 @@ class MemoryRecommendationEngine {
   ) {
     final n = pool.length;
     if (n <= cap) return pool;
-    final step = max(1, n ~/ cap);
-    final offset = (dayOrd * 31 + salt * 17) % step;
+    final offset = (dayOrd * 31 + salt * 17) % n;
     final out = <_IndexedNote>[];
-    for (var i = offset; i < n && out.length < cap; i += step) {
-      out.add(pool[i]);
+    for (var i = 0; i < cap; i++) {
+      final idx = (offset + (i * n) ~/ cap) % n;
+      out.add(pool[idx]);
     }
     return out;
   }

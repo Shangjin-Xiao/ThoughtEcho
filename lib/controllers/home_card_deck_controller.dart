@@ -126,6 +126,8 @@ class HomeCardDeckController extends ChangeNotifier {
 
     final generation = ++_loadGeneration;
     final startRevision = _stateRevision;
+    final startEnvGen = _envUpdateGeneration;
+    final startEpoch = _lastSyncedMutationEpoch;
     _lastKnownLocation = currentLocation;
     _lastKnownLatitude = currentLatitude;
     _lastKnownLongitude = currentLongitude;
@@ -161,12 +163,15 @@ class HomeCardDeckController extends ChangeNotifier {
       return;
     }
 
-    if (_candidates.isEmpty || _stateRevision == startRevision) {
+    if (_candidates.isEmpty ||
+        (_stateRevision == startRevision &&
+            _envUpdateGeneration == startEnvGen)) {
       _candidates = List<HomeMemoryCandidate>.from(ranked);
     }
 
-    // 若加载期间通知深链已置顶锁定回忆或用户已完成切换，保留当前状态，仅保存候选池供后续切换。
+    // 若加载期间通知深链已置顶锁定回忆、环境更新已接管或用户已完成切换，保留当前状态，仅保存候选池供后续切换。
     if (_stateRevision != startRevision ||
+        _envUpdateGeneration != startEnvGen ||
         (_isNotificationLocked && _activeMemory != null)) {
       _recomputeVisibleSlots();
       _ensureActiveSlotValid();
@@ -179,6 +184,7 @@ class HomeCardDeckController extends ChangeNotifier {
       isStale: () =>
           _disposed ||
           generation != _loadGeneration ||
+          _envUpdateGeneration != startEnvGen ||
           _stateRevision != startRevision ||
           (!_isMemoryCardEnabled() && !_isNotificationLocked),
     );
@@ -192,12 +198,25 @@ class HomeCardDeckController extends ChangeNotifier {
       return;
     }
 
-    if (_stateRevision != startRevision ||
+    if (_envUpdateGeneration != startEnvGen ||
+        _stateRevision != startRevision ||
         (_isNotificationLocked && _activeMemory != null)) {
       _recomputeVisibleSlots();
       _ensureActiveSlotValid();
       _isLoadingMemory = false;
       _notifyIfAlive();
+      return;
+    }
+
+    // 若在初始化读取/回填期间数据库发生写入，放弃旧快照并基于最新数据重新加载。
+    if (_lastSyncedMutationEpoch != startEpoch) {
+      await initialize(
+        currentLocation: _lastKnownLocation,
+        currentLatitude: _lastKnownLatitude,
+        currentLongitude: _lastKnownLongitude,
+        currentPoiName: _lastKnownPoiName,
+        currentWeather: _lastKnownWeather,
+      );
       return;
     }
 
@@ -221,20 +240,34 @@ class HomeCardDeckController extends ChangeNotifier {
   }
 
   /// 异步定位或天气到达后重新评估候选池（`mutationEpoch` 未变时复用内存轻量快照，零重复查库）。
+  ///
+  /// [replaceSnapshot] 为 `true` 时，显式传入的 `null` 字段会清除先前缓存的环境值
+  /// （适用于完整环境快照同步）；默认 `false` 时 `null` 表示沿用既有值。
   Future<void> onEnvironmentUpdated({
     String? currentLocation,
     double? currentLatitude,
     double? currentLongitude,
     String? currentPoiName,
     String? currentWeather,
+    bool replaceSnapshot = false,
   }) async {
     if (_disposed) return;
 
-    final effectiveLocation = currentLocation ?? _lastKnownLocation;
-    final effectiveLatitude = currentLatitude ?? _lastKnownLatitude;
-    final effectiveLongitude = currentLongitude ?? _lastKnownLongitude;
-    final effectivePoiName = currentPoiName ?? _lastKnownPoiName;
-    final effectiveWeather = currentWeather ?? _lastKnownWeather;
+    final effectiveLocation = replaceSnapshot
+        ? currentLocation
+        : (currentLocation ?? _lastKnownLocation);
+    final effectiveLatitude = replaceSnapshot
+        ? currentLatitude
+        : (currentLatitude ?? _lastKnownLatitude);
+    final effectiveLongitude = replaceSnapshot
+        ? currentLongitude
+        : (currentLongitude ?? _lastKnownLongitude);
+    final effectivePoiName = replaceSnapshot
+        ? currentPoiName
+        : (currentPoiName ?? _lastKnownPoiName);
+    final effectiveWeather = replaceSnapshot
+        ? currentWeather
+        : (currentWeather ?? _lastKnownWeather);
     _lastKnownLocation = effectiveLocation;
     _lastKnownLatitude = effectiveLatitude;
     _lastKnownLongitude = effectiveLongitude;
@@ -308,9 +341,18 @@ class HomeCardDeckController extends ChangeNotifier {
         _pendingLocationCue = null;
         _recomputeVisibleSlots();
         _ensureActiveSlotValid();
+        if (_activeSlotId == HomeCardSlotId.memory) {
+          _recordImpressionIfNeeded(hydrated);
+        }
         _notifyIfAlive();
       }
       return;
+    }
+
+    var cueCleared = false;
+    if (topLocationCandidate == null && _pendingLocationCue != null) {
+      _pendingLocationCue = null;
+      cueCleared = true;
     }
 
     // 若此前无可用回忆、但本次环境信息带来了新候选，静默补全回忆槽位且不抢占当前视图。
@@ -331,14 +373,23 @@ class HomeCardDeckController extends ChangeNotifier {
           _isNotificationLocked ||
           _stateRevision != startRevision ||
           !_isMemoryCardEnabled()) {
+        if (cueCleared) _notifyIfAlive();
         return;
       }
       if (hydrated != null && _activeMemory == null) {
         _activeMemory = hydrated;
         _recomputeVisibleSlots();
         _ensureActiveSlotValid();
+        if (_activeSlotId == HomeCardSlotId.memory) {
+          _recordImpressionIfNeeded(hydrated);
+        }
         _notifyIfAlive();
+        return;
       }
+    }
+
+    if (cueCleared) {
+      _notifyIfAlive();
     }
   }
 
@@ -368,6 +419,9 @@ class HomeCardDeckController extends ChangeNotifier {
     if (!exists) return;
 
     final slotChanged = _activeSlotId != id;
+    if (userInitiated && slotChanged) {
+      _stateRevision++;
+    }
     _activeSlotId = id;
 
     var cueCleared = false;
@@ -440,6 +494,7 @@ class HomeCardDeckController extends ChangeNotifier {
   void dismissLocationCue() {
     if (_disposed || _pendingLocationCue == null) return;
     final dismissed = _pendingLocationCue!;
+    _envUpdateGeneration++;
     _pendingLocationCue = null;
     _recordLedgerInteraction(
       dismissed.candidate,
@@ -479,10 +534,14 @@ class HomeCardDeckController extends ChangeNotifier {
   void focusDailyQuoteFromNotification() {
     if (_disposed) return;
 
+    _stateRevision++;
+    _pinGeneration++;
+    _cycleGeneration++;
+    _envUpdateGeneration++;
+
     var changed = false;
     if (_isNotificationLocked) {
       _isNotificationLocked = false;
-      _stateRevision++;
       changed = true;
     }
 
@@ -537,19 +596,21 @@ class HomeCardDeckController extends ChangeNotifier {
     final deadIds = <String>{};
     HomeMemoryCandidate? nextHydrated;
     for (final candidate in candidateOrder) {
-      final hydrated = await _selector.hydrateCandidate(candidate);
+      final result = await _selector.hydrateCandidateWithStatus(candidate);
       if (_disposed ||
           cycleGen != _cycleGeneration ||
           _stateRevision != startRevision) {
         return false;
       }
-      if (hydrated != null) {
-        nextHydrated = hydrated;
+      if (result.candidate != null) {
+        nextHydrated = result.candidate;
         break;
       }
-      final deadId = candidate.quote.id;
-      if (deadId != null) {
-        deadIds.add(deadId);
+      if (!result.transientError) {
+        final deadId = candidate.quote.id;
+        if (deadId != null) {
+          deadIds.add(deadId);
+        }
       }
     }
 
@@ -649,6 +710,9 @@ class HomeCardDeckController extends ChangeNotifier {
         _activeMemory = replacement;
         _recomputeVisibleSlots();
         _ensureActiveSlotValid();
+        if (_activeSlotId == HomeCardSlotId.memory && replacement != null) {
+          _recordImpressionIfNeeded(replacement);
+        }
         changed = true;
       }
     } else if (_isMemoryCardEnabled() && !_isLoadingMemory) {
@@ -688,6 +752,9 @@ class HomeCardDeckController extends ChangeNotifier {
           _activeMemory = hydrated;
           _recomputeVisibleSlots();
           _ensureActiveSlotValid();
+          if (_activeSlotId == HomeCardSlotId.memory) {
+            _recordImpressionIfNeeded(hydrated);
+          }
           changed = true;
         }
       }
@@ -707,9 +774,9 @@ class HomeCardDeckController extends ChangeNotifier {
         changed = true;
       } else if (!refreshedCue.quote.hasSameContentAs(cue.candidate.quote) ||
           refreshedCue.locationLabel != cue.candidate.locationLabel) {
-        _pendingLocationCue = cue.copyWith(
+        _pendingLocationCue = HomeMemoryLocationCue(
           candidate: refreshedCue,
-          placeLabel: refreshedCue.locationLabel ?? cue.placeLabel,
+          placeLabel: refreshedCue.locationLabel,
         );
         changed = true;
       }
@@ -736,7 +803,9 @@ class HomeCardDeckController extends ChangeNotifier {
     if (!memoryEnabled && !_isNotificationLocked) {
       _pendingLocationCue = null;
       _stateRevision++;
+      _loadGeneration++;
       _envUpdateGeneration++;
+      _isLoadingMemory = false;
     }
 
     _recomputeVisibleSlots();
@@ -876,7 +945,10 @@ class HomeCardDeckController extends ChangeNotifier {
                 memory.basePriority,
                 HomeCardSlotDescriptor.memoryPromotionThreshold,
               )
-            : memory.basePriority;
+            : min(
+                memory.basePriority,
+                HomeCardSlotDescriptor.dailyQuoteBaselinePriority - 1,
+              );
         slots.add(
           HomeCardSlotDescriptor(
             id: HomeCardSlotId.memory,
@@ -929,15 +1001,18 @@ class HomeCardDeckController extends ChangeNotifier {
     final snapshot = List<HomeMemoryCandidate>.of(_candidates);
     for (final candidate in snapshot) {
       if (isStale()) return null;
-      final hydrated = await _selector.hydrateCandidate(candidate);
+      final result = await _selector.hydrateCandidateWithStatus(candidate);
       if (isStale()) return null;
+      final hydrated = result.candidate;
       if (hydrated != null) {
         _replaceCandidateInPool(hydrated);
         return hydrated;
       }
-      final deadId = candidate.quote.id;
-      if (deadId != null && deadId.isNotEmpty) {
-        _candidates.removeWhere((c) => c.quote.id == deadId);
+      if (!result.transientError) {
+        final deadId = candidate.quote.id;
+        if (deadId != null && deadId.isNotEmpty) {
+          _candidates.removeWhere((c) => c.quote.id == deadId);
+        }
       }
     }
     return null;

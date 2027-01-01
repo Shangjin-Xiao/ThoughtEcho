@@ -1321,6 +1321,7 @@ class SmartPushService extends ChangeNotifier {
     _latestAuthoritativeSettingsJson = null;
     try {
       await _reloadSharedStorageIfSupported();
+      await _interactionLedger.reloadFromStorage();
       if (!_isSettingsMutationGenerationCurrent(mutationGen)) return;
       await _loadSettings();
       if (!_isSettingsMutationGenerationCurrent(mutationGen)) return;

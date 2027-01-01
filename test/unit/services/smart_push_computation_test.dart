@@ -637,18 +637,18 @@ void main() {
     );
 
     test(
-      'buildTypedCandidates caps sameLocation priority at 50 for small DB or recent notes',
+      'buildTypedCandidates caps sameLocation priority at 50 for small DB even when note is old',
       () {
-        final recentRare = _quote(
-          id: 'recent-rare',
-          date: now.subtract(const Duration(days: 5)),
+        final oldRare = _quote(
+          id: 'old-rare-small-db',
+          date: now.subtract(const Duration(days: 60)),
           location: '中国,示例省,示例市,远行区',
         );
         final smallDbNotes = <Quote>[
-          recentRare,
+          oldRare,
           for (var i = 0; i < 10; i++)
             _quote(
-              id: 'home-$i',
+              id: 'home-small-$i',
               date: now.subtract(Duration(days: 20 + i)),
               location: '中国,示例省,示例市,常驻区',
             ),
@@ -663,7 +663,39 @@ void main() {
           currentLocation: '中国,示例省,示例市,远行区',
         );
         expect(typed, hasLength(1));
-        expect(typed.single.note.id, 'recent-rare');
+        expect(typed.single.note.id, 'old-rare-small-db');
+        expect(typed.single.priority, lessThanOrEqualTo(50));
+      },
+    );
+
+    test(
+      'buildTypedCandidates caps sameLocation priority at 50 for recent notes even in large DB',
+      () {
+        final recentRare = _quote(
+          id: 'recent-rare-large-db',
+          date: now.subtract(const Duration(days: 5)),
+          location: '中国,示例省,示例市,远行区',
+        );
+        final largeDbNotes = <Quote>[
+          recentRare,
+          for (var i = 0; i < 25; i++)
+            _quote(
+              id: 'home-large-$i',
+              date: now.subtract(Duration(days: 20 + i)),
+              location: '中国,示例省,示例市,常驻区',
+            ),
+        ];
+
+        final typed = buildTypedCandidates(
+          notes: largeDbNotes,
+          now: now,
+          enabledPastNoteTypes: const {PastNoteType.sameLocation},
+          recentPushedIds: const {},
+          random: Random(9),
+          currentLocation: '中国,示例省,示例市,远行区',
+        );
+        expect(typed, hasLength(1));
+        expect(typed.single.note.id, 'recent-rare-large-db');
         expect(typed.single.priority, lessThanOrEqualTo(50));
       },
     );
