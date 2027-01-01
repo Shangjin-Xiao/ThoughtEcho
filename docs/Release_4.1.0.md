@@ -10,7 +10,7 @@
 
 > ⚠️ **重要通知**：本版本引入了匿名用户体验改进计划（**默认彻底关闭**），仅在手动开启后记录基础功能开关状态，绝不收集笔记与隐私内容，可在「设置 › 反馈与联系」中随时管理。
 
-> [English Version](#english-version)
+> [English Version](#-english-version)
 
 ---
 

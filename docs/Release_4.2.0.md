@@ -8,7 +8,7 @@
 > 💡 **Thoughter 专属介绍**: https://note.shangjinyun.cn/thoughter/  
 > 🌐 **官方网站**: https://note.shangjinyun.cn/
 
-> [English Version](#english-version)
+> [English Version](#-english-version)
 
 ---
 
