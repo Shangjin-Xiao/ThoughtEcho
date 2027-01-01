@@ -1,5 +1,5 @@
 import 'anniversary_participation.dart';
-import '../utils/ai_language_resolver.dart';
+import '../utils/ai_language_sanitizer.dart';
 
 class AppSettings {
   static const Set<int> allowedTrashRetentionDays = {7, 30, 90};
@@ -112,7 +112,7 @@ class AppSettings {
     this.showFavoriteButton = true, // 默认显示心形按钮
     this.useLocalQuotesOnly = false, // 默认允许请求一言API
     this.localeCode, // 默认跟随系统
-    this.aiResponseLanguage, // 默认自动匹配
+    String? aiResponseLanguage, // 默认自动匹配
     this.showExactTime = false, // 默认不显示精确时间
     this.showNoteEditTime = false, // 默认不显示笔记编辑时间
     this.enableHiddenNotes = false, // 默认不启用隐藏笔记功能
@@ -144,7 +144,8 @@ class AppSettings {
     String noteCardMediaStyle = NoteCardMediaStyle.thumbnail,
     this.homeMemoryCardEnabled = true,
     bool homeDailyQuoteCardEnabled = true,
-  })  : trashRetentionDays = normalizeTrashRetentionDays(trashRetentionDays),
+  })  : aiResponseLanguage = sanitizeAiResponseLanguage(aiResponseLanguage),
+        trashRetentionDays = normalizeTrashRetentionDays(trashRetentionDays),
         // 在构造函数里统一兜底，default / copyWith / fromJson 三条路径就都覆盖了。
         // 只在 fromJson 里兜的话，绕过 setNoteCardMediaStyle 的写法
         // （updateAppSettings(appSettings.copyWith(noteCardMediaStyle: x))）
@@ -156,8 +157,9 @@ class AppSettings {
                 : homeDailyQuoteCardEnabled;
 
   /// 参与过的庆典届数，升序。由 [anniversaryParticipation] 派生，别单独存一份。
-  List<int> get anniversaryShownYears =>
-      [for (final record in anniversaryParticipation) record.year];
+  List<int> get anniversaryShownYears => [
+        for (final record in anniversaryParticipation) record.year,
+      ];
 
   static int normalizeTrashRetentionDays(int? days) {
     if (days == null) {
@@ -273,8 +275,10 @@ class AppSettings {
       parsedRetentionDays = int.tryParse(rawRetentionDays);
     }
 
-    final normalizedProvider =
-        _readString(map['dailyQuoteProvider'], 'hitokoto');
+    final normalizedProvider = _readString(
+      map['dailyQuoteProvider'],
+      'hitokoto',
+    );
     final normalizedApiNinjasCategories = _readStringList(
       map['apiNinjasCategories'],
     ).where(_supportedApiNinjasCategories.contains).toList(growable: false);
@@ -293,11 +297,10 @@ class AppSettings {
 
     return AppSettings(
       hitokotoType: _readString(map['hitokotoType'], 'a,b,c,d,e,f,g,h,i,j,k'),
-      dailyQuoteProvider: _supportedDailyQuoteProviders.contains(
-        normalizedProvider,
-      )
-          ? normalizedProvider
-          : 'hitokoto',
+      dailyQuoteProvider:
+          _supportedDailyQuoteProviders.contains(normalizedProvider)
+              ? normalizedProvider
+              : 'hitokoto',
       apiNinjasCategories: normalizedApiNinjasCategories,
       clipboardMonitoringEnabled: map['clipboardMonitoringEnabled'] ?? false,
       defaultStartPage: map['defaultStartPage'] ?? 0,
@@ -310,8 +313,8 @@ class AppSettings {
       showFavoriteButton: map['showFavoriteButton'] ?? true,
       useLocalQuotesOnly: map['useLocalQuotesOnly'] ?? false,
       localeCode: map['localeCode'] as String?,
-      aiResponseLanguage: AILanguageResolver.sanitizeResponseLanguage(
-        map['aiResponseLanguage'] as String?,
+      aiResponseLanguage: sanitizeAiResponseLanguage(
+        _readString(map['aiResponseLanguage'], ''),
       ),
       showExactTime: map['showExactTime'] ?? false,
       showNoteEditTime: map['showNoteEditTime'] ?? false,
@@ -342,8 +345,10 @@ class AppSettings {
       sentryEnabled: map['sentryEnabled'] ?? false,
       telemetryEnabled: map['telemetryEnabled'] ?? false,
       sentryDisclosureShown: map['sentryDisclosureShown'] ?? false,
-      noteInsertAnimationType:
-          _readString(map['noteInsertAnimationType'], 'scale'),
+      noteInsertAnimationType: _readString(
+        map['noteInsertAnimationType'],
+        'scale',
+      ),
       noteCardMediaStyle: NoteCardMediaStyle.normalize(
         map['noteCardMediaStyle'],
       ),

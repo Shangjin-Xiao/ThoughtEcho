@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show Locale;
 
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
@@ -11,8 +12,6 @@ import '../models/agent_memory.dart';
 import '../models/ai_message_content.dart';
 import '../models/ai_model_metadata.dart';
 import '../models/ai_provider_settings.dart';
-import 'dart:ui' show Locale;
-
 import '../models/ai_task.dart';
 import '../models/thoughter_entry.dart';
 import '../utils/ai_language_resolver.dart';
@@ -2411,10 +2410,7 @@ $untrustedDataRule
       provider: provider,
       task: AITask.agent,
     );
-    return AIRequestCompiler.toOpenAIDartReasoningEffortFor(
-      provider,
-      resolved,
-    );
+    return AIRequestCompiler.toOpenAIDartReasoningEffortFor(provider, resolved);
   }
 
   AgentFailureType _failureTypeFor(Object error) {

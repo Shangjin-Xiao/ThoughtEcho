@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
 import '../../theme/theme_style.dart';
+
 import 'package:provider/provider.dart';
 
 import '../../gen_l10n/app_localizations.dart';
@@ -112,8 +114,9 @@ class HomeDailyPromptPanelState extends State<HomeDailyPromptPanel> {
       final insightHistoryService = context.read<InsightHistoryService>();
       final recentInsightsFuture =
           insightHistoryService.formatRecentInsightsForDailyPrompt();
-      final recentOriginalNotesFuture =
-          _loadRecentOriginalSnippets(settingsService);
+      final recentOriginalNotesFuture = _loadRecentOriginalSnippets(
+        settingsService,
+      );
 
       final l10n = AppLocalizations.of(context);
       final promptStream = aiService.streamGenerateDailyPrompt(
@@ -206,18 +209,15 @@ class HomeDailyPromptPanelState extends State<HomeDailyPromptPanel> {
     }
 
     try {
-      final recentQuotes = await databaseService.getUserQuotes(
-        limit: 15,
-        orderBy: 'date DESC',
-      );
-      if (recentQuotes.isEmpty) {
-        return const <String>[];
-      }
       await memoryService?.ensureIdentityAliasesLoaded(
         source: 'HomeDailyPromptPanel',
       );
-      return AILanguageResolver.selectRecentOriginalSnippets(
-        recentQuotes,
+      return await AILanguageResolver.loadRecentOriginalSnippets(
+        fetchPage: (offset, limit) => databaseService!.getUserQuotes(
+          offset: offset,
+          limit: limit,
+          orderBy: 'date DESC',
+        ),
         userNickname: settingsService.userNickname,
         defaultAuthor: settingsService.defaultAuthor,
         defaultSource: settingsService.defaultSource,
@@ -231,15 +231,13 @@ class HomeDailyPromptPanelState extends State<HomeDailyPromptPanel> {
     }
   }
 
-  void _setLocalPrompt({
-    String? city,
-    String? weather,
-    String? temperature,
-  }) {
+  void _setLocalPrompt({String? city, String? weather, String? temperature}) {
     if (!mounted) return;
     _cancelDebounceTimer();
-    AptabaseHelper.trackEvent(
-        'feature_used', {'action': 'daily_prompt_generate', 'is_ai': false});
+    AptabaseHelper.trackEvent('feature_used', {
+      'action': 'daily_prompt_generate',
+      'is_ai': false,
+    });
     final l10n = AppLocalizations.of(context);
     final localPrompt = DailyPromptGenerator.generatePromptBasedOnContext(
       l10n,
@@ -266,10 +264,7 @@ class HomeDailyPromptPanelState extends State<HomeDailyPromptPanel> {
         iconSize: widget.isVerySmallScreen ? 16 : 18,
         tooltip: l10n.askNote,
         onPressed: _openThoughterWithPrompt,
-        icon: Icon(
-          Icons.auto_awesome,
-          color: theme.colorScheme.primary,
-        ),
+        icon: Icon(Icons.auto_awesome, color: theme.colorScheme.primary),
       ),
     );
   }

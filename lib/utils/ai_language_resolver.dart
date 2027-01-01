@@ -1,6 +1,7 @@
 import 'dart:ui' show Locale, PlatformDispatcher;
 
 import '../models/quote_model.dart';
+import 'ai_language_sanitizer.dart';
 import 'localization_resolver.dart';
 import 'string_utils.dart';
 import 'untrusted_text.dart';
@@ -50,7 +51,7 @@ class AILanguageResolver {
   const AILanguageResolver._();
 
   /// 自定义语言输入最大长度（按 Unicode 码点计数）。
-  static const int maxCustomLanguageLength = 30;
+  static const int maxCustomLanguageLength = maxAiCustomLanguageLength;
 
   /// 预置快捷语言代码（与 App 支持语种一致）。
   static const List<String> presetCodes = <String>[
@@ -91,11 +92,11 @@ class AILanguageResolver {
     'de': 'German (Deutsch)',
   };
 
-  static final RegExp _controlAndDelimiterRegex =
-      RegExp(r'[\x00-\x1F\x7F\u2028\u2029<>`{}[\]\\]');
   static final RegExp _multiWhitespaceRegex = RegExp(r'\s+');
-  static final RegExp _urlOnlyRegex =
-      RegExp(r'^https?://\S+$', caseSensitive: false);
+  static final RegExp _urlOnlyRegex = RegExp(
+    r'^(?:(?:https?|ftp)://|www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?::\d+)?(?:/\S*)?)\S*$',
+    caseSensitive: false,
+  );
   static final RegExp _linguisticCharRegex = RegExp(
     r'[\p{L}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]',
     unicode: true,
@@ -106,24 +107,8 @@ class AILanguageResolver {
   /// - `null`、空白或 `auto`（大小写不敏感）均归一为 `null`（自动匹配）；
   /// - 去除换行、控制字符与常见提示词定界符（`<>`、反引号、花括号等）；
   /// - 按 Unicode 码点截断至 [maxCustomLanguageLength] 字符以内。
-  static String? sanitizeResponseLanguage(String? raw) {
-    if (raw == null) return null;
-    final cleaned = raw
-        .replaceAll(_controlAndDelimiterRegex, ' ')
-        .replaceAll(_multiWhitespaceRegex, ' ')
-        .trim();
-    if (cleaned.isEmpty || cleaned.toLowerCase() == 'auto') {
-      return null;
-    }
-    final runes = cleaned.runes;
-    final clamped = runes.length <= maxCustomLanguageLength
-        ? cleaned
-        : String.fromCharCodes(runes.take(maxCustomLanguageLength)).trim();
-    if (clamped.isEmpty || clamped.toLowerCase() == 'auto') {
-      return null;
-    }
-    return clamped;
-  }
+  static String? sanitizeResponseLanguage(String? raw) =>
+      sanitizeAiResponseLanguage(raw);
 
   /// 是否为内置预置快捷语言代码。
   static bool isPresetCode(String? value) {
@@ -200,9 +185,11 @@ class AILanguageResolver {
     String? appLocaleCode,
     List<Locale>? systemLocalesOverride,
   }) {
+    final systemLocales =
+        systemLocalesOverride ?? PlatformDispatcher.instance.locales;
     return resolveEffectiveLocale(
       preferredLocale: parseLocale(appLocaleCode),
-      systemLocales: systemLocalesOverride,
+      systemLocales: systemLocales.isNotEmpty ? systemLocales : null,
     );
   }
 
@@ -286,7 +273,9 @@ class AILanguageResolver {
       final runes = rawText.runes;
       final clamped = runes.length <= maxCharsPerSnippet
           ? rawText
-          : '${String.fromCharCodes(runes.take(maxCharsPerSnippet)).trim()}…';
+          : (maxCharsPerSnippet <= 1
+              ? String.fromCharCodes(runes.take(maxCharsPerSnippet))
+              : '${String.fromCharCodes(runes.take(maxCharsPerSnippet - 1)).trim()}…');
       final escaped = escapeUntrustedText(clamped)
           .replaceAll('<', '＜')
           .replaceAll('>', '＞');
@@ -295,5 +284,54 @@ class AILanguageResolver {
       }
     }
     return List<String>.unmodifiable(result);
+  }
+
+  /// 分页加载并筛选**原创笔记**短摘，避免最近若干条被摘录或纯链接占满时漏掉更早的原创样本。
+  ///
+  /// [onFirstPage] 在拉取到第一页后立即回调，方便调用方复用同一批数据读取最新笔记时间，
+  /// 避免额外查库。
+  static Future<List<String>> loadRecentOriginalSnippets({
+    required Future<List<Quote>> Function(int offset, int limit) fetchPage,
+    String? userNickname,
+    String? defaultAuthor,
+    String? defaultSource,
+    Iterable<String>? userAliases,
+    int maxCount = 3,
+    int maxCharsPerSnippet = 100,
+    int pageSize = 20,
+    int maxPages = 10,
+    void Function(List<Quote> firstPage)? onFirstPage,
+  }) async {
+    if (maxCount <= 0 ||
+        maxCharsPerSnippet <= 0 ||
+        pageSize <= 0 ||
+        maxPages <= 0) {
+      return const <String>[];
+    }
+    final collected = <String>[];
+    for (var page = 0; page < maxPages && collected.length < maxCount; page++) {
+      final batch = await fetchPage(page * pageSize, pageSize);
+      if (page == 0) {
+        onFirstPage?.call(batch);
+      }
+      if (batch.isEmpty) {
+        break;
+      }
+      final remaining = maxCount - collected.length;
+      final snippets = selectRecentOriginalSnippets(
+        batch,
+        userNickname: userNickname,
+        defaultAuthor: defaultAuthor,
+        defaultSource: defaultSource,
+        userAliases: userAliases,
+        maxCount: remaining,
+        maxCharsPerSnippet: maxCharsPerSnippet,
+      );
+      collected.addAll(snippets);
+      if (batch.length < pageSize) {
+        break;
+      }
+    }
+    return List<String>.unmodifiable(collected);
   }
 }

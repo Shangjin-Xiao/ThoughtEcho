@@ -20,6 +20,9 @@ extension _ThoughterWorkflow on _ThoughterPageState {
       role: 'user',
       timestamp: DateTime.now(),
     );
+    if (noteAction != null) {
+      _messageNoteActions[userMsg.id] = noteAction;
+    }
 
     _setState(() {
       _messages.add(userMsg);
@@ -60,21 +63,14 @@ extension _ThoughterWorkflow on _ThoughterPageState {
       return;
     }
     if (shouldGenerateTitle) {
-      _generateAITitle(
-        persistedSessionId,
-        trimmed,
-        noteAction: noteAction,
-      );
+      _generateAITitle(persistedSessionId, trimmed, noteAction: noteAction);
     }
 
     _agentStatusDismissTimer?.cancel();
     await _askAgent(trimmed, noteAction: noteAction);
   }
 
-  void _rollbackUnsavedSubmittedMessage(
-    String messageId,
-    String originalText,
-  ) {
+  void _rollbackUnsavedSubmittedMessage(String messageId, String originalText) {
     if (!mounted || _isDisposed) return;
     _setState(() {
       _messages.removeWhere((m) => m.id == messageId);
@@ -146,8 +142,12 @@ extension _ThoughterWorkflow on _ThoughterPageState {
       onError: (error) {
         _flushStreamUpdate();
         _cancelStreamUpdate();
-        _updateMessage(aiMsgId, l10n.aiResponseError(error.toString()),
-            isLoading: false, state: app_chat.MessageState.error);
+        _updateMessage(
+          aiMsgId,
+          l10n.aiResponseError(error.toString()),
+          isLoading: false,
+          state: app_chat.MessageState.error,
+        );
         _finishLoading();
       },
     );
@@ -231,31 +231,44 @@ extension _ThoughterWorkflow on _ThoughterPageState {
     var everWroteAnything = false;
     String? languageSample;
     try {
-      final recent = await databaseService.getUserQuotes(limit: 10);
-      if (recent.isNotEmpty) {
-        everWroteAnything = true;
-        lastNoteDate = DateTime.tryParse(recent.first.date);
-        final snippets = AILanguageResolver.selectRecentOriginalSnippets(
-          recent,
-          userNickname: _settingsService.userNickname,
-          defaultAuthor: _settingsService.defaultAuthor,
-          defaultSource: _settingsService.defaultSource,
-          userAliases: _settingsService.userAliases,
-          maxCount: 1,
-          maxCharsPerSnippet: 80,
-        );
-        languageSample = snippets.isEmpty ? null : snippets.first;
+      AgentMemoryService? memoryService;
+      try {
+        memoryService = context.read<AgentMemoryService>();
+      } catch (_) {
+        memoryService = null;
       }
+      await memoryService?.ensureIdentityAliasesLoaded(
+        source: 'ThoughterWorkflow',
+      );
+      if (!mounted) return;
+      final snippets = await AILanguageResolver.loadRecentOriginalSnippets(
+        fetchPage: (offset, limit) =>
+            databaseService.getUserQuotes(offset: offset, limit: limit),
+        userNickname: _settingsService.userNickname,
+        defaultAuthor: _settingsService.defaultAuthor,
+        defaultSource: _settingsService.defaultSource,
+        userAliases: _settingsService.userAliases,
+        maxCount: 1,
+        maxCharsPerSnippet: 80,
+        onFirstPage: (firstPage) {
+          if (firstPage.isNotEmpty) {
+            everWroteAnything = true;
+            lastNoteDate = DateTime.tryParse(firstPage.first.date);
+          }
+        },
+      );
+      languageSample = snippets.isEmpty ? null : snippets.first;
     } catch (e) {
       AppLogger.d('Failed to look up last note for empty insight: $e');
     }
     if (!mounted) return;
 
     int? daysSinceLastNote;
-    if (lastNoteDate != null &&
+    final resolvedLastNoteDate = lastNoteDate;
+    if (resolvedLastNoteDate != null &&
         range != null &&
-        lastNoteDate.isBefore(range.start)) {
-      final days = now.difference(lastNoteDate).inDays;
+        resolvedLastNoteDate.isBefore(range.start)) {
+      final days = now.difference(resolvedLastNoteDate).inDays;
       if (days >= 1) daysSinceLastNote = days;
     }
 

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:openai_dart/openai_dart.dart' as openai;
+
 import '../models/quote_model.dart';
 import '../models/chat_message.dart';
 import '../models/ai_model_metadata.dart';
@@ -12,8 +13,10 @@ import '../services/ai_request_compiler.dart';
 import '../services/settings_service.dart' show SettingsService;
 import '../services/api_key_manager.dart';
 import '../services/openai_stream_service.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
+
 import '../utils/daily_prompt_generator.dart';
 import '../utils/ai_language_resolver.dart';
 import '../utils/ai_prompt_manager.dart';
@@ -147,8 +150,9 @@ class AIService extends ChangeNotifier {
       }
 
       // 4. 验证API密钥（本地 Ollama / LM Studio 等免密预设允许空密钥）
-      final requiresApiKey =
-          MultiAISettings.providerRequiresApiKey(resolvedProvider);
+      final requiresApiKey = MultiAISettings.providerRequiresApiKey(
+        resolvedProvider,
+      );
       if (requiresApiKey && resolvedProvider.apiKey.trim().isEmpty) {
         final hasApiKey = await _apiKeyManager.hasValidProviderApiKey(
           resolvedProvider.id,
@@ -273,7 +277,8 @@ class AIService extends ChangeNotifier {
 
     final apiKey = await _apiKeyManager.getProviderApiKey(resolvedProvider.id);
     logDebug(
-        '获取Provider(${task?.name ?? "default"}) - ${resolvedProvider.name}');
+      '获取Provider(${task?.name ?? "default"}) - ${resolvedProvider.name}',
+    );
 
     // 创建provider副本并注入API Key
     final providerWithApiKey = resolvedProvider.copyWith(
@@ -577,8 +582,10 @@ class AIService extends ChangeNotifier {
     DateTime? rangeStart, // 这批笔记的时间范围（闭区间），用于给模型定位"现在"
     DateTime? rangeEnd,
   }) async* {
-    AptabaseHelper.trackEvent(
-        'feature_used', {'action': 'ai_insight_generate', 'is_ai': true});
+    AptabaseHelper.trackEvent('feature_used', {
+      'action': 'ai_insight_generate',
+      'is_ai': true,
+    });
     // 获取用户设置的界面语言代码与 AI 回复语言偏好
     final languageCode = _settingsService.localeCode;
     final aiResponseLanguage = _configuredAiResponseLanguage;
@@ -839,10 +846,13 @@ class AIService extends ChangeNotifier {
           city: city,
           weather: weather,
           temperature: temperature,
+          recentOriginalNotes: resolvedOriginalNotes,
         );
 
-        AptabaseHelper.trackEvent(
-            'feature_used', {'action': 'daily_prompt_generate', 'is_ai': true});
+        AptabaseHelper.trackEvent('feature_used', {
+          'action': 'daily_prompt_generate',
+          'is_ai': true,
+        });
 
         await for (final chunk in _streamViaOpenAI(
           task: AITask.dailyInsight,
@@ -857,8 +867,11 @@ class AIService extends ChangeNotifier {
           controller.add(chunk);
         }
       } catch (e, stack) {
-        logError('AIService.streamGenerateDailyPrompt',
-            error: e, stackTrace: stack);
+        logError(
+          'AIService.streamGenerateDailyPrompt',
+          error: e,
+          stackTrace: stack,
+        );
         if (!controller.isClosed) {
           controller.addError(e, stack);
         }
@@ -938,8 +951,10 @@ class AIService extends ChangeNotifier {
     DateTime? rangeEnd,
     String? periodLabel,
   }) {
-    AptabaseHelper.trackEvent(
-        'feature_used', {'action': 'ai_insight_generate', 'is_ai': true});
+    AptabaseHelper.trackEvent('feature_used', {
+      'action': 'ai_insight_generate',
+      'is_ai': true,
+    });
     return _streamGenerateInsightsInternal(
       quotes,
       analysisType: analysisType,
@@ -979,13 +994,11 @@ class AIService extends ChangeNotifier {
     final aiResponseLanguage = _configuredAiResponseLanguage;
     String systemPrompt;
     if (customPrompt != null && customPrompt.isNotEmpty) {
-      systemPrompt = aiResponseLanguage != null
-          ? _promptManager.appendInsightsLanguageDirective(
-              customPrompt,
-              aiResponseLanguage: aiResponseLanguage,
-              languageCode: _settingsService.localeCode,
-            )
-          : customPrompt;
+      systemPrompt = _promptManager.appendInsightsLanguageDirective(
+        customPrompt,
+        aiResponseLanguage: aiResponseLanguage,
+        languageCode: _settingsService.localeCode,
+      );
     } else {
       systemPrompt = _promptManager.getAnalysisTypePrompt(analysisType);
       systemPrompt = _promptManager.appendAnalysisStylePrompt(
@@ -1926,8 +1939,11 @@ class AIService extends ChangeNotifier {
           controller.add(chunk);
         }
       } catch (e, stack) {
-        logError('AIService.streamFetchWebContent',
-            error: e, stackTrace: stack);
+        logError(
+          'AIService.streamFetchWebContent',
+          error: e,
+          stackTrace: stack,
+        );
         if (!controller.isClosed) {
           controller.addError(e, stack);
         }

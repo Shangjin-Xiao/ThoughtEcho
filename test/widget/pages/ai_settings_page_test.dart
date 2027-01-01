@@ -2220,5 +2220,27 @@ void main() {
         expect(find.text(l10n.aiResponseLanguageAuto), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'AI 回复语言预置选项与摘要在英文界面下遵循 AppLocalizations 本地化名称',
+      (tester) async {
+        await settingsService.setAiResponseLanguage('ja');
+        await tester.pumpWidget(
+          _wrap(settingsService, memoryService, locale: const Locale('en')),
+        );
+        await tester.pumpAndSettle();
+        final l10n = _l10n(tester);
+
+        final langTile =
+            find.byKey(const ValueKey('ai_response_language_tile'));
+        await _scrollTo(tester, langTile);
+        expect(find.text(l10n.languageJapanese), findsOneWidget);
+
+        await tester.tap(langTile);
+        await tester.pumpAndSettle();
+        expect(find.text(l10n.languageTraditionalChinese), findsOneWidget);
+        expect(find.text(l10n.languageGerman), findsOneWidget);
+      },
+    );
   });
 }

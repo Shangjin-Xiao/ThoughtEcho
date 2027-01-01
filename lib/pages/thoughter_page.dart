@@ -155,6 +155,11 @@ class _ThoughterPageState extends State<ThoughterPage>
 
   /// 会话建立前就已产生、但需要落库的消息（开场白、卡片消息）。
   final List<app_chat.ChatMessage> _pendingPersistMessages = [];
+
+  /// 记录由笔记快捷动作（润色/续写/分析）触发的用户消息对应的动作类型，
+  /// 供重生成与会话重建时恢复绑定笔记语言偏好。
+  final Map<String, ThoughterNoteAction> _messageNoteActions =
+      <String, ThoughterNoteAction>{};
   StreamSubscription<String>? _streamSubscription;
   late ChatSessionService _chatSessionService;
   AgentService? _agentService;
@@ -406,8 +411,9 @@ class _ThoughterPageState extends State<ThoughterPage>
   /// 检查当前 Thoughter 任务绑定的模型是否支持思考/推理模式
   bool get _currentModelSupportsThinking {
     if (!_settingsReady) return false;
-    final provider =
-        _settingsService.multiAISettings.resolveProviderForTask(AITask.agent);
+    final provider = _settingsService.multiAISettings.resolveProviderForTask(
+      AITask.agent,
+    );
     return provider?.supportsThinking ?? false;
   }
 
@@ -609,14 +615,8 @@ class _ThoughterPageState extends State<ThoughterPage>
             meta = Map<String, dynamic>.from(jsonDecode(rawMeta) as Map);
           } catch (_) {}
         }
-        final updatedMeta = {
-          ...meta,
-          'isCompleted': true,
-          'isCancelled': true,
-        };
-        updated = _messages[idx].copyWith(
-          metaJson: jsonEncode(updatedMeta),
-        );
+        final updatedMeta = {...meta, 'isCompleted': true, 'isCancelled': true};
+        updated = _messages[idx].copyWith(metaJson: jsonEncode(updatedMeta));
         _messages[idx] = updated;
       } else if (isTargetPending && _pendingAskUserMessage != null) {
         final rawMeta = _pendingAskUserMessage!.metaJson;
@@ -626,11 +626,7 @@ class _ThoughterPageState extends State<ThoughterPage>
             meta = Map<String, dynamic>.from(jsonDecode(rawMeta) as Map);
           } catch (_) {}
         }
-        final updatedMeta = {
-          ...meta,
-          'isCompleted': true,
-          'isCancelled': true,
-        };
+        final updatedMeta = {...meta, 'isCompleted': true, 'isCancelled': true};
         updated = _pendingAskUserMessage!.copyWith(
           metaJson: jsonEncode(updatedMeta),
         );
@@ -753,11 +749,7 @@ class _ThoughterPageState extends State<ThoughterPage>
     // 尚未测量完成时被直接甩到估算的空白区域后再回弹。
     unawaited(
       _scrollController
-          .animateTo(
-        target,
-        duration: duration,
-        curve: Curves.easeOutCubic,
-      )
+          .animateTo(target, duration: duration, curve: Curves.easeOutCubic)
           .then((_) {
         if (!mounted ||
             !_autoScrollEnabled ||
@@ -901,10 +893,12 @@ MarkdownStyleSheet buildThoughterMarkdownStyleSheet(
       AppShapeTokens.fromForm(ThemeStyleForm.material, theme.brightness);
   final compensated =
       (platform ?? defaultTargetPlatform) == TargetPlatform.android;
-  final headingWeight =
-      typographyTokens.headingWeight(compensated: compensated);
-  final emphasisWeight =
-      typographyTokens.emphasisWeight(compensated: compensated);
+  final headingWeight = typographyTokens.headingWeight(
+    compensated: compensated,
+  );
+  final emphasisWeight = typographyTokens.emphasisWeight(
+    compensated: compensated,
+  );
 
   // 正文按 bodyLarge 排，长回复才读得下去；字号随风格 readingFontScale 自然缩放。
   final body = theme.textTheme.bodyLarge?.copyWith(
@@ -929,8 +923,9 @@ MarkdownStyleSheet buildThoughterMarkdownStyleSheet(
     color: theme.colorScheme.onSurfaceVariant,
     fontFamily: 'monospace',
     fontSize: bodySize * _kMarkdownInlineCodeScale,
-    backgroundColor:
-        theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
+    backgroundColor: theme.colorScheme.surfaceContainerHighest.withValues(
+      alpha: 0.65,
+    ),
   );
 
   return MarkdownStyleSheet.fromTheme(theme).copyWith(

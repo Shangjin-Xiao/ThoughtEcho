@@ -1032,8 +1032,15 @@ extension _ThoughterUI on _ThoughterPageState {
     final userIndex =
         _messages.sublist(0, index).lastIndexWhere((m) => m.isUser);
     if (userIndex == -1) return;
-    final question = _messages[userIndex].content.trim();
+    final userMsg = _messages[userIndex];
+    final question = userMsg.content.trim();
     if (question.isEmpty) return;
+    final isFirstUserMessage =
+        !_messages.sublist(0, userIndex).any((m) => m.isUser);
+    final noteAction = _messageNoteActions[userMsg.id] ??
+        (isFirstUserMessage && question == widget.initialQuestion?.trim()
+            ? widget.initialNoteAction
+            : null);
 
     // 这一轮产生的所有助手侧消息（回复 + 工具进度）一起清掉，
     // 只留下用户那条提问
@@ -1050,7 +1057,7 @@ extension _ThoughterUI on _ThoughterPageState {
     _setState(() {
       _isLoading = true;
     });
-    await _askAgent(question);
+    await _askAgent(question, noteAction: noteAction);
   }
 
   /// 找出这条回复之前、同一轮里的过程记录，用来喂「查看过程」抽屉。

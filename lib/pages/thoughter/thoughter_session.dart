@@ -54,15 +54,14 @@ extension _ThoughterSession on _ThoughterPageState {
   /// 用流而不是一次性 getTags：会话中途新建/改名/换图标的标签也能跟上。
   void _subscribeTagMap() {
     try {
-      _tagSubscription = context.read<DatabaseService>().watchTags().listen(
-        (tags) {
-          if (!mounted) return;
-          _setState(() {
-            _tagMap = {for (final tag in tags) tag.id: tag};
-          });
-        },
-        onError: (Object e) => logDebug('标签流出错，提案卡标签退回纯文字: $e'),
-      );
+      _tagSubscription = context.read<DatabaseService>().watchTags().listen((
+        tags,
+      ) {
+        if (!mounted) return;
+        _setState(() {
+          _tagMap = {for (final tag in tags) tag.id: tag};
+        });
+      }, onError: (Object e) => logDebug('标签流出错，提案卡标签退回纯文字: $e'));
     } catch (e) {
       // 拿不到 DatabaseService 时退回 artifact 自带的名字，不影响对话本身。
       logDebug('订阅标签表失败，提案卡标签退回纯文字: $e');
@@ -141,8 +140,9 @@ extension _ThoughterSession on _ThoughterPageState {
   ///
   /// 这是「先读、再删」的两段异步操作，中间那段窗口要防两件事，见下面两处 return。
   Future<void> _deleteSessionIfEmpty(String sessionId) async {
-    final hasUserMessages =
-        await _chatSessionService.sessionHasUserMessages(sessionId);
+    final hasUserMessages = await _chatSessionService.sessionHasUserMessages(
+      sessionId,
+    );
     // null = 没读出来。读不出来不等于里面是空的——不能凭一次临时的读库失败
     // 删掉用户整段对话。留着，服务层那轮清扫会兜底。
     if (hasUserMessages != false) return;
@@ -174,10 +174,7 @@ extension _ThoughterSession on _ThoughterPageState {
       agentMemoryService: memoryService,
     );
     if (!mounted) return;
-    await showThoughterOnboardingDialog(
-      context,
-      audience: audience,
-    );
+    await showThoughterOnboardingDialog(context, audience: audience);
   }
 
   /// 自动发起首轮请求前先等一次性提示关掉。
@@ -270,8 +267,11 @@ extension _ThoughterSession on _ThoughterPageState {
 
       _onAgentServiceChanged();
     } catch (e, stack) {
-      AppLogger.e('Failed to initialize AI Assistant Page services',
-          error: e, stackTrace: stack);
+      AppLogger.e(
+        'Failed to initialize AI Assistant Page services',
+        error: e,
+        stackTrace: stack,
+      );
     }
   }
 
@@ -320,9 +320,7 @@ extension _ThoughterSession on _ThoughterPageState {
 
     try {
       await _settingsService.saveMultiAISettings(
-        multiSettings.copyWith(
-          providers: updatedProviders,
-        ),
+        multiSettings.copyWith(providers: updatedProviders),
       );
     } catch (e) {
       logDebug('保存 Thinking 开关失败: $e');
@@ -498,8 +496,9 @@ extension _ThoughterSession on _ThoughterPageState {
 
     final previousSessionId = expectedDeletedSessionId ?? _currentSessionId;
     final messagesSnapshot = List<app_chat.ChatMessage>.from(_messages);
-    final pendingSnapshot =
-        List<app_chat.ChatMessage>.from(_pendingPersistMessages);
+    final pendingSnapshot = List<app_chat.ChatMessage>.from(
+      _pendingPersistMessages,
+    );
 
     String? newSessionId;
     try {
@@ -585,6 +584,7 @@ extension _ThoughterSession on _ThoughterPageState {
     }
 
     String? firstUserContent;
+    String? firstUserMsgId;
     for (final msgId in orderedIds) {
       var msg = latestById[msgId]!;
       if (startGeneration == _sessionLoadGeneration) {
@@ -599,11 +599,22 @@ extension _ThoughterSession on _ThoughterPageState {
           msg.isUser &&
           msg.content.trim().isNotEmpty) {
         firstUserContent = msg.content.trim();
+        firstUserMsgId = msg.id;
       }
       await _chatSessionService.tryAddMessage(newSessionId, msg);
     }
     if (firstUserContent != null) {
-      _generateAITitle(newSessionId, firstUserContent);
+      final rebuiltNoteAction = (firstUserMsgId != null
+              ? _messageNoteActions[firstUserMsgId]
+              : null) ??
+          (firstUserContent == widget.initialQuestion?.trim()
+              ? widget.initialNoteAction
+              : null);
+      _generateAITitle(
+        newSessionId,
+        firstUserContent,
+        noteAction: rebuiltNoteAction,
+      );
     }
     return newSessionId;
   }
@@ -782,11 +793,8 @@ extension _ThoughterSession on _ThoughterPageState {
         sessionId,
         originGeneration: originGeneration,
       );
-      final updatedExisting =
-          await _chatSessionService.tryUpdateExistingMessage(
-        targetSessionId,
-        message,
-      );
+      final updatedExisting = await _chatSessionService
+          .tryUpdateExistingMessage(targetSessionId, message);
       if (!updatedExisting && allowLiveRebuild && mounted && !_isDisposed) {
         final exists = await _chatSessionService.sessionExists(targetSessionId);
         if (exists == false && mounted && !_isDisposed) {
@@ -815,8 +823,10 @@ extension _ThoughterSession on _ThoughterPageState {
     final failed = <app_chat.ChatMessage>[];
     for (final message in pending) {
       try {
-        final persisted =
-            await _chatSessionService.tryAddMessage(sessionId, message);
+        final persisted = await _chatSessionService.tryAddMessage(
+          sessionId,
+          message,
+        );
         if (!persisted) {
           failed.add(message);
         }
@@ -863,10 +873,7 @@ extension _ThoughterSession on _ThoughterPageState {
     )
         .then((title) async {
       if (title.isNotEmpty && title != 'Chat') {
-        await _chatSessionService.updateSessionTitle(
-          sessionId,
-          title,
-        );
+        await _chatSessionService.updateSessionTitle(sessionId, title);
       }
     }).catchError((Object e) {
       logDebug('生成会话标题失败: $e');
@@ -894,6 +901,7 @@ extension _ThoughterSession on _ThoughterPageState {
       if (_currentSessionId != sessionId) {
         _cleanupEmptySession();
         _pendingPersistMessages.clear();
+        _messageNoteActions.clear();
       }
       _currentSessionId = sessionId;
       // 读库这段时间里 _messages 还是上一个会话的，先声明"对不上号"，
@@ -937,8 +945,9 @@ extension _ThoughterSession on _ThoughterPageState {
 
   String _getQuotePreview() {
     if (!_hasBoundNote) return '';
-    final content =
-        StringUtils.removeObjectReplacementChar(widget.quote!.content);
+    final content = StringUtils.removeObjectReplacementChar(
+      widget.quote!.content,
+    );
     return content.length <= 100 ? content : '${content.substring(0, 100)}...';
   }
 
@@ -961,8 +970,11 @@ extension _ThoughterSession on _ThoughterPageState {
       };
       if (effectiveSource == ThoughterOpeningSource.periodicInsight) {
         openingMeta['period'] = _insightPeriod;
-        openingMeta['periodLabel'] =
-            ReportPeriodLabels.label(l10n, _insightPeriod, _insightDate);
+        openingMeta['periodLabel'] = ReportPeriodLabels.label(
+          l10n,
+          _insightPeriod,
+          _insightDate,
+        );
         final range = ReportPeriodUtils.dateRange(_insightPeriod, _insightDate);
         if (range != null) {
           openingMeta['rangeStart'] = _formatOpeningIsoDate(range.start);
@@ -1147,8 +1159,11 @@ extension _ThoughterSession on _ThoughterPageState {
       // SettingsService.localeCode 选模板语言并翻译时段/天气。抢先用界面
       // l10n 翻一遍，界面语言和语言偏好不一致时标签会和模板语言对不上。
       final insightText = _aiService.buildLocalReportInsight(
-        periodLabel:
-            ReportPeriodLabels.label(l10n, _insightPeriod, _insightDate),
+        periodLabel: ReportPeriodLabels.label(
+          l10n,
+          _insightPeriod,
+          _insightDate,
+        ),
         mostTimePeriod: topPeriod,
         mostWeather: topWeather,
         topTag: topTag,
@@ -1246,6 +1261,7 @@ extension _ThoughterSession on _ThoughterPageState {
       // 上一段挂起的开场白跟着那个会话一起作废，留着会补写进新会话，
       // 变成开头两句一模一样的问候。
       _pendingPersistMessages.clear();
+      _messageNoteActions.clear();
       // 有正在读库的历史会话就让它作废，否则它晚一步返回会把刚清空的
       // 对话区又填回去。
       _sessionLoadGeneration++;
@@ -1261,8 +1277,11 @@ extension _ThoughterSession on _ThoughterPageState {
       _messagesSessionId = null;
       _addWelcomeMessage();
     } catch (e, stack) {
-      AppLogger.e('Failed to start a new chat session',
-          error: e, stackTrace: stack);
+      AppLogger.e(
+        'Failed to start a new chat session',
+        error: e,
+        stackTrace: stack,
+      );
     }
   }
 

@@ -42,6 +42,28 @@ void main() {
       expect(result.svg, contains('TestBrand'));
       expect(result.svg, contains('2023年1月1日'));
     });
+
+    test(
+        'processSVGTask skips UI-language metadata injection when skipMetadataInjection is true',
+        () async {
+      const rawSvg =
+          '```svg\n<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><text>Dnes</text></svg>\n```';
+      final data = AICardProcessingData(
+        svgContent: rawSvg,
+        brandName: 'TestBrand',
+        date: '2023年1月1日',
+        weather: 'clear',
+        dayPeriod: 'morning',
+        languageCode: 'zh',
+        skipMetadataInjection: true,
+      );
+
+      final result = await processSVGTask(data);
+      expect(result.svg, contains('<svg'));
+      expect(result.svg, isNot(contains('```')));
+      expect(result.svg, isNot(contains('2023年1月1日')));
+      expect(result.svg, isNot(contains('TestBrand')));
+    });
   });
 
   group('CardGenerationUtils', () {

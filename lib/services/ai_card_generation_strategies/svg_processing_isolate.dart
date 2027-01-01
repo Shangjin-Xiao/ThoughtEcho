@@ -15,6 +15,7 @@ class AICardProcessingData {
   final String? source;
   final String? dayPeriod;
   final String languageCode;
+  final bool skipMetadataInjection;
 
   AICardProcessingData({
     required this.svgContent,
@@ -27,6 +28,7 @@ class AICardProcessingData {
     this.source,
     this.dayPeriod,
     this.languageCode = 'zh',
+    this.skipMetadataInjection = false,
   });
 }
 
@@ -43,10 +45,7 @@ class AICardProcessingResult {
   final String svg;
   final List<AICardProcessingLog> logs;
 
-  AICardProcessingResult({
-    required this.svg,
-    required this.logs,
-  });
+  AICardProcessingResult({required this.svg, required this.logs});
 }
 
 /// Isolate worker function responsible for cleaning SVG and injecting metadata.
@@ -54,27 +53,30 @@ class AICardProcessingResult {
 /// This runs in a background isolate to prevent UI jank.
 Future<AICardProcessingResult> processSVGTask(AICardProcessingData data) async {
   final logs = <AICardProcessingLog>[];
-  logs.add(AICardProcessingLog(
-      'DEBUG', '开始清理SVG内容，原始长度: ${data.svgContent.length}'));
+  logs.add(
+    AICardProcessingLog('DEBUG', '开始清理SVG内容，原始长度: ${data.svgContent.length}'),
+  );
 
   try {
     // 1. Clean SVG
     String cleaned = _cleanSVGContentStatic(data.svgContent, logs);
 
-    // 2. Ensure Metadata
-    cleaned = _ensureMetadataPresenceStatic(
-      cleaned,
-      brandName: data.brandName,
-      date: data.date,
-      location: data.location,
-      weather: data.weather,
-      temperature: data.temperature,
-      author: data.author,
-      source: data.source,
-      dayPeriod: data.dayPeriod,
-      languageCode: data.languageCode,
-      logs: logs,
-    );
+    // 2. Ensure Metadata（自定义语言或原生小语种卡片跳过按 UI 语言的元数据补全，避免混入无关语种）
+    if (!data.skipMetadataInjection) {
+      cleaned = _ensureMetadataPresenceStatic(
+        cleaned,
+        brandName: data.brandName,
+        date: data.date,
+        location: data.location,
+        weather: data.weather,
+        temperature: data.temperature,
+        author: data.author,
+        source: data.source,
+        dayPeriod: data.dayPeriod,
+        languageCode: data.languageCode,
+        logs: logs,
+      );
+    }
 
     logs.add(AICardProcessingLog('DEBUG', 'SVG处理完成，最终长度: ${cleaned.length}'));
     return AICardProcessingResult(svg: cleaned, logs: logs);
@@ -157,8 +159,10 @@ String _cleanSVGContentStatic(String response, List<AICardProcessingLog> logs) {
 
   // 深度清理：修复AI常见的XML语法错误
   // 1. 修复重复的 xmlns 属性
-  cleaned = cleaned.replaceAll(RegExp(r'xmlns="[^"]+"\s+xmlns="[^"]+"'),
-      'xmlns="http://www.w3.org/2000/svg"');
+  cleaned = cleaned.replaceAll(
+    RegExp(r'xmlns="[^"]+"\s+xmlns="[^"]+"'),
+    'xmlns="http://www.w3.org/2000/svg"',
+  );
 
   // 2. 修复未闭合的标签（简单修复，针对单标签如 <path ... > 变 <path ... />）
   // 这种修复比较危险，仅在无法解析时作为备选方案，这里暂且跳过
@@ -208,10 +212,14 @@ String _ensureMetadataPresenceStatic(
   final lower = svg.toLowerCase();
 
   // 1. 本地化天气与时间段
-  final localizedWeather =
-      CardGenerationUtils.localizeWeather(weather, languageCode: languageCode);
-  final localizedDayPeriod = CardGenerationUtils.localizeDayPeriod(dayPeriod,
-      languageCode: languageCode);
+  final localizedWeather = CardGenerationUtils.localizeWeather(
+    weather,
+    languageCode: languageCode,
+  );
+  final localizedDayPeriod = CardGenerationUtils.localizeDayPeriod(
+    dayPeriod,
+    languageCode: languageCode,
+  );
 
   // 2. 检测各字段是否存在（考虑原始值、本地化值以及转义值，并使用短值防误判包含机制）
   final hasDate = date != null &&
@@ -314,8 +322,9 @@ final RegExp _viewBoxRegex = RegExp(r'viewBox="([^"]+)"');
 final RegExp _splitSpaceCommaRegex = RegExp(r'[\s,]+');
 final RegExp _widthRegex = RegExp(r'width="([^"]+)"');
 final RegExp _heightRegex = RegExp(r'height="([^"]+)"');
-final RegExp _rectFallbackRegex =
-    RegExp(r'<rect[^>]*width="([^"]+)"[^>]*height="([^"]+)"');
+final RegExp _rectFallbackRegex = RegExp(
+  r'<rect[^>]*width="([^"]+)"[^>]*height="([^"]+)"',
+);
 final RegExp _numericRegex = RegExp('[^0-9.-]');
 
 /// 标准化SVG属性
@@ -401,8 +410,10 @@ double? _parseNumericDimension(String? raw) {
 bool _isSafeSVGContent(String svgContent, [List<AICardProcessingLog>? logs]) {
   // 检查是否包含潜在危险的元素
   final dangerousPatterns = [
-    RegExp(r'<\s*(script|iframe|object|embed|foreignObject)\b',
-        caseSensitive: false),
+    RegExp(
+      r'<\s*(script|iframe|object|embed|foreignObject)\b',
+      caseSensitive: false,
+    ),
     RegExp(r'\bon[a-z]+\s*=', caseSensitive: false),
     RegExp(r'''(?:javascript:|data:text/html)''', caseSensitive: false),
   ];

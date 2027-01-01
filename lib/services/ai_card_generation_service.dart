@@ -1,6 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show BuildContext;
-import 'dart:io';
 
 // 条件导入：Web平台使用stub实现，其他平台使用gal
 import '../utils/stub_implementations.dart'
@@ -31,6 +32,7 @@ class AICardGenerationService extends ChangeNotifier {
   String get _currentLanguageCode {
     final effective = AILanguageResolver.resolveEffectiveUiLocale(
       appLocaleCode: _settingsService.localeCode,
+      systemLocalesOverride: PlatformDispatcher.instance.locales,
     );
     return effective.languageCode;
   }

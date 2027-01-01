@@ -240,6 +240,18 @@ extension _ExploreDataLoading on _ExplorePageState {
       settingsService,
     );
 
+    ({
+      bool everWroteAnything,
+      DateTime? lastNoteDate,
+      String? languageSample
+    })? emptyContext;
+    String emptyContextSignature = '';
+    if (_periodQuotes.isEmpty) {
+      emptyContext = await _lookupEmptyPeriodContext(settingsService);
+      if (!mounted || token != _loadToken) return;
+      emptyContextSignature = _emptyContextFingerprint(emptyContext);
+    }
+
     final dataSignature = [
       _selectedPeriod,
       rangeKey,
@@ -249,6 +261,7 @@ extension _ExploreDataLoading on _ExplorePageState {
       'p${AIPromptManager.reportInsightPromptVersion}',
       providerSignature,
       languageSignature,
+      if (emptyContextSignature.isNotEmpty) emptyContextSignature,
     ].join('_');
 
     // 最常用标签（根据tagIds统计，然后映射为名称）
@@ -283,10 +296,89 @@ extension _ExploreDataLoading on _ExplorePageState {
       return;
     }
     _pendingPeriodicInsightRefresh = false;
-    _maybeStartInsight(dataSignature, token);
+    _maybeStartInsight(dataSignature, token, emptyContext: emptyContext);
   }
 
-  void _maybeStartInsight(String dataSignature, int loadToken) async {
+  static String _emptyContextFingerprint(
+    ({
+      bool everWroteAnything,
+      DateTime? lastNoteDate,
+      String? languageSample
+    }) ctx,
+  ) {
+    final sample = ctx.languageSample ?? '';
+    var hash = 0x811c9dc5;
+    for (final unit in sample.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0x7fffffff;
+    }
+    final lastDate = ctx.lastNoteDate?.toIso8601String() ?? '';
+    return 'empty_${ctx.everWroteAnything ? 1 : 0}_${lastDate}_$hash';
+  }
+
+  Future<
+      ({
+        bool everWroteAnything,
+        DateTime? lastNoteDate,
+        String? languageSample
+      })> _lookupEmptyPeriodContext(SettingsService settings) async {
+    DateTime? lastNoteDate;
+    var everWroteAnything = false;
+    String? languageSample;
+    try {
+      AgentMemoryService? memoryService;
+      try {
+        memoryService = context.read<AgentMemoryService>();
+      } catch (_) {
+        memoryService = null;
+      }
+      await memoryService?.ensureIdentityAliasesLoaded(
+        source: 'ExploreDataLoading',
+      );
+      if (!mounted) {
+        return (
+          everWroteAnything: false,
+          lastNoteDate: null,
+          languageSample: null,
+        );
+      }
+      final databaseService = context.read<DatabaseService>();
+      final snippets = await AILanguageResolver.loadRecentOriginalSnippets(
+        fetchPage: (offset, limit) =>
+            databaseService.getUserQuotes(offset: offset, limit: limit),
+        userNickname: settings.userNickname,
+        defaultAuthor: settings.defaultAuthor,
+        defaultSource: settings.defaultSource,
+        userAliases: settings.userAliases,
+        maxCount: 1,
+        maxCharsPerSnippet: 80,
+        onFirstPage: (firstPage) {
+          if (firstPage.isNotEmpty) {
+            everWroteAnything = true;
+            lastNoteDate = DateTime.tryParse(firstPage.first.date);
+          }
+        },
+      );
+      languageSample = snippets.isEmpty ? null : snippets.first;
+    } catch (e) {
+      AppLogger.d('Failed to look up last note for empty insight: $e');
+    }
+    return (
+      everWroteAnything: everWroteAnything,
+      lastNoteDate: lastNoteDate,
+      languageSample: languageSample,
+    );
+  }
+
+  void _maybeStartInsight(
+    String dataSignature,
+    int loadToken, {
+    ({
+      bool everWroteAnything,
+      DateTime? lastNoteDate,
+      String? languageSample
+    })? emptyContext,
+  }) async {
     if (!mounted || loadToken != _loadToken) return;
 
     final l10n = AppLocalizations.of(context);
@@ -366,6 +458,7 @@ extension _ExploreDataLoading on _ExplorePageState {
         selectedDate: capturedDate,
         periodLabel: periodLabel,
         useAI: useAI,
+        preloadedContext: emptyContext,
       );
       return;
     }
@@ -554,6 +647,11 @@ extension _ExploreDataLoading on _ExplorePageState {
     required DateTime selectedDate,
     required String periodLabel,
     required bool useAI,
+    ({
+      bool everWroteAnything,
+      DateTime? lastNoteDate,
+      String? languageSample
+    })? preloadedContext,
   }) async {
     final now = DateTime.now();
     final range = ReportPeriodUtils.dateRange(periodType, selectedDate);
@@ -563,31 +661,22 @@ extension _ExploreDataLoading on _ExplorePageState {
     DateTime? lastNoteDate;
     var everWroteAnything = false;
     String? languageSample;
-    _isEmptyInsightLookupInFlight = true;
-    try {
-      final settings = context.read<SettingsService>();
-      final recent = await context.read<DatabaseService>().getUserQuotes(
-            limit: 10,
-          );
-      if (recent.isNotEmpty) {
-        everWroteAnything = true;
-        lastNoteDate = DateTime.tryParse(recent.first.date);
-        final snippets = AILanguageResolver.selectRecentOriginalSnippets(
-          recent,
-          userNickname: settings.userNickname,
-          defaultAuthor: settings.defaultAuthor,
-          defaultSource: settings.defaultSource,
-          userAliases: settings.userAliases,
-          maxCount: 1,
-          maxCharsPerSnippet: 80,
-        );
-        languageSample = snippets.isEmpty ? null : snippets.first;
-      }
-    } catch (e) {
-      AppLogger.d('Failed to look up last note for empty insight: $e');
-    } finally {
-      if (insightToken == _insightToken) {
-        _isEmptyInsightLookupInFlight = false;
+    if (preloadedContext != null) {
+      everWroteAnything = preloadedContext.everWroteAnything;
+      lastNoteDate = preloadedContext.lastNoteDate;
+      languageSample = preloadedContext.languageSample;
+    } else {
+      _isEmptyInsightLookupInFlight = true;
+      try {
+        final settings = context.read<SettingsService>();
+        final lookedUp = await _lookupEmptyPeriodContext(settings);
+        everWroteAnything = lookedUp.everWroteAnything;
+        lastNoteDate = lookedUp.lastNoteDate;
+        languageSample = lookedUp.languageSample;
+      } finally {
+        if (insightToken == _insightToken) {
+          _isEmptyInsightLookupInFlight = false;
+        }
       }
     }
     if (!mounted || insightToken != _insightToken) return;

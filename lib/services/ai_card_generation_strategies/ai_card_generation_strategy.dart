@@ -36,8 +36,10 @@ class AiCardGenerationStrategy implements CardGenerationStrategy {
     }
 
     if (excludeType == CardType.knowledge) {
-      AppLogger.i('AI卡片类型（knowledge）被排斥，AI策略自适应回退至Fallback策略',
-          source: 'AICardGeneration');
+      AppLogger.i(
+        'AI卡片类型（knowledge）被排斥，AI策略自适应回退至Fallback策略',
+        source: 'AICardGeneration',
+      );
       return FallbackCardGenerationStrategy().generate(
         note: note,
         brandName: brandName,
@@ -48,24 +50,32 @@ class AiCardGenerationStrategy implements CardGenerationStrategy {
       );
     }
 
-    final formattedDate =
-        CardGenerationUtils.formatDate(note.date, languageCode: languageCode);
+    // 1. 先按四层 AI 回复语言策略解析目标语言，保持提示词与 SVG 后处理一致
+    final resolvedLang = AILanguageResolver.resolve(
+      aiResponseLanguage: _settingsService.aiResponseLanguage,
+      appLocaleCode: _settingsService.localeCode,
+    );
+    final postProcessLang = _resolveSupportedTemplateLanguage(
+      resolvedLang.isExplicit
+          ? resolvedLang.customLanguage!
+          : resolvedLang.fallbackLocaleTag,
+    );
+    final effectiveTemplateLang = postProcessLang ?? languageCode;
+    final formattedDate = CardGenerationUtils.formatDate(
+      note.date,
+      languageCode: effectiveTemplateLang,
+    );
 
-    // 1. 智能选择最适合的提示词
+    // 1.1 智能选择最适合的提示词
     var prompt = AICardPromptSelector.selectBestPrompt(
       note,
       customStyle,
       brandName: brandName,
       isRegeneration: isRegeneration,
-      languageCode: languageCode,
+      languageCode: effectiveTemplateLang,
       formattedDate: formattedDate,
     );
 
-    // 1.1 根据四层 AI 回复语言策略生成底部元数据语言约束（支持自定义语言与小语种笔记）
-    final resolvedLang = AILanguageResolver.resolve(
-      aiResponseLanguage: _settingsService.aiResponseLanguage,
-      appLocaleCode: _settingsService.localeCode,
-    );
     final String langDirective;
     if (resolvedLang.isExplicit) {
       langDirective =
@@ -90,7 +100,7 @@ class AiCardGenerationStrategy implements CardGenerationStrategy {
     // 2. 调用AI生成SVG
     final svgContent = await _generateSVGContent(prompt);
 
-    // 3. 在后台 isolate 中处理 SVG (清理 + 元数据补全)
+    // 3. 在后台 isolate 中处理 SVG (清理 + 同语言元数据补全；自定义或不支持的小语种跳过按 UI 语言补全)
     final processingData = AICardProcessingData(
       svgContent: svgContent,
       brandName: brandName,
@@ -101,7 +111,8 @@ class AiCardGenerationStrategy implements CardGenerationStrategy {
       author: note.sourceAuthor,
       source: note.fullSource,
       dayPeriod: note.dayPeriod,
-      languageCode: languageCode,
+      languageCode: effectiveTemplateLang,
+      skipMetadataInjection: postProcessLang == null,
     );
 
     final result = await compute(processSVGTask, processingData);
@@ -150,6 +161,23 @@ class AiCardGenerationStrategy implements CardGenerationStrategy {
     );
   }
 
+  /// 将解析出的语言标签映射至 [CardGenerationUtils] 原生支持的模板语种；
+  /// 自定义语言或未内置支持的小语种返回 `null`，由后处理跳过 UI 语言元数据补全。
+  static String? _resolveSupportedTemplateLanguage(String languageOrTag) {
+    final normalized = languageOrTag.trim().toLowerCase().replaceAll('_', '-');
+    if (normalized.isEmpty) return null;
+    final base = normalized.split('-').first;
+    switch (base) {
+      case 'zh':
+      case 'en':
+      case 'ja':
+      case 'fr':
+        return base;
+      default:
+        return null;
+    }
+  }
+
   Future<String> _generateSVGContent(String prompt) async {
     // 检查卡片生成任务对应的 AI 服务是否可用
     if (!await _aiService.hasValidApiKeyAsync(task: AITask.cardGeneration)) {
@@ -159,8 +187,9 @@ class AiCardGenerationStrategy implements CardGenerationStrategy {
     try {
       // 获取卡片生成任务生效的 provider
       final multiSettings = _settingsService.multiAISettings;
-      final currentProvider =
-          multiSettings.resolveProviderForTask(AITask.cardGeneration);
+      final currentProvider = multiSettings.resolveProviderForTask(
+        AITask.cardGeneration,
+      );
 
       if (currentProvider == null || !currentProvider.isEnabled) {
         throw const AICardGenerationException('未找到可用的AI提供商配置');

@@ -304,30 +304,56 @@ class _AISettingsPageState extends State<AISettingsPage> {
             title: Text(l10n.aiResponseLanguage),
             subtitle: Text(
               _aiResponseLanguageLabel(
-                  l10n, settingsService.aiResponseLanguage),
+                l10n,
+                settingsService.aiResponseLanguage,
+              ),
             ),
             trailing: const Icon(Icons.chevron_right),
-            onTap: () => _showAiResponseLanguageSheet(
-              context,
-              l10n,
-              settingsService,
-            ),
+            onTap: () =>
+                _showAiResponseLanguageSheet(context, l10n, settingsService),
           ),
         ],
       ),
     );
   }
 
+  static String _localizedAiLanguageLabel(
+    AppLocalizations l10n,
+    String codeOrCustom,
+  ) {
+    switch (codeOrCustom) {
+      case 'zh':
+        return l10n.languageChinese;
+      case 'zh-Hant':
+        return l10n.languageTraditionalChinese;
+      case 'en':
+        return l10n.languageEnglish;
+      case 'ja':
+        return l10n.languageJapanese;
+      case 'ko':
+        return l10n.languageKorean;
+      case 'es':
+        return l10n.languageSpanish;
+      case 'fr':
+        return l10n.languageFrench;
+      case 'de':
+        return l10n.languageGerman;
+      default:
+        return AILanguageResolver.displayLabel(codeOrCustom);
+    }
+  }
+
   String _aiResponseLanguageLabel(
     AppLocalizations l10n,
     String? aiResponseLanguage,
   ) {
-    final sanitized =
-        AILanguageResolver.sanitizeResponseLanguage(aiResponseLanguage);
+    final sanitized = AILanguageResolver.sanitizeResponseLanguage(
+      aiResponseLanguage,
+    );
     if (sanitized == null) {
       return l10n.aiResponseLanguageAuto;
     }
-    return AILanguageResolver.displayLabel(sanitized);
+    return _localizedAiLanguageLabel(l10n, sanitized);
   }
 
   Future<void> _showAiResponseLanguageSheet(
@@ -376,8 +402,9 @@ class _AiResponseLanguageSheetState extends State<_AiResponseLanguageSheet> {
   @override
   void initState() {
     super.initState();
-    final initial =
-        AILanguageResolver.sanitizeResponseLanguage(widget.initialValue);
+    final initial = AILanguageResolver.sanitizeResponseLanguage(
+      widget.initialValue,
+    );
     final isCustom =
         initial != null && !AILanguageResolver.isPresetCode(initial);
     _customController = TextEditingController(text: isCustom ? initial : '');
@@ -390,8 +417,9 @@ class _AiResponseLanguageSheetState extends State<_AiResponseLanguageSheet> {
   }
 
   void _submitCustom() {
-    final sanitized =
-        AILanguageResolver.sanitizeResponseLanguage(_customController.text);
+    final sanitized = AILanguageResolver.sanitizeResponseLanguage(
+      _customController.text,
+    );
     Navigator.of(context).pop(sanitized ?? '');
   }
 
@@ -399,8 +427,9 @@ class _AiResponseLanguageSheetState extends State<_AiResponseLanguageSheet> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
-    final current =
-        AILanguageResolver.sanitizeResponseLanguage(widget.initialValue);
+    final current = AILanguageResolver.sanitizeResponseLanguage(
+      widget.initialValue,
+    );
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
     return SafeArea(
@@ -419,7 +448,7 @@ class _AiResponseLanguageSheetState extends State<_AiResponseLanguageSheet> {
                   l10n.aiResponseLanguage,
                   style: theme.textTheme.titleMedium,
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 Text(
                   l10n.aiResponseLanguageSheetDesc,
                   style: theme.textTheme.bodySmall?.copyWith(
@@ -443,7 +472,12 @@ class _AiResponseLanguageSheetState extends State<_AiResponseLanguageSheet> {
                     key: ValueKey('ai_response_language_option_$code'),
                     dense: true,
                     contentPadding: EdgeInsets.zero,
-                    title: Text(AILanguageResolver.displayLabel(code)),
+                    title: Text(
+                      _AISettingsPageState._localizedAiLanguageLabel(
+                        l10n,
+                        code,
+                      ),
+                    ),
                     trailing: current == code
                         ? Icon(Icons.check, color: theme.colorScheme.primary)
                         : null,
@@ -461,8 +495,9 @@ class _AiResponseLanguageSheetState extends State<_AiResponseLanguageSheet> {
                   children: [
                     Expanded(
                       child: TextField(
-                        key:
-                            const ValueKey('ai_response_language_custom_field'),
+                        key: const ValueKey(
+                          'ai_response_language_custom_field',
+                        ),
                         controller: _customController,
                         maxLength: AILanguageResolver.maxCustomLanguageLength,
                         textInputAction: TextInputAction.done,

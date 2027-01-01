@@ -240,18 +240,26 @@ void main() {
     });
 
     test(
-        'S2: Daily Prompt on EN UI with Czech original snippets mirrors samples',
+        'S2: Daily Prompt on EN UI with Czech original snippets puts samples in user message and mirrors them',
         () {
-      final prompt = manager.getDailyPromptSystemPromptWithContext(
+      const samples = [
+        'Dnes jsem konečně dokončil ten malý projekt.',
+      ];
+      final sysPrompt = manager.getDailyPromptSystemPromptWithContext(
         languageCode: 'en',
-        recentOriginalNotes: const [
-          'Dnes jsem konečně dokončil ten malý projekt.',
-        ],
+        recentOriginalNotes: samples,
       );
-      expect(prompt, contains('<recent_original_notes>'));
-      expect(prompt, contains('Dnes jsem konečně dokončil'));
-      expect(prompt, contains('Mirror the language used'));
-      expect(prompt, contains('respond in English'));
+      // 不可信用户短摘不进入 system prompt，仅开启语言镜像指令
+      expect(sysPrompt, isNot(contains('<recent_original_notes>')));
+      expect(sysPrompt, isNot(contains('Dnes jsem konečně dokončil')));
+      expect(sysPrompt, contains('Mirror the language used'));
+      expect(sysPrompt, contains('respond in English'));
+
+      final userMsg = manager.buildDailyPromptUserMessage(
+        recentOriginalNotes: samples,
+      );
+      expect(userMsg, contains('<recent_original_notes>'));
+      expect(userMsg, contains('Dnes jsem konečně dokončil'));
     });
 
     test('Custom AI response language overrides UI locale and samples', () {
@@ -499,6 +507,101 @@ void main() {
 
       final cleared = withCustom.copyWith(clearAiResponseLanguage: true);
       expect(cleared.aiResponseLanguage, isNull);
+    });
+  });
+
+  group('Cubic review regression tests', () {
+    test(
+        'AppSettings constructor normalizes aiResponseLanguage and fromJson handles non-String safely',
+        () {
+      final direct = AppSettings(aiResponseLanguage: '  auto  ');
+      expect(direct.aiResponseLanguage, isNull);
+
+      final directCustom =
+          AppSettings(aiResponseLanguage: '  Čeština\n<tag>  ');
+      expect(directCustom.aiResponseLanguage, 'Čeština tag');
+
+      final copied = directCustom.copyWith(clearAiResponseLanguage: true);
+      expect(copied.aiResponseLanguage, isNull);
+
+      final fromBadJson = AppSettings.fromJson({
+        'aiResponseLanguage': 12345,
+        'localeCode': 'en',
+      });
+      expect(fromBadJson.aiResponseLanguage, isNull);
+      expect(fromBadJson.localeCode, 'en');
+    });
+
+    test(
+        'selectRecentOriginalSnippets filters www/bare-domain URLs and respects maxCharsPerSnippet strictly',
+        () {
+      final quotes = [
+        Quote(
+            id: 'u1',
+            content: 'www.example.com/some/path',
+            date: '2026-04-10T09:00:00'),
+        Quote(
+            id: 'u2',
+            content: 'docs.flutter.dev/ui/layout',
+            date: '2026-04-10T08:00:00'),
+        Quote(
+            id: 'u3',
+            content: 'ftp://files.example.org/archive.zip',
+            date: '2026-04-10T07:00:00'),
+        Quote(id: 'ok', content: 'a' * 150, date: '2026-04-10T06:00:00'),
+      ];
+      final snippets = AILanguageResolver.selectRecentOriginalSnippets(
+        quotes,
+        maxCount: 3,
+        maxCharsPerSnippet: 20,
+      );
+      expect(snippets, hasLength(1));
+      expect(snippets.first.runes.length, lessThanOrEqualTo(20));
+      expect(snippets.first.endsWith('…'), isTrue);
+    });
+
+    test(
+        'loadRecentOriginalSnippets paginates past excerpts to find older original notes',
+        () async {
+      final allQuotes = <Quote>[
+        for (var i = 0; i < 25; i++)
+          Quote(
+            id: 'ex_$i',
+            content: 'Excerpt quote number $i',
+            sourceAuthor: 'External Author',
+            date: '2026-04-10T10:00:00',
+          ),
+        Quote(
+          id: 'orig_1',
+          content: 'Dnes je krásný den na psaní.',
+          date: '2026-04-09T10:00:00',
+        ),
+      ];
+      var fetchedPages = 0;
+      List<Quote>? capturedFirstPage;
+      final snippets = await AILanguageResolver.loadRecentOriginalSnippets(
+        fetchPage: (offset, limit) async {
+          fetchedPages++;
+          if (offset >= allQuotes.length) return const <Quote>[];
+          final end = (offset + limit).clamp(0, allQuotes.length);
+          return allQuotes.sublist(offset, end);
+        },
+        maxCount: 1,
+        pageSize: 10,
+        onFirstPage: (firstPage) => capturedFirstPage = firstPage,
+      );
+      expect(fetchedPages, 3);
+      expect(capturedFirstPage, hasLength(10));
+      expect(snippets, ['Dnes je krásný den na psaní.']);
+    });
+
+    test('resolveEffectiveUiLocale negotiates full systemLocalesOverride list',
+        () {
+      final locale = AILanguageResolver.resolveEffectiveUiLocale(
+        appLocaleCode: null,
+        systemLocalesOverride: const [Locale('cs', 'CZ'), Locale('ja', 'JP')],
+      );
+      expect(locale.languageCode, 'ja');
     });
   });
 }
