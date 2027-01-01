@@ -968,6 +968,11 @@ String? resolveMotionPhotoLocalFilePath(String source) {
     return null;
   }
 
+  // Windows 盘符绝对路径（如 C:\... 或 D:/...）会被 Uri.tryParse 误判为单字母 scheme。
+  if (isWindowsDrivePath(source)) {
+    return source;
+  }
+
   final uri = Uri.tryParse(source);
   if (uri != null && uri.hasScheme) {
     if (uri.scheme == 'file') {

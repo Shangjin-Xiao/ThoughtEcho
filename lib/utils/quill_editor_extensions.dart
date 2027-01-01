@@ -1,14 +1,24 @@
+import 'dart:io' show File;
+import 'dart:typed_data' show Uint8List;
+
+import 'package:file_selector/file_selector.dart' as desktop_selector;
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
+import 'package:flutter_quill/quill_delta.dart' show Delta;
 import 'package:flutter_quill_extensions/flutter_quill_extensions.dart';
+import 'package:gal/gal.dart' as gal;
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
 
 import '../gen_l10n/app_localizations.dart';
 import '../theme/theme_style.dart';
 import '../utils/app_logger.dart';
 import '../utils/delta_media_extractor.dart';
 import '../utils/optimized_image_loader.dart';
+import '../utils/optimized_image_loader_base.dart';
+import '../widgets/app_snackbar.dart';
 import '../widgets/media_player_widget.dart';
 import '../widgets/motion_photo_preview_page.dart';
 
@@ -430,6 +440,17 @@ class _OptimizedImageEmbedBuilder extends quill.EmbedBuilder {
   @override
   Widget build(BuildContext context, quill.EmbedContext embedContext) {
     final bool isEditable = enableEditorMenu ?? !embedContext.readOnly;
+    final dynamic data = embedContext.node.value.data;
+    final String source = _extractEmbedSource(data).trim();
+
+    if (source.isEmpty) {
+      logDebug('富文本图片数据为空，跳过渲染', source: 'OptimizedImageEmbed');
+      return const SizedBox.shrink();
+    }
+
+    final controller = embedContext.controller;
+    final node = embedContext.node;
+
     if (isEditable) {
       final imageEmbedBuilder = QuillEditorImageEmbedBuilder(
         config: QuillEditorImageEmbedConfig(
@@ -457,6 +478,20 @@ class _OptimizedImageEmbedBuilder extends quill.EmbedBuilder {
               cacheHeight: decodePixelBudgetHeight,
             );
           },
+          // 使用自定义操作菜单：保留调整大小/复制/删除/保存，同时将「缩放」
+          // 统一路由至 MotionPhotoPreviewPage（高清解码 + 实况按钮 + 多图滑动）。
+          onImageClicked: (_) {
+            showDialog<void>(
+              context: context,
+              builder: (_) => _EditorImageOptionsDialog(
+                hostContext: context,
+                controller: controller,
+                node: node,
+                rawSource: source,
+                readOnly: embedContext.readOnly,
+              ),
+            );
+          },
         ),
       );
 
@@ -465,24 +500,16 @@ class _OptimizedImageEmbedBuilder extends quill.EmbedBuilder {
       );
     }
 
-    final dynamic data = embedContext.node.value.data;
-    final String source = _extractEmbedSource(data);
-
-    if (source.isEmpty) {
-      logDebug('富文本图片数据为空，跳过渲染', source: 'OptimizedImageEmbed');
-      return const SizedBox.shrink();
-    }
-
-    final styleAttributes = embedContext.node.style.attributes;
-    final double? specifiedWidth = _readDimension(
-      styleAttributes[quill.Attribute.width.key]?.value,
+    final double? specifiedWidth = _readNodeDimension(
+      node,
+      'width',
+      quill.Attribute.width,
     );
-    final double? specifiedHeight = _readDimension(
-      styleAttributes[quill.Attribute.height.key]?.value,
+    final double? specifiedHeight = _readNodeDimension(
+      node,
+      'height',
+      quill.Attribute.height,
     );
-
-    final controller = embedContext.controller;
-    final node = embedContext.node;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8.0),
@@ -499,23 +526,6 @@ class _OptimizedImageEmbedBuilder extends quill.EmbedBuilder {
         ),
       ),
     );
-  }
-
-  double? _readDimension(dynamic rawValue) {
-    if (rawValue == null) {
-      return null;
-    }
-
-    if (rawValue is num) {
-      return rawValue.toDouble();
-    }
-
-    if (rawValue is String) {
-      final sanitized = rawValue.replaceAll('px', '').trim();
-      return double.tryParse(sanitized);
-    }
-
-    return null;
   }
 }
 
@@ -899,6 +909,504 @@ class _FadeInOnce extends StatelessWidget {
       curve: Curves.easeOutCubic,
       builder: (context, value, child) => Opacity(opacity: value, child: child),
       child: child,
+    );
+  }
+}
+
+/// 替换 Quill 图片 `style` 属性字符串中的 `width` / `height` 项，保留其余样式。
+@visibleForTesting
+String replaceImageStyleDimensions(
+  String rawStyle, {
+  required double width,
+  required double height,
+}) {
+  final kept = <String>[];
+  for (final entry in rawStyle.split(';')) {
+    final trimmed = entry.trim();
+    if (trimmed.isEmpty) continue;
+    final colonIndex = trimmed.indexOf(':');
+    if (colonIndex <= 0) {
+      kept.add(trimmed);
+      continue;
+    }
+    final key = trimmed.substring(0, colonIndex).trim().toLowerCase();
+    if (key == 'width' || key == 'height') continue;
+    kept.add(trimmed);
+  }
+  kept.add('width: ${width.round()}');
+  kept.add('height: ${height.round()}');
+  return '${kept.join('; ')};';
+}
+
+double? _parseStyleDimension(String rawStyle, String targetKey) {
+  for (final entry in rawStyle.split(';')) {
+    final parts = entry.split(':');
+    if (parts.length != 2) continue;
+    if (parts[0].trim().toLowerCase() == targetKey) {
+      final sanitized = parts[1].replaceAll('px', '').trim();
+      return double.tryParse(sanitized);
+    }
+  }
+  return null;
+}
+
+double? _parseRawDimension(dynamic rawValue) {
+  if (rawValue == null) return null;
+  if (rawValue is num) return rawValue.toDouble();
+  if (rawValue is String) {
+    return double.tryParse(rawValue.replaceAll('px', '').trim());
+  }
+  return null;
+}
+
+const Duration _remoteImageSaveTimeout = Duration(seconds: 30);
+
+@visibleForTesting
+String resolveImageFileExtension({
+  String? localPath,
+  String? source,
+  String? contentType,
+}) {
+  if (localPath != null && localPath.isNotEmpty) {
+    final ext = p.extension(localPath).replaceFirst('.', '').toLowerCase();
+    if (ext.isNotEmpty) return ext;
+  }
+
+  final mimeExt = _extensionFromMimeType(contentType);
+  if (mimeExt != null) return mimeExt;
+
+  if (source != null && source.isNotEmpty) {
+    final trimmed = source.trim();
+    if (isDataUrl(trimmed)) {
+      final commaIdx = trimmed.indexOf(',');
+      if (commaIdx > 5) {
+        final mime = trimmed.substring(5, commaIdx).split(';').first;
+        final dataExt = _extensionFromMimeType(mime);
+        if (dataExt != null) return dataExt;
+      }
+    } else {
+      final uri = Uri.tryParse(trimmed);
+      final path = uri?.path ?? trimmed;
+      final ext = p.extension(path).replaceFirst('.', '').toLowerCase();
+      if (ext.isNotEmpty) return ext;
+    }
+  }
+
+  return 'png';
+}
+
+String? _extensionFromMimeType(String? contentType) {
+  if (contentType == null || contentType.isEmpty) return null;
+  final mime = contentType.split(';').first.trim().toLowerCase();
+  return switch (mime) {
+    'image/jpeg' || 'image/jpg' => 'jpg',
+    'image/png' => 'png',
+    'image/webp' => 'webp',
+    'image/gif' => 'gif',
+    'image/bmp' => 'bmp',
+    'image/heic' => 'heic',
+    'image/heif' => 'heif',
+    'image/avif' => 'avif',
+    'image/svg+xml' => 'svg',
+    _ => null,
+  };
+}
+
+double? _readNodeDimension(
+  quill.Embed node,
+  String key,
+  quill.Attribute attribute,
+) {
+  final rawStyle = node.style.attributes[quill.Attribute.style.key]?.value;
+  if (rawStyle is String) {
+    final styleValue = _parseStyleDimension(rawStyle, key);
+    if (styleValue != null && styleValue > 0) {
+      return styleValue;
+    }
+  }
+  return _parseRawDimension(node.style.attributes[attribute.key]?.value);
+}
+
+/// 编辑态图片操作菜单：保留调整大小、复制、删除、保存能力，并将「缩放」
+/// 统一跳转到 [MotionPhotoPreviewPage]（与笔记列表保持一致的清晰度与实况体验）。
+class _EditorImageOptionsDialog extends StatelessWidget {
+  const _EditorImageOptionsDialog({
+    required this.hostContext,
+    required this.controller,
+    required this.node,
+    required this.rawSource,
+    required this.readOnly,
+  });
+
+  final BuildContext hostContext;
+  final quill.QuillController controller;
+  final quill.Embed node;
+  final String rawSource;
+  final bool readOnly;
+
+  String _currentStyleString() {
+    final value = node.style.attributes[quill.Attribute.style.key]?.value;
+    return value is String ? value : '';
+  }
+
+  double? _currentDimension(String key, quill.Attribute attribute) =>
+      _readNodeDimension(node, key, attribute);
+
+  Future<void> _saveImage(
+    BuildContext dialogContext,
+    quill.FlutterQuillLocalizations quillLoc,
+    AppLocalizations l10n,
+  ) async {
+    Navigator.of(dialogContext).pop();
+    try {
+      // 先解码内联图片（含裸 base64 与 data URI），避免裸 base64 被误判为本地文件路径。
+      final inlineBytes = tryDecodeAnyImageBytes(rawSource);
+      final localPath = inlineBytes == null
+          ? resolveMotionPhotoLocalFilePath(rawSource)
+          : null;
+      final isMobile = defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS;
+
+      if (isMobile) {
+        final hasAccess = await gal.Gal.hasAccess();
+        if (!hasAccess && !await gal.Gal.requestAccess()) {
+          if (hostContext.mounted) {
+            AppSnackBar.warning(
+                hostContext, quillLoc.saveImagePermissionDenied);
+          }
+          return;
+        }
+
+        if (localPath != null) {
+          final file = File(localPath);
+          if (!await file.exists()) {
+            if (hostContext.mounted) {
+              AppSnackBar.error(
+                hostContext,
+                quillLoc.errorUnexpectedSavingImage,
+              );
+            }
+            return;
+          }
+          await gal.Gal.putImage(localPath);
+        } else {
+          final payload = await _loadImagePayload(
+            rawSource,
+            predecodedInlineBytes: inlineBytes,
+            resolvedLocalPath: localPath,
+          );
+          if (payload == null) {
+            if (hostContext.mounted) {
+              AppSnackBar.error(
+                hostContext,
+                quillLoc.errorUnexpectedSavingImage,
+              );
+            }
+            return;
+          }
+          final name = 'thoughtecho_${DateTime.now().millisecondsSinceEpoch}';
+          await gal.Gal.putImageBytes(payload.bytes, name: name);
+        }
+
+        if (hostContext.mounted) {
+          AppSnackBar.success(hostContext, quillLoc.successImageSavedGallery);
+        }
+        return;
+      }
+
+      final payload = await _loadImagePayload(
+        rawSource,
+        predecodedInlineBytes: inlineBytes,
+        resolvedLocalPath: localPath,
+      );
+      if (payload == null) {
+        if (hostContext.mounted) {
+          AppSnackBar.error(hostContext, quillLoc.errorUnexpectedSavingImage);
+        }
+        return;
+      }
+
+      final ext = resolveImageFileExtension(
+        localPath: localPath,
+        source: rawSource,
+        contentType: payload.contentType,
+      );
+      final suggestedName =
+          'thoughtecho_${DateTime.now().millisecondsSinceEpoch}.$ext';
+      final saveLocation = await desktop_selector.getSaveLocation(
+        suggestedName: suggestedName,
+      );
+      if (saveLocation == null) return;
+
+      await File(saveLocation.path).writeAsBytes(payload.bytes, flush: true);
+      if (hostContext.mounted) {
+        AppSnackBar.success(hostContext, quillLoc.successImageSaved);
+      }
+    } catch (e, stackTrace) {
+      logError(
+        '保存编辑器图片失败',
+        error: e,
+        stackTrace: stackTrace,
+        source: 'OptimizedImageEmbed',
+      );
+      if (hostContext.mounted) {
+        AppSnackBar.error(hostContext, l10n.saveFailed(e.toString()));
+      }
+    }
+  }
+
+  Future<({Uint8List bytes, String? contentType})?> _loadImagePayload(
+    String source, {
+    Uint8List? predecodedInlineBytes,
+    String? resolvedLocalPath,
+  }) async {
+    final inlineBytes = predecodedInlineBytes ?? tryDecodeAnyImageBytes(source);
+    if (inlineBytes != null) {
+      return (bytes: inlineBytes, contentType: null);
+    }
+
+    final localPath =
+        resolvedLocalPath ?? resolveMotionPhotoLocalFilePath(source);
+    if (localPath != null) {
+      final file = File(localPath);
+      if (await file.exists()) {
+        return (bytes: await file.readAsBytes(), contentType: null);
+      }
+      return null;
+    }
+
+    final uri = Uri.tryParse(source);
+    if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+      final response = await http.get(uri).timeout(_remoteImageSaveTimeout);
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        return (
+          bytes: response.bodyBytes,
+          contentType: response.headers['content-type'],
+        );
+      }
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
+    final quillLoc = quill.FlutterQuillLocalizations.of(context)!;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(50, 0, 50, 0),
+      child: SimpleDialog(
+        title: Text(quillLoc.image),
+        children: [
+          if (!readOnly)
+            ListTile(
+              leading: const Icon(Icons.settings_outlined),
+              title: Text(quillLoc.resize),
+              onTap: () {
+                final initialWidth = _currentDimension(
+                  'width',
+                  quill.Attribute.width,
+                );
+                final initialHeight = _currentDimension(
+                  'height',
+                  quill.Attribute.height,
+                );
+                final existingStyle = _currentStyleString();
+                final embedOffset = node.documentOffset;
+                Navigator.of(context).pop();
+                if (!hostContext.mounted) return;
+                showModalBottomSheet<void>(
+                  context: hostContext,
+                  backgroundColor: theme.colorScheme.surface,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.vertical(
+                      top: Radius.circular(
+                        AppShapeTokens.of(hostContext).dialogRadius,
+                      ),
+                    ),
+                  ),
+                  builder: (sheetContext) => _EditorImageResizeSheet(
+                    initialWidth: initialWidth,
+                    initialHeight: initialHeight,
+                    onApply: (width, height) {
+                      final roundedWidth = width.round().toString();
+                      final roundedHeight = height.round().toString();
+                      final updatedStyle = replaceImageStyleDimensions(
+                        existingStyle,
+                        width: width,
+                        height: height,
+                      );
+                      final delta = Delta()
+                        ..retain(embedOffset)
+                        ..retain(1, {
+                          quill.Attribute.style.key: updatedStyle,
+                          quill.Attribute.width.key: roundedWidth,
+                          quill.Attribute.height.key: roundedHeight,
+                        });
+                      controller
+                        ..skipRequestKeyboard = true
+                        ..compose(
+                          delta,
+                          controller.selection,
+                          quill.ChangeSource.local,
+                        );
+                    },
+                  ),
+                );
+              },
+            ),
+          ListTile(
+            leading: const Icon(Icons.copy_all_outlined),
+            title: Text(quillLoc.copy),
+            onTap: () {
+              controller.copiedImageUrl = quill.ImageUrl(
+                rawSource,
+                _currentStyleString(),
+              );
+              Navigator.of(context).pop();
+            },
+          ),
+          if (!readOnly)
+            ListTile(
+              leading: Icon(
+                Icons.delete_forever_outlined,
+                color: theme.colorScheme.error,
+              ),
+              title: Text(quillLoc.remove),
+              onTap: () {
+                final offset = node.documentOffset;
+                Navigator.of(context).pop();
+                controller.replaceText(
+                  offset,
+                  1,
+                  '',
+                  TextSelection.collapsed(offset: offset),
+                );
+              },
+            ),
+          ListTile(
+            leading: const Icon(Icons.save),
+            title: Text(quillLoc.save),
+            onTap: () => _saveImage(context, quillLoc, l10n),
+          ),
+          ListTile(
+            leading: const Icon(Icons.zoom_in),
+            title: Text(quillLoc.zoom),
+            onTap: () {
+              final selection = resolveQuillPreviewMediaSelection(
+                controller.document,
+                fallbackKind: DeltaMediaKind.image,
+                fallbackSource: rawSource,
+                targetDocumentOffset: node.documentOffset,
+              );
+              final items = selection.items.isNotEmpty
+                  ? selection.items
+                  : <PreviewMediaItem>[PreviewMediaItem.image(rawSource)];
+              final initialIndex =
+                  selection.items.isNotEmpty ? selection.initialIndex : 0;
+              Navigator.of(context).pushReplacement(
+                MaterialPageRoute<void>(
+                  builder: (_) => MotionPhotoPreviewPage(
+                    items: items,
+                    initialIndex: initialIndex,
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EditorImageResizeSheet extends StatefulWidget {
+  const _EditorImageResizeSheet({
+    required this.initialWidth,
+    required this.initialHeight,
+    required this.onApply,
+  });
+
+  final double? initialWidth;
+  final double? initialHeight;
+  final void Function(double width, double height) onApply;
+
+  @override
+  State<_EditorImageResizeSheet> createState() =>
+      _EditorImageResizeSheetState();
+}
+
+class _EditorImageResizeSheetState extends State<_EditorImageResizeSheet> {
+  static const double _minDimension = 48.0;
+
+  late double _width;
+  late double _height;
+  bool _initialized = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_initialized) return;
+    _initialized = true;
+    final size = MediaQuery.sizeOf(context);
+    final maxWidth = size.width > _minDimension ? size.width : 360.0;
+    final maxHeight = size.height > _minDimension ? size.height : 640.0;
+    final defaultWidth = (maxWidth * 0.6).clamp(_minDimension, maxWidth);
+    final defaultHeight = (maxHeight * 0.35).clamp(_minDimension, maxHeight);
+    _width =
+        (widget.initialWidth ?? defaultWidth).clamp(_minDimension, maxWidth);
+    _height =
+        (widget.initialHeight ?? defaultHeight).clamp(_minDimension, maxHeight);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final quillLoc = quill.FlutterQuillLocalizations.of(context)!;
+    final size = MediaQuery.sizeOf(context);
+    final maxWidth = size.width > _minDimension ? size.width : 360.0;
+    final maxHeight = size.height > _minDimension ? size.height : 640.0;
+    final clampedWidth = _width.clamp(_minDimension, maxWidth);
+    final clampedHeight = _height.clamp(_minDimension, maxHeight);
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '${quillLoc.width}: ${clampedWidth.round()}',
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+            Slider(
+              value: clampedWidth,
+              min: _minDimension,
+              max: maxWidth,
+              onChanged: (value) => setState(() => _width = value),
+            ),
+            Text(
+              '${quillLoc.height}: ${clampedHeight.round()}',
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+            Slider(
+              value: clampedHeight,
+              min: _minDimension,
+              max: maxHeight,
+              onChanged: (value) => setState(() => _height = value),
+            ),
+            const SizedBox(height: 8),
+            FilledButton(
+              onPressed: () {
+                widget.onApply(clampedWidth, clampedHeight);
+                Navigator.of(context).pop();
+              },
+              child: Text(quillLoc.apply),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -14,11 +14,13 @@ import 'package:thoughtecho/models/local_ai_settings.dart';
 import 'package:thoughtecho/models/note_tag.dart';
 import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/services/database_service.dart';
+import 'package:thoughtecho/services/pdf_font_service.dart';
 import 'package:thoughtecho/services/settings_service.dart';
 import 'package:thoughtecho/theme/app_semantic_colors.dart';
 import 'package:thoughtecho/theme/theme_style.dart';
 import 'package:thoughtecho/widgets/note_list/note_item_motion.dart';
 import 'package:thoughtecho/widgets/note_list_view.dart';
+import 'package:thoughtecho/widgets/pdf_preview_dialog.dart';
 import 'package:thoughtecho/widgets/quote_item_widget.dart';
 
 class _FakeSettingsService extends ChangeNotifier implements SettingsService {
@@ -595,6 +597,51 @@ void main() {
         ),
         isTrue,
       );
+    },
+  );
+
+  testWidgets(
+    'menu export PDF exports the single note directly without entering multi-select mode',
+    (tester) async {
+      PdfFontService.resetAllCachesForTesting();
+      PdfFontService.disableExternalLoadingForTesting = true;
+      addTearDown(PdfFontService.resetAllCachesForTesting);
+
+      final db = _FakeNoteListDb(makeSampleQuotes());
+      addTearDown(db.disposeStream);
+      final settings = _FakeSettingsService(exportFormatValue: 'pdf');
+      final modeEvents = <bool>[];
+
+      await tester.pumpWidget(
+        _buildTestApp(
+          db: db,
+          settings: settings,
+          tags: tags,
+          onSelectionModeChanged: modeEvents.add,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open overflow menu on the first note card and tap "导出为 PDF"
+      await tester.tap(find.byIcon(Icons.more_vert).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('导出为 PDF'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      // Must NOT enter multi-select mode
+      expect(modeEvents, isEmpty);
+      expect(
+        find.byKey(const ValueKey('note_selection_top_overlay')),
+        findsNothing,
+      );
+
+      // Should directly open PdfPreviewDialog for that single note
+      final previewFinder = find.byType(PdfPreviewDialog);
+      expect(previewFinder, findsOneWidget);
+      final preview = tester.widget<PdfPreviewDialog>(previewFinder);
+      expect(preview.fileName, 'thoughtecho_note.pdf');
+      expect(preview.pdfBytes, isNotEmpty);
     },
   );
 }

@@ -2,6 +2,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 
+export 'optimized_image_loader_base.dart' show isWindowsDrivePath;
+
 import 'optimized_image_loader_base.dart';
 import 'optimized_image_loader_stub.dart'
     if (dart.library.io) 'optimized_image_loader_io.dart' as impl;

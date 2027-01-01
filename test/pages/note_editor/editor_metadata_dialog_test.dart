@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_quill/flutter_quill.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:provider/provider.dart';
 import 'package:thoughtecho/gen_l10n/app_localizations.dart';
 import 'package:thoughtecho/models/app_settings.dart';
@@ -41,6 +44,13 @@ class _TestSettingsService extends ChangeNotifier implements SettingsService {
 }
 
 class _TestLocationService extends ChangeNotifier implements LocationService {
+  _TestLocationService({
+    this.onGetCurrentLocation,
+  });
+
+  final Future<Position?> Function()? onGetCurrentLocation;
+  String formattedLocation = '';
+
   @override
   bool get hasLocationPermission => true;
 
@@ -51,15 +61,49 @@ class _TestLocationService extends ChangeNotifier implements LocationService {
   String? get currentPoiName => null;
 
   @override
+  Future<Position?> getCurrentLocation({
+    bool highAccuracy = true,
+    bool skipPermissionRequest = false,
+  }) async {
+    return onGetCurrentLocation?.call();
+  }
+
+  @override
+  String getFormattedLocation() => formattedLocation;
+
+  @override
   noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _TestWeatherService extends ChangeNotifier implements WeatherService {
+  _TestWeatherService({
+    this.onGetWeatherData,
+    this.weatherValue = 'Sunny',
+    this.mockTemperature,
+  });
+
+  final Future<void> Function(double lat, double lon)? onGetWeatherData;
+  String weatherValue;
+  String? mockTemperature;
+
   @override
   bool get hasData => true;
 
   @override
-  String get currentWeather => 'Sunny';
+  String get currentWeather => weatherValue;
+
+  @override
+  String? get temperature => mockTemperature;
+
+  @override
+  Future<void> getWeatherData(
+    double latitude,
+    double longitude, {
+    bool forceRefresh = false,
+    Duration? timeout,
+  }) async {
+    await onGetWeatherData?.call(latitude, longitude);
+  }
 
   @override
   String getFormattedWeather(AppLocalizations l10n) => 'Sunny 25°C';
@@ -125,10 +169,14 @@ void main() {
     NoteTag(id: 'tag3', name: 'Life', iconName: 'favorite'),
   ];
 
-  Widget buildEditorApp({Quote? initialQuote}) {
+  Widget buildEditorApp({
+    Quote? initialQuote,
+    LocationService? locationService,
+    WeatherService? weatherService,
+  }) {
     final mockSettings = _TestSettingsService();
-    final mockLocation = _TestLocationService();
-    final mockWeather = _TestWeatherService();
+    final mockLocation = locationService ?? _TestLocationService();
+    final mockWeather = weatherService ?? _TestWeatherService();
     final mockDatabase = _TestDatabaseService(fullQuote: initialQuote);
     final mockGuide = _TestFeatureGuideService();
 
@@ -304,6 +352,78 @@ void main() {
         equals(openDialogBuildCount + 1),
         reason: 'Closing dialog triggers single build on note editor page',
       );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 600));
+    },
+  );
+
+  testWidgets(
+    'Metadata dialog automatically refreshes location and weather when async fetch completes',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final locationCompleter = Completer<Position?>();
+      final weatherCompleter = Completer<void>();
+
+      final locationService = _TestLocationService(
+        onGetCurrentLocation: () => locationCompleter.future,
+      );
+      final weatherService = _TestWeatherService(
+        weatherValue: 'sunny',
+        mockTemperature: '24°C',
+        onGetWeatherData: (_, __) => weatherCompleter.future,
+      );
+
+      Position makeMockPosition() => Position(
+            longitude: 121.47,
+            latitude: 31.23,
+            timestamp: DateTime(2026, 1, 1),
+            accuracy: 10,
+            altitude: 0,
+            altitudeAccuracy: 0,
+            heading: 0,
+            headingAccuracy: 0,
+            speed: 0,
+            speedAccuracy: 0,
+          );
+
+      await tester.pumpWidget(
+        buildEditorApp(
+          locationService: locationService,
+          weatherService: weatherService,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open metadata dialog in new-note mode
+      await tester.tap(find.byIcon(Icons.edit_note));
+      await tester.pumpAndSettle();
+
+      // Tap refresh button to start async location & weather fetch
+      await tester.tap(find.byTooltip('刷新位置和天气'));
+      await tester.pump();
+      expect(find.textContaining('示例省·示例市'), findsNothing);
+
+      // Complete location first: dialog must update immediately without reopening
+      locationService.formattedLocation = '示例省·示例市';
+      locationCompleter.complete(makeMockPosition());
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('示例省·示例市'), findsOneWidget);
+      expect(find.text('位置获取中...'), findsNothing);
+      expect(find.textContaining('24°C'), findsNothing);
+
+      // Complete weather asynchronously: dialog must refresh again automatically
+      weatherCompleter.complete();
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('24°C'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 600));
