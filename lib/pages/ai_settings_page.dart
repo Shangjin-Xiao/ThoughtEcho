@@ -379,9 +379,15 @@ class _AISettingsPageState extends State<AISettingsPage> {
         settingsService.aiResponseLanguage,
       );
       AppSnackBar.success(context, l10n.aiResponseLanguageSaved(label));
-    } catch (e) {
+    } catch (e, stack) {
+      logError(
+        'AI 回复语言保存失败（value=$nextValue）',
+        error: e,
+        stackTrace: stack,
+        source: 'AISettingsPage',
+      );
       if (!context.mounted) return;
-      AppSnackBar.error(context, l10n.saveSettingsError(e.toString()));
+      AppSnackBar.error(context, l10n.aiCardSaveFailedGeneric);
     }
   }
 }

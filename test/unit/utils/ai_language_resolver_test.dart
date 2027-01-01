@@ -395,6 +395,9 @@ void main() {
         systemLocalesOverride: const [Locale('zh', 'CN')],
       );
       expect(zhEmpty, contains('本周'));
+      expect(zhEmpty, anyOf(contains('没有落笔'), contains('这一页是空的')));
+      expect(zhEmpty, isNot(contains('No entries')));
+      expect(zhEmpty, isNot(contains('Nothing written')));
     });
   });
 
@@ -524,8 +527,12 @@ void main() {
       expect(withCustom.aiResponseLanguage, 'Čeština');
       expect(withCustom, isNot(equals(initial)));
 
+      final serialized = withCustom.toJson();
+      expect(serialized['aiResponseLanguage'], 'Čeština');
+      expect(AppSettings.fromJson(serialized).aiResponseLanguage, 'Čeština');
+
       final decoded = AppSettings.fromJson({
-        ...withCustom.toJson(),
+        ...serialized,
         'aiResponseLanguage': '  Čeština\n<tag>  ',
       });
       expect(decoded.aiResponseLanguage, 'Čeština tag');

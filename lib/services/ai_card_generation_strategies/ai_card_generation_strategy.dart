@@ -55,11 +55,9 @@ class AiCardGenerationStrategy implements CardGenerationStrategy {
       aiResponseLanguage: _settingsService.aiResponseLanguage,
       appLocaleCode: _settingsService.localeCode,
     );
-    final postProcessLang = _resolveSupportedTemplateLanguage(
-      resolvedLang.isExplicit
-          ? resolvedLang.customLanguage!
-          : resolvedLang.fallbackLocaleTag,
-    );
+    final postProcessLang = resolvedLang.isExplicit
+        ? _resolveSupportedTemplateLanguage(resolvedLang.customLanguage!)
+        : null;
     final effectiveTemplateLang = postProcessLang ?? languageCode;
     final formattedDate = formatPromptDate(
       note.date,
@@ -187,9 +185,20 @@ class AiCardGenerationStrategy implements CardGenerationStrategy {
   static String? _resolveSupportedTemplateLanguage(String languageOrTag) {
     final normalized = languageOrTag.trim().toLowerCase().replaceAll('_', '-');
     if (normalized.isEmpty) return null;
-    final base = normalized.split('-').first;
+    final parts = normalized.split('-');
+    final base = parts.first;
     switch (base) {
       case 'zh':
+        // CardGenerationUtils 仅内置简体中文元数据表，繁体变体跳过本地化注入，
+        // 避免把简体词（如“多云”）追加到繁体卡片中导致简繁混杂。
+        final subtags = parts.skip(1).toSet();
+        if (subtags.contains('hant') ||
+            subtags.contains('tw') ||
+            subtags.contains('hk') ||
+            subtags.contains('mo')) {
+          return null;
+        }
+        return 'zh';
       case 'en':
       case 'ja':
       case 'fr':

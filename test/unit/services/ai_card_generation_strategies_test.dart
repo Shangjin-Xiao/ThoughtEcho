@@ -192,6 +192,79 @@ void main() {
       expect(card.svgContent, isNot(contains('Clear')));
       expect(card.svgContent, isNot(contains('Morning')));
     });
+
+    test(
+        'generate in automatic mode keeps neutral ISO date and skips UI-locale metadata injection while preserving brandName',
+        () async {
+      final aiService = _FakeAIService(
+        svgResponse:
+            '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="600"><rect width="400" height="600"/><text>Dnes je jasno</text></svg>',
+      );
+      final settings = _FakeSettingsService(
+        aiCardGenerationEnabled: true,
+        localeCodeValue: 'en',
+        aiResponseLanguageValue: null,
+      );
+      final strategy = AiCardGenerationStrategy(aiService, settings);
+      final quote = Quote(
+        id: 'q2',
+        content: 'Dnes je krásný den',
+        date: '2026-01-22T14:30:00.000',
+        weather: 'clear',
+        dayPeriod: 'morning',
+      );
+
+      final card = await strategy.generate(
+        note: quote,
+        brandName: 'ThoughtEcho',
+        languageCode: 'en',
+        customStyle: 'intelligent',
+      );
+
+      expect(aiService.capturedPrompt, isNotNull);
+      expect(aiService.capturedPrompt, contains('2026-01-22'));
+      expect(aiService.capturedPrompt, isNot(contains('Jan 22, 2026')));
+      expect(card.svgContent, contains('ThoughtEcho'));
+      expect(card.svgContent, isNot(contains('Jan 22, 2026')));
+      expect(card.svgContent, isNot(contains('Clear')));
+      expect(card.svgContent, isNot(contains('Morning')));
+    });
+
+    test(
+        'generate with zh-Hant skips Simplified Chinese metadata injection while preserving brandName',
+        () async {
+      final aiService = _FakeAIService(
+        svgResponse:
+            '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="600"><rect width="400" height="600"/><text>多雲</text></svg>',
+      );
+      final settings = _FakeSettingsService(
+        aiCardGenerationEnabled: true,
+        localeCodeValue: 'zh',
+        aiResponseLanguageValue: 'zh-Hant',
+      );
+      final strategy = AiCardGenerationStrategy(aiService, settings);
+      final quote = Quote(
+        id: 'q3',
+        content: '今天的天氣很舒服',
+        date: '2026-01-22T14:30:00.000',
+        weather: 'cloudy',
+        dayPeriod: 'morning',
+      );
+
+      final card = await strategy.generate(
+        note: quote,
+        brandName: '心跡',
+        languageCode: 'zh',
+        customStyle: 'intelligent',
+      );
+
+      expect(aiService.capturedPrompt, isNotNull);
+      expect(aiService.capturedPrompt, contains('2026-01-22'));
+      expect(aiService.capturedPrompt, isNot(contains('2026年1月22日')));
+      expect(card.svgContent, contains('心跡'));
+      expect(card.svgContent, contains('多雲'));
+      expect(card.svgContent, isNot(contains('多云')));
+    });
   });
 
   group('CardGenerationUtils', () {
