@@ -6081,6 +6081,7 @@ void main() {
       'foreground previewPush in smart mode resolves weather filter via single-pass computation and degrades gracefully without location',
       () async {
         final wallNow = DateTime.now();
+        currentNow = wallNow;
         databaseService.notes = [
           Quote(
             id: 'smart-rain-note',

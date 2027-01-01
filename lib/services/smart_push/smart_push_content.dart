@@ -2,17 +2,14 @@ part of '../smart_push_service.dart';
 
 /// 内容选择 — 智能算法、候选筛选、过滤器
 extension SmartPushContentSelection on SmartPushService {
-  /// 智能内容选择 - SOTA 核心算法
+  /// 智能内容选择 - 统一四阶段纯端侧推荐引擎（V2）
   ///
-  /// SOTA v2 策略：
-  /// 1. 收集所有可用内容类型及其候选笔记
-  /// 2. 使用 Thompson Sampling 选择最佳内容类型（探索-利用平衡）
-  /// 3. 从选中类型中随机选择未推送的笔记
-  /// 4. 返回选中内容及其类型（用于效果追踪）
-  ///
-  /// 笔记优先原则：智能推送的核心目标是推送用户自己的笔记，
-  /// 每日一言仅作为完全无笔记时的最终兜底。
-  Future<_SmartSelectResult> _smartSelectContent() async {
+  /// 1. 告别通道内先随机盲抽，对所有通道候选联合执行 6 维白盒打分与跨端冷却；
+  /// 2. 透传精确 GPS 经纬度与 POI 名称，支持 `<=500m` / 同 POI 故地重游；
+  /// 3. 返回标尺校准后的 `gateScore` 兼容当日次推 `extraQualityFloor` 门控。
+  Future<_SmartSelectResult> _smartSelectContent({
+    double? minGateScore,
+  }) async {
     final now = _now();
 
     // 使用 warning 级别确保后台 Isolate 中也能持久化到日志数据库
@@ -42,144 +39,74 @@ extension SmartPushContentSelection on SmartPushService {
       return _SmartSelectResult.empty();
     }
 
-    // 进入后台计算前预先解析当前位置与天气参数（服务异常时按降级护栏返回 null，不中断调度）
+    // 进入后台计算前预先解析当前位置、经纬度/POI 与天气参数
     final currentLocation = await _loadCurrentLocationForMatching();
+    final currentPos = _locationService.currentPosition;
+    final currentPoiName = _locationService.currentPoiName;
     final currentWeather = _loadCurrentWeatherForMatching();
 
-    // 在 Isolate 中通过单趟 SmartPushCandidateIndex 完成全部 6 个维度的筛选，释放主线程
-    final filterInput = SmartPushFilterInput(
-      candidates: allNotes,
+    final engineInput = MemorySmartPushEngineInput(
+      notes: allNotes,
       now: now,
-      recentlyPushedIds: _settings.recentlyPushedNoteIds.toSet(),
-      todayPushedIds: todayPushedIds,
       currentLocation: currentLocation,
+      currentLatitude: currentPos?.latitude,
+      currentLongitude: currentPos?.longitude,
+      currentPoiName: currentPoiName,
       currentWeather: currentWeather,
-      weatherFilters: _settings.filterWeatherTypes,
+      filterSettings: _settings,
+      contentTypeScores: contentTypeScores,
+      ledgerSnapshot: _interactionLedger.snapshot(),
+      strictExcludedIds: todayPushedIds,
+      recentlyPushedIds: _settings.recentlyPushedNoteIds.toSet(),
+      minGateScore: minGateScore,
     );
 
-    SmartPushFilterResult filterResult;
+    MemoryScoredCandidate? topCandidate;
     try {
-      filterResult = await compute(runSmartPushFilters, filterInput);
+      topCandidate = await compute(runSmartPushEngineTopCandidate, engineInput);
     } catch (e) {
       // Isolate 失败时回退到主线程执行
-      AppLogger.w('Isolate 筛选失败，回退到主线程: $e');
-      filterResult = runSmartPushFilters(filterInput);
+      AppLogger.w('Isolate 统一推荐引擎执行失败，回退到主线程: $e');
+      topCandidate = runSmartPushEngineTopCandidate(engineInput);
     }
 
-    final sameLocationNotes = filterResult.sameLocationQuotes;
-    final sameWeatherNotes = filterResult.sameWeatherQuotes;
-
-    // 记录详细的筛选结果（使用 warning 级别确保后台可见）
-    AppLogger.w(
-      '智能选择筛选结果：'
-      'yearAgo=${filterResult.yearAgoQuotes.length}, '
-      'sameTime=${filterResult.sameTimeQuotes.length}, '
-      'sameLocation=${sameLocationNotes.length}, '
-      'sameWeather=${sameWeatherNotes.length}, '
-      'monthAgo=${filterResult.monthAgoQuotes.length}, '
-      'weekAgo=${filterResult.weekAgoQuotes.length}',
-    );
-
-    // SOTA: 收集所有可用的内容类型及其候选笔记
-    // 分为两类：高价值用户笔记类型 vs 兜底内容
-    final availableContent = <String, _ContentCandidate>{};
-    final fallbackContent = <String, _ContentCandidate>{};
-
-    // 1. 那年今日（最高优先级 - 有纪念意义）
-    if (filterResult.selectedYearAgo != null) {
-      final note = filterResult.selectedYearAgo!;
-      final noteDate = note.tryParsedDate;
-      final years = noteDate != null ? now.year - noteDate.year : 1;
-      availableContent['yearAgoToday'] = _ContentCandidate(
-        note: note,
-        title: pickYearAgoTodayTitle(_random, years),
-        priority: scoreSmartPushCandidate(
-          basePriority: 100,
-          note: note,
-          contentTypeScore: contentTypeScores['yearAgoToday'] ?? 0.5,
-        ).round(),
+    final hasPositiveFloor = minGateScore != null && minGateScore > 0;
+    final isLowTierFallback = topCandidate != null &&
+        (topCandidate.reason == HomeMemoryReason.randomMemory ||
+            topCandidate.reason == HomeMemoryReason.sameTimeOfDay);
+    // 当次推存在正质量门槛时，每日一言 priority=0 无法通过执行门槛，
+    // 不得挤掉已通过门槛的兜底回忆。
+    if (topCandidate != null && (!isLowTierFallback || hasPositiveFloor)) {
+      final title = _buildTitleForScoredCandidate(topCandidate, now);
+      AppLogger.w(
+        '智能选择：统一引擎选中 ${topCandidate.contentTypeKey} '
+        '(base=${topCandidate.basePriority}, '
+        'rank=${topCandidate.rankScore.toStringAsFixed(1)}, '
+        'gate=${topCandidate.gateScore.toStringAsFixed(1)}, '
+        'synergy=${topCandidate.matchedReasons.length})',
       );
-    }
-
-    // 2. 相同地点的笔记（动态 priority）
-    if (filterResult.selectedSameLocation != null) {
-      final note = filterResult.selectedSameLocation!;
-      final locationPriority = calcLocationPriority(
-        sameLocationNotes.length,
-        allNotes.length,
-      );
-      availableContent['sameLocation'] = _ContentCandidate(
-        note: note,
-        title: pickSameLocationTitle(_random),
-        priority: scoreSmartPushCandidate(
-          basePriority: locationPriority,
-          note: note,
-          contentTypeScore: contentTypeScores['sameLocation'] ?? 0.5,
-        ).round(),
-      );
-    }
-
-    // 3. 往月今日
-    if (filterResult.selectedMonthAgo != null) {
-      final note = filterResult.selectedMonthAgo!;
-      final noteDate = note.tryParsedDate;
-      String title = '📅 往月今日';
-      if (noteDate != null) {
-        final monthsDiff =
-            (now.year - noteDate.year) * 12 + (now.month - noteDate.month);
-        if (monthsDiff > 0) {
-          title = '📅 $monthsDiff个月前的今天';
-        }
-      }
-      availableContent['monthAgoToday'] = _ContentCandidate(
-        note: note,
+      return _SmartSelectResult(
+        note: topCandidate.quote,
         title: title,
-        priority: scoreSmartPushCandidate(
-          basePriority: 70,
-          note: note,
-          contentTypeScore: contentTypeScores['monthAgoToday'] ?? 0.5,
-        ).round(),
+        isDailyQuote: false,
+        contentType: topCandidate.contentTypeKey,
+        priority: topCandidate.gateScore,
       );
     }
 
-    // 4. 上周今日
-    if (filterResult.selectedWeekAgo != null) {
-      final note = filterResult.selectedWeekAgo!;
-      availableContent['weekAgoToday'] = _ContentCandidate(
-        note: note,
-        title: pickWeekAgoTodayTitle(_random),
-        priority: scoreSmartPushCandidate(
-          basePriority: 55,
-          note: note,
-          contentTypeScore: contentTypeScores['weekAgoToday'] ?? 0.5,
-        ).round(),
-      );
-    }
-
-    // 5. 相同天气的笔记
-    if (filterResult.selectedSameWeather != null) {
-      final note = filterResult.selectedSameWeather!;
-      availableContent['sameWeather'] = _ContentCandidate(
-        note: note,
-        title: '🌤️ 同样的天气',
-        priority: scoreSmartPushCandidate(
-          basePriority: 40,
-          note: note,
-          contentTypeScore: contentTypeScores['sameWeather'] ?? 0.5,
-        ).round(),
-      );
-    }
-
-    // 6. 每日一言（低优先级可选推送，每天最多1条）
-    // 只有今日尚未在智能推送中推送过每日一言时才加入候选
+    // 每日一言（优先级 30，低于高价值回忆匹配、高于 randomMemory/sameTimeOfDay 兜底，每日最多 1 次）
     if (!_hasDailyQuotePushedTodayInSmartPush()) {
+      AppLogger.w(
+        '智能选择：无高价值回忆命中 '
+        '(总笔记数: ${allNotes.length})，优先尝试每日一言',
+      );
       final resolvedDaily = await _fetchDailyQuoteResolved();
       if (resolvedDaily != null) {
-        availableContent['dailyQuote'] = _ContentCandidate(
+        return _SmartSelectResult(
           note: resolvedDaily.quote,
           title: '📖 每日一言',
-          priority: 30, // 低于所有用户笔记类型
           isDailyQuote: true,
+          contentType: 'dailyQuote',
           dailyQuoteData: resolvedDaily.quoteData,
           sourceNoteId: resolvedDaily.sourceNoteId,
           quoteSourceFingerprint: resolvedDaily.quoteSourceFingerprint,
@@ -187,114 +114,60 @@ extension SmartPushContentSelection on SmartPushService {
       }
     }
 
-    // 7. 此时此刻（最低优先级兜底 - 仅当今日无推送且7天内无其他笔记可推时）
-    if (filterResult.selectedSameTime != null) {
-      final note = filterResult.selectedSameTime!;
-      final noteDate = note.tryParsedDate;
-      final title = noteDate != null
-          ? pickSameTimeOfDayTitle(_random, noteDate, now)
-          : '⏰ 此刻的回忆';
-      // 放入兜底池，不直接加入 availableContent
-      fallbackContent['sameTimeOfDay'] = _ContentCandidate(
-        note: note,
-        title: title,
-        priority: scoreSmartPushCandidate(
-          basePriority: 20,
-          note: note,
-          contentTypeScore: contentTypeScores['sameTimeOfDay'] ?? 0.5,
-        ).round(),
-      );
-    }
-
-    // SOTA: 按优先级排序并选择最高价值内容
-    // 核心原则：一个推送只推一条，选择价值最高的
-    if (availableContent.isNotEmpty) {
-      final availableTypes = availableContent.keys.toList();
-
+    if (topCandidate != null) {
+      final title = _buildTitleForScoredCandidate(topCandidate, now);
       AppLogger.w(
-        '智能选择：可用内容类型 $availableTypes',
+        '智能选择：统一引擎兜底选中 ${topCandidate.contentTypeKey} '
+        '(base=${topCandidate.basePriority}, '
+        'rank=${topCandidate.rankScore.toStringAsFixed(1)}, '
+        'gate=${topCandidate.gateScore.toStringAsFixed(1)})',
       );
-
-      // 按优先级排序所有候选内容
-      final sortedCandidates = availableContent.entries.toList()
-        ..sort((a, b) => b.value.priority.compareTo(a.value.priority));
-
-      // 选择优先级最高的内容
-      final bestEntry = sortedCandidates.first;
-      final bestType = bestEntry.key;
-      final bestCandidate = bestEntry.value;
-
-      // 特殊处理：那年今日有纪念意义，始终优先日志提示
-      if (bestType == 'yearAgoToday') {
-        AppLogger.w('智能选择：命中那年今日（优先级最高），优先推送');
-      } else {
-        AppLogger.w(
-          '智能选择：选中 $bestType（优先级 ${bestCandidate.priority}）',
-        );
-      }
-
       return _SmartSelectResult(
-        note: bestCandidate.note,
-        title: bestCandidate.title,
-        isDailyQuote: bestCandidate.isDailyQuote,
-        contentType: bestType,
-        priority: bestCandidate.priority.toDouble(),
-        dailyQuoteData: bestCandidate.dailyQuoteData,
-        sourceNoteId: bestCandidate.sourceNoteId,
-        quoteSourceFingerprint: bestCandidate.quoteSourceFingerprint,
-      );
-    }
-
-    // 所有高价值内容均未命中，检查是否可以使用「此时此刻」兜底
-    // 条件：今日尚无任何推送 + 7天内无其他用户笔记可推送
-    if (fallbackContent.containsKey('sameTimeOfDay')) {
-      final hasPushed = _hasPushedToday();
-
-      // 检查 7 天内是否有可推送的用户笔记
-      // 使用已有的筛选结果判断（排除 sameTimeOfDay 本身）
-      final hasRecentNotes = filterResult.yearAgoQuotes.isNotEmpty ||
-          filterResult.monthAgoQuotes.isNotEmpty ||
-          filterResult.weekAgoQuotes.isNotEmpty ||
-          sameLocationNotes.isNotEmpty ||
-          sameWeatherNotes.isNotEmpty;
-
-      if (!hasPushed && !hasRecentNotes) {
-        final sameTimeCandidate = fallbackContent['sameTimeOfDay']!;
-        AppLogger.w(
-          '智能选择：今日无推送且无高价值笔记，使用「此时此刻」兜底',
-        );
-        return _SmartSelectResult(
-          note: sameTimeCandidate.note,
-          title: sameTimeCandidate.title,
-          isDailyQuote: false,
-          contentType: 'sameTimeOfDay',
-        );
-      } else {
-        AppLogger.w(
-          '智能选择：跳过「此时此刻」(今日已推送: $hasPushed, 有其他笔记可推: $hasRecentNotes)',
-        );
-      }
-    }
-
-    // 最终兜底：每日一言
-    AppLogger.w(
-      '智能选择：所有筛选器均未命中 '
-      '(总笔记数: ${allNotes.length})，回退到每日一言',
-    );
-    final resolvedDaily = await _fetchDailyQuoteResolved();
-    if (resolvedDaily != null) {
-      return _SmartSelectResult(
-        note: resolvedDaily.quote,
-        title: '📖 每日一言',
-        isDailyQuote: true,
-        contentType: 'dailyQuote',
-        dailyQuoteData: resolvedDaily.quoteData,
-        sourceNoteId: resolvedDaily.sourceNoteId,
-        quoteSourceFingerprint: resolvedDaily.quoteSourceFingerprint,
+        note: topCandidate.quote,
+        title: title,
+        isDailyQuote: false,
+        contentType: topCandidate.contentTypeKey,
+        priority: topCandidate.gateScore,
       );
     }
 
     return _SmartSelectResult.empty();
+  }
+
+  /// 为统一推荐引擎选出的候选生成对应推送标题。
+  String _buildTitleForScoredCandidate(
+    MemoryScoredCandidate candidate,
+    DateTime now,
+  ) {
+    final noteDate = candidate.quote.tryParsedDate;
+    switch (candidate.reason) {
+      case HomeMemoryReason.yearAgoToday:
+        final years = candidate.yearsAgo ??
+            (noteDate != null ? max(1, now.year - noteDate.year) : 1);
+        return pickYearAgoTodayTitle(_random, years);
+      case HomeMemoryReason.monthAgoToday:
+        if (noteDate != null) {
+          final monthsDiff =
+              (now.year - noteDate.year) * 12 + (now.month - noteDate.month);
+          if (monthsDiff > 0) {
+            return '📅 $monthsDiff个月前的今天';
+          }
+        }
+        return '📅 往月今日';
+      case HomeMemoryReason.weekAgoToday:
+        return pickWeekAgoTodayTitle(_random);
+      case HomeMemoryReason.sameLocation:
+        return pickSameLocationTitle(_random);
+      case HomeMemoryReason.sameWeather:
+        return '🌤️ 同样的天气';
+      case HomeMemoryReason.sameTimeOfDay:
+        return noteDate != null
+            ? pickSameTimeOfDayTitle(_random, noteDate, now)
+            : '⏰ 此刻的回忆';
+      case HomeMemoryReason.randomMemory:
+      case HomeMemoryReason.notificationPush:
+        return '💡 漫步旧时光';
+    }
   }
 
   /// 从候选列表中选择未被推送过的笔记

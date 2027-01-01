@@ -5231,6 +5231,56 @@
   "releaseV420AiRoutingTitle": "AI 依任務分配模型",
   "releaseV420AiRoutingLede": "在 AI 設定中可切換基礎分配或依功能自選，為不同任務分別指定主力與輕量模型。",
   "plainTextEditClearsRichFormatWarning": "修改正文會清除原富文本排版與嵌入內容，建議切換至全螢幕編輯器修改。",
+  "homeCardsSectionTitle": "首頁卡片",
+  "homeCardsSectionSubtitle": "管理首頁頂部可滑動切換的卡片",
+  "homeMemoryCardTitle": "往日回憶",
+  "homeMemoryCardDesc": "複用智慧推送邏輯，在首頁重溫去年今日、故地重遊等過往紀錄",
+  "homeDailyQuoteCardTitle": "每日一言",
+  "homeDailyQuoteCardDesc": "展示來自線上或本機的每日一句靈感語錄",
+  "homeCardsAtLeastOneRequired": "首頁至少需要保留一張卡片開啟",
+  "homeMemoryEyebrowYearAgo": "去年今日",
+  "homeMemoryEyebrowYearsAgo": "{years}年前的今天",
+  "@homeMemoryEyebrowYearsAgo": {
+    "placeholders": {
+      "years": {
+        "type": "int"
+      }
+    }
+  },
+  "homeMemoryEyebrowMonthAgo": "往月今日",
+  "homeMemoryEyebrowWeekAgo": "上週今日",
+  "homeMemoryEyebrowRevisitPlace": "故地重遊",
+  "homeMemoryEyebrowSameWeather": "同樣天氣",
+  "homeMemoryEyebrowSameTime": "往日此時",
+  "homeMemoryEyebrowRandom": "往日隨記",
+  "homeMemoryEyebrowPushed": "回憶推送",
+  "homeMemoryTapToReadMore": "輕觸閱讀全文",
+  "homeMemoryMediaCount": "+{count} 媒體",
+  "@homeMemoryMediaCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "homeMemoryRevisitCue": "故地重遊 · {place} · 去看看",
+  "@homeMemoryRevisitCue": {
+    "placeholders": {
+      "place": {
+        "type": "String"
+      }
+    }
+  },
+  "homeMemoryRevisitCueGeneric": "故地重遊 · 發現往日紀錄 · 去看看",
+  "homeMemoryActionLocate": "定位到筆記",
+  "homeMemoryActionAskThoughter": "問 Thoughter",
+  "homeMemoryActionCopy": "複製",
+  "homeMemoryActionEdit": "編輯",
+  "homeMemoryActionNext": "換一條",
+  "homeMemoryDismissCue": "關閉提示",
+  "homeCardPrevSemantics": "上一張卡片",
+  "homeCardNextSemantics": "下一張卡片",
+  "homeMemoryFavoriteSemantics": "珍藏回憶",
   "aiProviderSearchHint": "搜尋服務商名稱或識別碼…",
   "aiProviderMoreFromCatalogGroup": "更多服務商（models.dev）",
   "aiProviderCatalogLoading": "正在載入目錄服務商…",
