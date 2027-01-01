@@ -192,6 +192,7 @@ class ApiService {
     List<String> apiNinjasCategories = const [],
     DailyQuoteApiKeyResolver? apiKeyResolver,
     DailyQuoteHttpGet? httpGet,
+    int? timeoutSeconds,
   }) async {
     try {
       // 如果设置了仅使用本地笔记，直接返回本地一言
@@ -222,12 +223,17 @@ class ApiService {
           : hitokotoProvider;
       final fetch =
           httpGet ?? debugHttpGetOverride ?? NetworkService.instance.get;
+      final effectiveTimeoutSeconds =
+          (timeoutSeconds != null && timeoutSeconds > 0)
+              ? timeoutSeconds
+              : _timeoutSeconds;
       final remoteQuote = await _fetchRemoteQuote(
         type,
         provider: normalizedProvider,
         apiNinjasCategories: apiNinjasCategories,
         apiKeyResolver: apiKeyResolver ?? _resolveProviderApiKey,
         httpGet: fetch,
+        timeoutSeconds: effectiveTimeoutSeconds,
       );
       if (remoteQuote != null) {
         return remoteQuote;

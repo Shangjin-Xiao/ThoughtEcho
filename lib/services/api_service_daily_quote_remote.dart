@@ -6,23 +6,41 @@ Future<Map<String, dynamic>?> _fetchRemoteQuote(
   required List<String> apiNinjasCategories,
   required DailyQuoteApiKeyResolver apiKeyResolver,
   required DailyQuoteHttpGet httpGet,
+  int timeoutSeconds = ApiService._timeoutSeconds,
 }) async {
   switch (provider) {
     case ApiService.hitokotoProvider:
-      return _fetchFromHitokoto(type, httpGet: httpGet);
+      return _fetchFromHitokoto(
+        type,
+        httpGet: httpGet,
+        timeoutSeconds: timeoutSeconds,
+      );
     case ApiService.zenQuotesProvider:
-      return _fetchFromZenQuotes(type, httpGet: httpGet);
+      return _fetchFromZenQuotes(
+        type,
+        httpGet: httpGet,
+        timeoutSeconds: timeoutSeconds,
+      );
     case ApiService.apiNinjasProvider:
       return _fetchFromApiNinjas(
         type,
         apiNinjasCategories: apiNinjasCategories,
         apiKeyResolver: apiKeyResolver,
         httpGet: httpGet,
+        timeoutSeconds: timeoutSeconds,
       );
     case ApiService.meigenProvider:
-      return _fetchFromMeigen(type, httpGet: httpGet);
+      return _fetchFromMeigen(
+        type,
+        httpGet: httpGet,
+        timeoutSeconds: timeoutSeconds,
+      );
     case ApiService.koreanAdviceProvider:
-      return _fetchFromKoreanAdvice(type, httpGet: httpGet);
+      return _fetchFromKoreanAdvice(
+        type,
+        httpGet: httpGet,
+        timeoutSeconds: timeoutSeconds,
+      );
     default:
       return null;
   }
@@ -31,6 +49,7 @@ Future<Map<String, dynamic>?> _fetchRemoteQuote(
 Future<Map<String, dynamic>?> _fetchFromHitokoto(
   String type, {
   required DailyQuoteHttpGet httpGet,
+  int timeoutSeconds = ApiService._timeoutSeconds,
 }) async {
   String apiUrl = ApiService.baseUrl;
   if (type.contains(',')) {
@@ -42,8 +61,7 @@ Future<Map<String, dynamic>?> _fetchFromHitokoto(
   }
 
   logDebug('一言API请求URL: $apiUrl');
-  final response =
-      await httpGet(apiUrl, timeoutSeconds: ApiService._timeoutSeconds);
+  final response = await httpGet(apiUrl, timeoutSeconds: timeoutSeconds);
   if (response.statusCode != 200) {
     logDebug('一言API请求失败: ${response.statusCode}, 响应体: ${response.body}');
     return null;
@@ -74,10 +92,10 @@ Future<Map<String, dynamic>?> _fetchFromHitokoto(
 Future<Map<String, dynamic>?> _fetchFromZenQuotes(
   String type, {
   required DailyQuoteHttpGet httpGet,
+  int timeoutSeconds = ApiService._timeoutSeconds,
 }) async {
   const apiUrl = ApiService.zenQuotesApiUrl;
-  final response =
-      await httpGet(apiUrl, timeoutSeconds: ApiService._timeoutSeconds);
+  final response = await httpGet(apiUrl, timeoutSeconds: timeoutSeconds);
   if (response.statusCode != 200) {
     logDebug('ZenQuotes 请求失败: ${response.statusCode}, 响应体: ${response.body}');
     return null;
@@ -111,6 +129,7 @@ Future<Map<String, dynamic>?> _fetchFromApiNinjas(
   required List<String> apiNinjasCategories,
   required DailyQuoteApiKeyResolver apiKeyResolver,
   required DailyQuoteHttpGet httpGet,
+  int timeoutSeconds = ApiService._timeoutSeconds,
 }) async {
   final apiKey = await apiKeyResolver(ApiService.apiNinjasProvider);
   if (apiKey.trim().isEmpty) {
@@ -129,7 +148,7 @@ Future<Map<String, dynamic>?> _fetchFromApiNinjas(
   final response = await httpGet(
     apiUrl,
     headers: {'X-Api-Key': apiKey},
-    timeoutSeconds: ApiService._timeoutSeconds,
+    timeoutSeconds: timeoutSeconds,
   );
   if (response.statusCode != 200) {
     logDebug('API Ninjas 请求失败: ${response.statusCode}, 响应体: ${response.body}');
@@ -166,10 +185,10 @@ Future<Map<String, dynamic>?> _fetchFromApiNinjas(
 Future<Map<String, dynamic>?> _fetchFromMeigen(
   String type, {
   required DailyQuoteHttpGet httpGet,
+  int timeoutSeconds = ApiService._timeoutSeconds,
 }) async {
   const apiUrl = ApiService.meigenApiUrl;
-  final response =
-      await httpGet(apiUrl, timeoutSeconds: ApiService._timeoutSeconds);
+  final response = await httpGet(apiUrl, timeoutSeconds: timeoutSeconds);
   if (response.statusCode != 200) {
     logDebug('名言教えるよ 请求失败: ${response.statusCode}, 响应体: ${response.body}');
     return null;
@@ -201,10 +220,10 @@ Future<Map<String, dynamic>?> _fetchFromMeigen(
 Future<Map<String, dynamic>?> _fetchFromKoreanAdvice(
   String type, {
   required DailyQuoteHttpGet httpGet,
+  int timeoutSeconds = ApiService._timeoutSeconds,
 }) async {
   const apiUrl = ApiService.koreanAdviceApiUrl;
-  final response =
-      await httpGet(apiUrl, timeoutSeconds: ApiService._timeoutSeconds);
+  final response = await httpGet(apiUrl, timeoutSeconds: timeoutSeconds);
   if (response.statusCode != 200) {
     logDebug(
         'Korean Advice 请求失败: ${response.statusCode}, 响应体: ${response.body}');

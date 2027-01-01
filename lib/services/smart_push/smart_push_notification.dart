@@ -864,6 +864,7 @@ extension SmartPushNotification on SmartPushService {
   Future<Map<String, dynamic>?> _loadDailyQuoteData({
     bool preferCache = true,
     bool updateTodayCache = true,
+    int? timeoutSeconds,
   }) async {
     if (preferCache) {
       final cachedData = await getCachedDailyQuoteForToday();
@@ -883,6 +884,7 @@ extension SmartPushNotification on SmartPushService {
         databaseService: _databaseService,
         provider: appSettings.dailyQuoteProvider,
         apiNinjasCategories: appSettings.apiNinjasCategories,
+        timeoutSeconds: timeoutSeconds,
       ),
     );
     if (normalizedData == null) {
@@ -893,10 +895,7 @@ extension SmartPushNotification on SmartPushService {
         (normalizedData['provider'] as String?)?.trim() ?? '';
     final matchesConfiguredMode = appSettings.useLocalQuotesOnly
         ? _isPermittedDailyQuoteForLocalOnlyMode(normalizedData, appSettings)
-        : (normalizedType != 'local' &&
-            normalizedType != 'offline' &&
-            normalizedType != 'local-empty' &&
-            normalizedProvider != 'offline');
+        : SmartPushService._isOnlineDailyQuotePayload(normalizedData);
     if (matchesConfiguredMode) {
       normalizedData['quote_source_fingerprint'] =
           _currentDailyQuoteSourceFingerprint(appSettings);
@@ -909,7 +908,7 @@ extension SmartPushNotification on SmartPushService {
                 normalizedData,
                 appSettings,
               )
-            : normalizedType != 'local')) {
+            : (normalizedType != 'local' && normalizedProvider != 'default'))) {
       _saveDailyQuoteToCache(normalizedData);
     }
     return normalizedData;
