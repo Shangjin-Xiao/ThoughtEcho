@@ -22,6 +22,7 @@ import 'package:thoughtecho/utils/sentry_database_tracing.dart';
 import 'package:thoughtecho/utils/sentry_helper.dart';
 import 'package:thoughtecho/utils/sentry_network_tracing.dart';
 
+import '../utils/ai_language_resolver.dart';
 import '../utils/lww_utils.dart';
 
 import '../services/app_preferences_service.dart';
@@ -747,8 +748,9 @@ class SettingsService extends ChangeNotifier {
       if (!enabled && !_appSettings.homeDailyQuoteCardEnabled) {
         return false;
       }
-      final nextSettings =
-          _appSettings.copyWith(homeMemoryCardEnabled: enabled);
+      final nextSettings = _appSettings.copyWith(
+        homeMemoryCardEnabled: enabled,
+      );
       final saved = await _mmkv.setString(
         _appSettingsKey,
         json.encode(nextSettings.toJson()),
@@ -772,8 +774,9 @@ class SettingsService extends ChangeNotifier {
       if (!enabled && !_appSettings.homeMemoryCardEnabled) {
         return false;
       }
-      final nextSettings =
-          _appSettings.copyWith(homeDailyQuoteCardEnabled: enabled);
+      final nextSettings = _appSettings.copyWith(
+        homeDailyQuoteCardEnabled: enabled,
+      );
       final saved = await _mmkv.setString(
         _appSettingsKey,
         json.encode(nextSettings.toJson()),
@@ -987,6 +990,34 @@ class SettingsService extends ChangeNotifier {
       'action': 'select_setting',
       'setting': 'locale',
       'value': localeCode ?? 'system',
+    });
+    notifyListeners();
+  }
+
+  // AI 回复语言设置（null 表示自动匹配）
+  String? get aiResponseLanguage => _appSettings.aiResponseLanguage;
+
+  /// 设置 AI 回复语言；传入 null / 空白 / 'auto' 均切回自动匹配。
+  Future<void> setAiResponseLanguage(String? language) async {
+    final sanitized = AILanguageResolver.sanitizeResponseLanguage(language);
+    if (_appSettings.aiResponseLanguage == sanitized) {
+      return;
+    }
+    final nextSettings = sanitized == null
+        ? _appSettings.copyWith(clearAiResponseLanguage: true)
+        : _appSettings.copyWith(aiResponseLanguage: sanitized);
+    final saved = await _mmkv.setString(
+      _appSettingsKey,
+      json.encode(nextSettings.toJson()),
+    );
+    if (!saved) {
+      throw StateError('保存 AI 回复语言失败');
+    }
+    _appSettings = nextSettings;
+    AptabaseHelper.trackEvent('feature_used', {
+      'action': 'select_setting',
+      'setting': 'ai_response_language',
+      'value': AILanguageResolver.telemetryBucket(sanitized),
     });
     notifyListeners();
   }
@@ -1952,8 +1983,9 @@ class SettingsService extends ChangeNotifier {
       'use_custom_color': _mmkv.getBool('use_custom_color'),
       'use_dynamic_color': _mmkv.getBool('use_dynamic_color'),
     };
-    final deliveryHistoryRaw =
-        _mmkv.getString('smart_push_delivery_history_v1');
+    final deliveryHistoryRaw = _mmkv.getString(
+      'smart_push_delivery_history_v1',
+    );
     Map<String, dynamic>? parsedDeliveryHistory;
     if (deliveryHistoryRaw != null && deliveryHistoryRaw.isNotEmpty) {
       try {
@@ -2272,8 +2304,9 @@ class SettingsService extends ChangeNotifier {
           final biometricAvailable =
               await BiometricService().isBiometricAvailable();
           if (!biometricAvailable) {
-            appSettings =
-                appSettings.copyWith(requireBiometricForHidden: false);
+            appSettings = appSettings.copyWith(
+              requireBiometricForHidden: false,
+            );
           } else if (_appSettings.requireBiometricForHidden) {
             appSettings = appSettings.copyWith(requireBiometricForHidden: true);
           }
@@ -2376,8 +2409,9 @@ class SettingsService extends ChangeNotifier {
 
       Map<String, dynamic>? restoredSmartPushMap;
       if (backupData.containsKey('smart_push_settings_v2')) {
-        restoredSmartPushMap =
-            decodeJsonObject(backupData['smart_push_settings_v2']);
+        restoredSmartPushMap = decodeJsonObject(
+          backupData['smart_push_settings_v2'],
+        );
         if (restoredSmartPushMap != null) {
           await _mmkv.setString(
             'smart_push_settings_v2',

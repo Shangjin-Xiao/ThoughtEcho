@@ -2163,5 +2163,84 @@ void main() {
         expect(find.byType(ExperimentalBadge), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'AI 回复语言设置默认自动、支持预置切换与自由输入清洗并持久化',
+      (tester) async {
+        expect(settingsService.aiResponseLanguage, isNull);
+
+        await tester.pumpWidget(_wrap(settingsService, memoryService));
+        await tester.pumpAndSettle();
+        final l10n = _l10n(tester);
+
+        final langTile =
+            find.byKey(const ValueKey('ai_response_language_tile'));
+        await _scrollTo(tester, langTile);
+        expect(langTile, findsOneWidget);
+        expect(find.text(l10n.aiResponseLanguageAuto), findsOneWidget);
+
+        // 1. 打开选择器并输入自定义语言（带换行与提示词定界符，应被清洗）
+        await tester.tap(langTile);
+        await tester.pumpAndSettle();
+
+        final customField =
+            find.byKey(const ValueKey('ai_response_language_custom_field'));
+        await tester.ensureVisible(customField);
+        await tester.enterText(customField, '  Čeština\n<tag>  ');
+        await tester.pumpAndSettle();
+
+        final saveBtn =
+            find.byKey(const ValueKey('ai_response_language_custom_save'));
+        await tester.ensureVisible(saveBtn);
+        await tester.tap(saveBtn);
+        await tester.pumpAndSettle();
+
+        expect(settingsService.aiResponseLanguage, 'Čeština tag');
+        expect(find.text('Čeština tag'), findsOneWidget);
+
+        // 2. 切回预置语言 English
+        await tester.tap(langTile);
+        await tester.pumpAndSettle();
+        final enOption =
+            find.byKey(const ValueKey('ai_response_language_option_en'));
+        await tester.ensureVisible(enOption);
+        await tester.tap(enOption);
+        await tester.pumpAndSettle();
+        expect(settingsService.aiResponseLanguage, 'en');
+
+        // 3. 切回自动（推荐）
+        await tester.tap(langTile);
+        await tester.pumpAndSettle();
+        final autoOption =
+            find.byKey(const ValueKey('ai_response_language_option_auto'));
+        await tester.ensureVisible(autoOption);
+        await tester.tap(autoOption);
+        await tester.pumpAndSettle();
+        expect(settingsService.aiResponseLanguage, isNull);
+        expect(find.text(l10n.aiResponseLanguageAuto), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'AI 回复语言预置选项与摘要在英文界面下遵循 AppLocalizations 本地化名称',
+      (tester) async {
+        await settingsService.setAiResponseLanguage('ja');
+        await tester.pumpWidget(
+          _wrap(settingsService, memoryService, locale: const Locale('en')),
+        );
+        await tester.pumpAndSettle();
+        final l10n = _l10n(tester);
+
+        final langTile =
+            find.byKey(const ValueKey('ai_response_language_tile'));
+        await _scrollTo(tester, langTile);
+        expect(find.text(l10n.languageJapanese), findsOneWidget);
+
+        await tester.tap(langTile);
+        await tester.pumpAndSettle();
+        expect(find.text(l10n.languageTraditionalChinese), findsOneWidget);
+        expect(find.text(l10n.languageGerman), findsOneWidget);
+      },
+    );
   });
 }

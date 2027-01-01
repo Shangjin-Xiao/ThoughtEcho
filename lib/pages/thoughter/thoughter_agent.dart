@@ -1,7 +1,10 @@
 part of '../thoughter_page.dart';
 
 extension _ThoughterAgent on _ThoughterPageState {
-  Future<void> _askAgent(String text) async {
+  Future<void> _askAgent(
+    String text, {
+    ThoughterNoteAction? noteAction,
+  }) async {
     final agentService = _agentService;
     if (agentService == null) {
       _finishLoading();
@@ -412,6 +415,7 @@ extension _ThoughterAgent on _ThoughterPageState {
                     revisionInspection.unavailableReason,
               )
             : null,
+        noteAction: noteAction,
       );
       final resolvedTurnModel =
           (response.modelLabel ?? agentService.lastUsedModelLabel)?.trim();

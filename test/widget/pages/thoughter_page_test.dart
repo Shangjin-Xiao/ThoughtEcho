@@ -407,6 +407,8 @@ class _FakeAIService extends AIService {
   Future<String> generateSessionTitle(
     String firstMessage, {
     AITask task = AITask.sessionTitle,
+    String? boundNoteSnippet,
+    bool preferBoundNoteLanguage = false,
   }) async {
     if (echoFirstMessageAsTitle) {
       return '标题:$firstMessage';
@@ -550,6 +552,7 @@ class _FakeAgentService extends AgentService {
     required String userMessage,
     List<app_chat.ChatMessage>? history,
     AgentNoteContext? noteContext,
+    ThoughterNoteAction? noteAction,
   }) async {
     runCount++;
     stopRequested = false;
@@ -734,6 +737,7 @@ class _ControllableAgentService extends AgentService {
     required String userMessage,
     List<app_chat.ChatMessage>? history,
     AgentNoteContext? noteContext,
+    ThoughterNoteAction? noteAction,
   }) {
     _mockIsRunning = true;
     notifyListeners();

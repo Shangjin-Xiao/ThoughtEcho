@@ -217,20 +217,19 @@ void main() {
       test('language directive - zh', () {
         final prompt = manager.getDailyPromptSystemPromptWithContext(
             languageCode: 'zh', testNow: date);
-        expect(prompt, contains('【语言要求】请使用中文回复。'));
+        expect(prompt, contains('Simplified Chinese (简体中文)'));
       });
 
       test('language directive - en', () {
         final prompt = manager.getDailyPromptSystemPromptWithContext(
             languageCode: 'en', testNow: date);
-        expect(prompt,
-            contains('【Language Requirement】Please respond in English.'));
+        expect(prompt, contains('Respond in English.'));
       });
 
       test('language directive - other', () {
         final prompt = manager.getDailyPromptSystemPromptWithContext(
             languageCode: 'fr', testNow: date);
-        expect(prompt, contains('locale code: fr'));
+        expect(prompt, contains('French (Français)'));
       });
     });
 
@@ -255,7 +254,7 @@ void main() {
         final prompt =
             manager.getReportInsightSystemPrompt('poetic', languageCode: 'zh');
         expect(prompt, contains('风格：文学诗意'));
-        expect(prompt, contains('【语言要求】请使用中文回复。'));
+        expect(prompt, contains('Simplified Chinese (简体中文)'));
         // 摘录不能被当成用户自己的经历，这条约束和笔记里的「署名」标注是一对
         expect(prompt, contains('署名'));
         // 必须强制第二人称「你」，防止模型以第三人称「一位……」悬空开头
@@ -354,6 +353,7 @@ void main() {
           activeDays: 3,
           noteCount: 5,
           totalWordCount: 500,
+          languageCode: 'zh',
           seed: 1,
         );
         // Should use fallback for time, weather, tag

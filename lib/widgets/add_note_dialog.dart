@@ -2335,7 +2335,10 @@ class _AddNoteDialogState extends State<AddNoteDialog>
   /// 必须先保存的原因：Agent 要靠真实笔记 id 才能调用修改笔记的工具。
   /// 之前这里传的是空 id，Agent 收到的 note_id 是占位串，既没法改这条笔记，
   /// 又会把「未保存」当成事实汇报给用户。
-  Future<void> _openAiAssistant(String? initialQuestion) async {
+  Future<void> _openAiAssistant(
+    String? initialQuestion, {
+    ThoughterNoteAction? noteAction,
+  }) async {
     if (_isSaving || _waitingForFetch) return;
     final l10n = AppLocalizations.of(context);
 
@@ -2394,6 +2397,7 @@ class _AddNoteDialogState extends State<AddNoteDialog>
           entrySource: ThoughterEntrySource.note,
           quote: noteForAgent,
           initialQuestion: initialQuestion,
+          initialNoteAction: noteAction,
         ),
       ),
     );

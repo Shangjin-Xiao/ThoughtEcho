@@ -5076,5 +5076,13 @@
   "releaseV420MultiselectLede": "어느 노트든 길게 눌러 다중 선택 모드에 들어가고 태그 편집, 복사, 내보내기, 삭제를 한 번에 수행할 수 있어요.",
   "releaseV420AiRoutingTitle": "작업별 AI 모델 배정",
   "releaseV420AiRoutingLede": "AI 설정에서 기본 배정과 기능별 선택을 전환해 작업에 맞게 주력·경량 모델을 지정할 수 있어요.",
-  "plainTextEditClearsRichFormatWarning": "여기서 본문을 수정하면 기존 서식과 임베드 콘텐츠가 초기화됩니다. 서식을 유지하려면 전체 화면 편집기에서 수정하세요."
+  "plainTextEditClearsRichFormatWarning": "여기서 본문을 수정하면 기존 서식과 임베드 콘텐츠가 초기화됩니다. 서식을 유지하려면 전체 화면 편집기에서 수정하세요.",
+  "aiResponseLanguage": "AI 응답 언어",
+  "aiResponseLanguageAuto": "자동 (추천)",
+  "aiResponseLanguageAutoDesc": "원본 노트나 기기 언어에 자동으로 맞춥니다",
+  "aiResponseLanguageSheetDesc": "오늘의 생각, 주기 인사이트, AI 카드에 주로 적용됩니다. Thoughter 대화는 입력한 언어를 우선 따릅니다.",
+  "aiResponseLanguageCustom": "사용자 지정 언어",
+  "aiResponseLanguageCustomHint": "예: Čeština, Polski, Tiếng Việt",
+  "aiResponseLanguageSaved": "AI 응답 언어를 {language}(으)로 설정했습니다",
+  "aiResponseLanguageSaveFailed": "AI 응답 언어를 저장하지 못했습니다. 다시 시도해 주세요."
 }

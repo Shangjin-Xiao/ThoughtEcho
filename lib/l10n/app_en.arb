@@ -5414,5 +5414,20 @@
   "aiAddModelSameProvider": "Add Model from Same Provider",
   "aiClonedFromProviderHint": "Reusing URL and API key from \"{name}\". Pick a model to save.",
   "aiModelFetchRemoteInvalidPayload": "Invalid model list format returned by provider",
-  "aiCatalogUnsupportedProtocol": "This provider uses a native protocol that is not yet supported by the OpenAI-compatible runtime"
+  "aiCatalogUnsupportedProtocol": "This provider uses a native protocol that is not yet supported by the OpenAI-compatible runtime",
+  "aiResponseLanguage": "AI Response Language",
+  "aiResponseLanguageAuto": "Auto (Recommended)",
+  "aiResponseLanguageAutoDesc": "Matches your original notes or device language automatically",
+  "aiResponseLanguageSheetDesc": "Sets the language for Daily Prompt, Periodic Insights, and AI cards. Thoughter chat still follows what you type.",
+  "aiResponseLanguageCustom": "Custom language",
+  "aiResponseLanguageCustomHint": "e.g. Čeština, Polski, Tiếng Việt",
+  "aiResponseLanguageSaved": "AI response language set to {language}",
+  "@aiResponseLanguageSaved": {
+    "placeholders": {
+      "language": {
+        "type": "String"
+      }
+    }
+  },
+  "aiResponseLanguageSaveFailed": "Failed to save AI response language. Please try again."
 }

@@ -28,6 +28,9 @@ class _FakeSettingsService extends ChangeNotifier implements SettingsService {
   String? get localeCode => 'zh';
 
   @override
+  String? get aiResponseLanguage => null;
+
+  @override
   bool get agentWebAccessEnabled => true;
 
   @override

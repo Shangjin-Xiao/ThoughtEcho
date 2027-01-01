@@ -1,12 +1,14 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show BuildContext;
-import 'dart:io';
 
 // 条件导入：Web平台使用stub实现，其他平台使用gal
 import '../utils/stub_implementations.dart'
     if (dart.library.io) 'package:gal/gal.dart' as gal;
 import '../models/quote_model.dart';
 import '../models/generated_card.dart';
+import '../utils/ai_language_resolver.dart';
 import '../utils/app_logger.dart';
 import '../utils/aptabase_helper.dart';
 import 'ai_service.dart';
@@ -26,26 +28,13 @@ class AICardGenerationService extends ChangeNotifier {
       : _aiStrategy = AiCardGenerationStrategy(aiService, _settingsService),
         _fallbackStrategy = FallbackCardGenerationStrategy();
 
-  /// 获取当前语言代码 (zh, en, ja, fr, etc.)
+  /// 获取本地模板使用的有效 UI 语言代码 (zh, en, ja, fr, etc.)
   String get _currentLanguageCode {
-    final localeCode = _settingsService.localeCode;
-    String lang;
-
-    // 如果未设置则跟随系统
-    if (localeCode == null || localeCode.isEmpty) {
-      if (kIsWeb) {
-        lang = 'zh'; // Web 默认中文
-      } else {
-        // Platform.localeName 格式可能是 'en_US', 'zh_CN'
-        lang = Platform.localeName.split('_')[0].toLowerCase();
-      }
-    } else {
-      lang = localeCode.split('_')[0].toLowerCase();
-    }
-
-    // 简单规范化
-    if (lang == 'zh-hans' || lang == 'zh-hant') return 'zh';
-    return lang;
+    final effective = AILanguageResolver.resolveEffectiveUiLocale(
+      appLocaleCode: _settingsService.localeCode,
+      systemLocalesOverride: PlatformDispatcher.instance.locales,
+    );
+    return effective.languageCode;
   }
 
   /// 为单条笔记生成卡片（AI智能生成 + 模板回退）

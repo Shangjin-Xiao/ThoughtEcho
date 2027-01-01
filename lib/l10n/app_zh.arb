@@ -5354,7 +5354,9 @@
   "releaseV420AiRoutingTitle": "AI 按任务分配模型",
   "releaseV420AiRoutingLede": "在 AI 设置中可切换基础分配或按功能自选，为不同任务分别指定主力与轻量模型。",
   "plainTextEditClearsRichFormatWarning": "修改正文会清除原富文本排版与嵌入内容，建议切换到全屏编辑器修改。",
-  "@plainTextEditClearsRichFormatWarning": {"description": "在快捷纯文本弹窗中修改带富文本格式笔记的正文时显示的轻提示"},
+  "@plainTextEditClearsRichFormatWarning": {
+    "description": "在快捷纯文本弹窗中修改带富文本格式笔记的正文时显示的轻提示"
+  },
   "aiProviderSearchHint": "搜索服务商名称或标识…",
   "aiProviderMoreFromCatalogGroup": "更多服务商（models.dev）",
   "aiProviderCatalogLoading": "正在加载目录服务商…",
@@ -5435,5 +5437,20 @@
     }
   },
   "aiModelFetchRemoteInvalidPayload": "服务商返回的模型列表格式无效",
-  "aiCatalogUnsupportedProtocol": "该服务商仅支持原生协议，暂未接入当前 OpenAI 兼容运行链路"
+  "aiCatalogUnsupportedProtocol": "该服务商仅支持原生协议，暂未接入当前 OpenAI 兼容运行链路",
+  "aiResponseLanguage": "AI 回复语言",
+  "aiResponseLanguageAuto": "自动（推荐）",
+  "aiResponseLanguageAutoDesc": "自动跟随你的原创笔记或系统语言",
+  "aiResponseLanguageSheetDesc": "主要用于今日思考、周期洞察与 AI 卡片；Thoughter 自由对话仍优先跟随你输入的语言。",
+  "aiResponseLanguageCustom": "自定义语言",
+  "aiResponseLanguageCustomHint": "例如：Čeština、捷克语、粤语",
+  "aiResponseLanguageSaved": "AI 回复语言已设为：{language}",
+  "@aiResponseLanguageSaved": {
+    "placeholders": {
+      "language": {
+        "type": "String"
+      }
+    }
+  },
+  "aiResponseLanguageSaveFailed": "保存 AI 回复语言失败，请重试"
 }
