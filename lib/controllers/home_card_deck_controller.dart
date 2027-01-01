@@ -412,23 +412,34 @@ class HomeCardDeckController extends ChangeNotifier {
         return;
       }
 
+      var stateChanged = false;
+      if (_pendingLocationCue != null) {
+        _pendingLocationCue = null;
+        stateChanged = true;
+      }
+
       // 前卡一旦已呈现给用户，后台定位/天气晚到绝不原地覆写前卡，彻底消除冷启动连闪；
       // 仅在尚未展示任何回忆卡时补全，否则新候选保留在候选池供下次手动切换平滑展示。
       if (_activeMemory == null && !_userManuallyCycledMemory) {
         _activeMemory = hydrated;
-        _pendingLocationCue = null;
         _recomputeVisibleSlots();
         _ensureActiveSlotValid();
         if (_activeSlotId == HomeCardSlotId.memory) {
           _recordImpressionIfNeeded(hydrated);
         }
+        stateChanged = true;
+      }
+      if (stateChanged) {
         _notifyIfAlive();
       }
       return;
     }
 
     var cueCleared = false;
-    if (topLocationCandidate == null && _pendingLocationCue != null) {
+    if (_pendingLocationCue != null &&
+        (topLocationCandidate == null ||
+            _pendingLocationCue!.candidate.quote.id !=
+                topLocationCandidate.quote.id)) {
       _pendingLocationCue = null;
       cueCleared = true;
     }

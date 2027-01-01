@@ -1030,5 +1030,95 @@ void main() {
       }
       expect(visitedIds, isNot(contains('pinned-today')));
     });
+
+    test(
+        'onEnvironmentUpdated clears obsolete revisit cue without replacing displayed memory',
+        () async {
+      final store = _FakeMemoryStore()
+        ..put(
+          _quote(
+            id: 'mem-a',
+            date: now.subtract(const Duration(days: 365)),
+            location: 'State X,City X,Alpha District',
+          ),
+        )
+        ..put(
+          _quote(
+            id: 'mem-b',
+            date: now.subtract(const Duration(days: 45)),
+            location: 'State X,City X,Beta District',
+            poiName: 'Beta Park',
+          ),
+        )
+        ..put(
+          _quote(
+            id: 'mem-c',
+            date: now.subtract(const Duration(days: 50)),
+            location: 'State X,City X,Gamma District',
+            poiName: 'Gamma Station',
+          ),
+        );
+      for (var i = 0; i < 18; i++) {
+        store.put(
+          _quote(
+            id: 'bg-geo-$i',
+            date: now.subtract(Duration(days: 70 + i)),
+            location: 'State X,City X,Other $i',
+          ),
+        );
+      }
+
+      final selector = HomeMemorySelector(
+        loadQuotes: store.loadLightweight,
+        loadQuoteById: store.loadById,
+        isQuoteHidden: store.isHidden,
+        nowProvider: () => now,
+        random: Random(7),
+      );
+      final controller = HomeCardDeckController(
+        selector: selector,
+        isMemoryCardEnabled: () => true,
+        isDailyQuoteCardEnabled: () => true,
+        nowProvider: () => now,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      expect(controller.activeMemory?.quote.id, 'mem-a');
+
+      // 1. 切到每日一言后，到达地点 B：收到地点 B 的故地重游提示条
+      controller.selectSlot(HomeCardSlotId.dailyQuote, userInitiated: true);
+      await controller.onEnvironmentUpdated(
+        currentLocation: 'State X,City X,Beta District',
+        currentLatitude: 31.2000,
+        currentLongitude: 121.4000,
+        currentPoiName: 'Beta Park',
+        replaceSnapshot: true,
+      );
+      expect(controller.pendingLocationCue?.candidate.quote.id, 'mem-b');
+
+      // 2. 用户直接切回回忆卡查看记忆 A（未点提示条也未切换回忆）
+      controller.selectSlot(HomeCardSlotId.memory, userInitiated: true);
+      expect(controller.activeMemory?.quote.id, 'mem-a');
+      expect(controller.pendingLocationCue?.candidate.quote.id, 'mem-b');
+
+      // 3. 在回忆卡停留期间到达地点 C：不覆写正在展示的记忆 A，但必须清除已过期的地点 B 提示并通知监听者
+      var notifyCount = 0;
+      controller.addListener(() => notifyCount++);
+      await controller.onEnvironmentUpdated(
+        currentLocation: 'State X,City X,Gamma District',
+        currentLatitude: 31.3000,
+        currentLongitude: 121.5000,
+        currentPoiName: 'Gamma Station',
+        replaceSnapshot: true,
+      );
+      expect(controller.activeMemory?.quote.id, 'mem-a');
+      expect(controller.pendingLocationCue, isNull);
+      expect(notifyCount, greaterThan(0));
+
+      // 4. 再切回每日一言，不应残留过期的地点 B 提示条
+      controller.selectSlot(HomeCardSlotId.dailyQuote, userInitiated: true);
+      expect(controller.pendingLocationCue, isNull);
+    });
   });
 }

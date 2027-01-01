@@ -416,7 +416,9 @@ class _MemoryBodyAndFooter extends StatelessWidget {
         } else if (isRich && richBlocks.isNotEmpty) {
           plainText = '';
         } else {
-          plainText = quote.content.trim();
+          plainText = isRich
+              ? QuoteTextExtractor.extractPlainText(quote).trim()
+              : quote.content.trim();
         }
         final candidateStyles = HomeMemoryCard.adaptiveBodyStyles(
           theme.textTheme,
