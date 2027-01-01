@@ -5285,6 +5285,56 @@
   "thoughterOnboardingDreamingBody": "在合适的时机自动归纳与提炼你的长期画像，让记忆保持精炼、减少冗余。",
   "thoughterOnboardingDreamingNote": "该功能仍处于实验阶段，在长期记忆开启时生效，可按需随时开关。",
   "thoughterOnboardingDreamingRequiresMemory": "需先开启长期记忆后才会生效。",
+  "homeCardsSectionTitle": "首页卡片",
+  "homeCardsSectionSubtitle": "管理首页顶部可滑动切换的卡片",
+  "homeMemoryCardTitle": "往日回忆",
+  "homeMemoryCardDesc": "复用智能推送逻辑，在首页重温去年今日、故地重游等过往记录",
+  "homeDailyQuoteCardTitle": "每日一言",
+  "homeDailyQuoteCardDesc": "展示来自在线或本地的每日一句灵感语录",
+  "homeCardsAtLeastOneRequired": "首页至少需要保留一张卡片开启",
+  "homeMemoryEyebrowYearAgo": "去年今日",
+  "homeMemoryEyebrowYearsAgo": "{years}年前的今天",
+  "@homeMemoryEyebrowYearsAgo": {
+    "placeholders": {
+      "years": {
+        "type": "int"
+      }
+    }
+  },
+  "homeMemoryEyebrowMonthAgo": "往月今日",
+  "homeMemoryEyebrowWeekAgo": "上周今日",
+  "homeMemoryEyebrowRevisitPlace": "故地重游",
+  "homeMemoryEyebrowSameWeather": "同样天气",
+  "homeMemoryEyebrowSameTime": "往日此时",
+  "homeMemoryEyebrowRandom": "往日随记",
+  "homeMemoryEyebrowPushed": "回忆推送",
+  "homeMemoryTapToReadMore": "轻触阅读全文",
+  "homeMemoryMediaCount": "+{count} 媒体",
+  "@homeMemoryMediaCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "homeMemoryRevisitCue": "故地重游 · {place} · 去看看",
+  "@homeMemoryRevisitCue": {
+    "placeholders": {
+      "place": {
+        "type": "String"
+      }
+    }
+  },
+  "homeMemoryRevisitCueGeneric": "故地重游 · 发现往日记录 · 去看看",
+  "homeMemoryActionLocate": "定位到笔记",
+  "homeMemoryActionAskThoughter": "问 Thoughter",
+  "homeMemoryActionCopy": "复制",
+  "homeMemoryActionEdit": "编辑",
+  "homeMemoryActionNext": "换一条",
+  "homeMemoryDismissCue": "关闭提示",
+  "homeCardPrevSemantics": "上一张卡片",
+  "homeCardNextSemantics": "下一张卡片",
+  "homeMemoryFavoriteSemantics": "珍藏回忆",
   "guideNotePageMultiselectTitle": "长按多选批量操作",
   "guideNotePageMultiselectDesc": "长按任意笔记即可进入多选，一次完成批量改标签、复制、删除，或导出（需在设置中选为 PDF 格式）。",
   "guideExploreMapMemoryTitle": "地图足迹回忆",
@@ -5304,5 +5354,86 @@
   "releaseV420AiRoutingTitle": "AI 按任务分配模型",
   "releaseV420AiRoutingLede": "在 AI 设置中可切换基础分配或按功能自选，为不同任务分别指定主力与轻量模型。",
   "plainTextEditClearsRichFormatWarning": "修改正文会清除原富文本排版与嵌入内容，建议切换到全屏编辑器修改。",
-  "@plainTextEditClearsRichFormatWarning": {"description": "在快捷纯文本弹窗中修改带富文本格式笔记的正文时显示的轻提示"}
+  "@plainTextEditClearsRichFormatWarning": {"description": "在快捷纯文本弹窗中修改带富文本格式笔记的正文时显示的轻提示"},
+  "aiProviderSearchHint": "搜索服务商名称或标识…",
+  "aiProviderMoreFromCatalogGroup": "更多服务商（models.dev）",
+  "aiProviderCatalogLoading": "正在加载目录服务商…",
+  "aiProviderCatalogEmpty": "未找到匹配的服务商",
+  "aiProviderCatalogModelCount": "{count} 个模型",
+  "@aiProviderCatalogModelCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiProviderCatalogRefreshTooltip": "刷新目录",
+  "aiProviderSelectedCatalogDesc": "来自 models.dev 目录 · OpenAI 兼容",
+  "aiSelectModelButton": "选择模型",
+  "aiModelPickerTitle": "选择模型",
+  "aiModelSearchHint": "搜索模型名称或 ID…",
+  "aiModelFilterAll": "全部",
+  "aiModelFilterThinking": "思考模型",
+  "aiModelFilterVision": "支持图片",
+  "aiModelFetchRemoteButton": "从服务商获取",
+  "aiModelFetchingRemote": "正在获取服务商可用模型…",
+  "aiModelFetchRemoteFailed": "获取服务商模型失败：{error}",
+  "@aiModelFetchRemoteFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "aiModelFetchRemoteNeedUrl": "请先填写有效的 API 地址",
+  "aiModelFetchRemoteSuccess": "已获取 {count} 个可用模型",
+  "@aiModelFetchRemoteSuccess": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiModelPickerEmpty": "未找到匹配的模型，你也可以直接手动输入模型 ID",
+  "aiModelSourceRemoteBadge": "实时",
+  "aiModelDeprecatedBadge": "已弃用",
+  "aiModelContextBadge": "{tokens} 上下文",
+  "@aiModelContextBadge": {
+    "placeholders": {
+      "tokens": {
+        "type": "String"
+      }
+    }
+  },
+  "aiCapabilityThinkingBadge": "思考",
+  "aiCapabilityVisionBadge": "图片",
+  "aiCapabilityToolsBadge": "工具",
+  "aiThinkingLevelLabel": "思考等级",
+  "aiThinkingLevelHelperAuto": "自动：由程序按任务决定（短洞察对思考模型使用低档）",
+  "aiThinkingLevelHelperNonReasoning": "当前模型未识别为思考模型，可在下方折叠区手动覆写",
+  "aiThinkingLevelAuto": "自动",
+  "aiThinkingLevelOff": "关闭",
+  "aiThinkingLevelLow": "低",
+  "aiThinkingLevelMedium": "中",
+  "aiThinkingLevelHigh": "高",
+  "aiThinkingLevelMax": "极高",
+  "aiCapabilitiesAndAdvancedTitle": "模型能力与高级设置",
+  "aiCapabilityThinkingOverrideTitle": "是否为思考模型",
+  "aiCapabilityThinkingOverrideSubtitle": "手动指定模型是否支持深度思考，覆盖目录与自动识别",
+  "aiCapabilityVisionOverrideTitle": "是否支持图片读取",
+  "aiCapabilityVisionOverrideSubtitle": "标记当前模型是否支持识图，为后续图片读取功能做准备",
+  "aiOverrideAuto": "自动",
+  "aiOverrideSupported": "支持",
+  "aiOverrideUnsupported": "不支持",
+  "aiAddModelSameProvider": "同服务商添加模型",
+  "aiClonedFromProviderHint": "已复用「{name}」的地址与密钥，选择新模型即可保存",
+  "@aiClonedFromProviderHint": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "aiModelFetchRemoteInvalidPayload": "服务商返回的模型列表格式无效",
+  "aiCatalogUnsupportedProtocol": "该服务商仅支持原生协议，暂未接入当前 OpenAI 兼容运行链路"
 }

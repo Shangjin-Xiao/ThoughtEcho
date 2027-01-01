@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/release_highlights.dart';
+import '../models/ai_model_metadata.dart';
 import '../models/ai_settings.dart';
 import '../models/ai_task.dart';
 import '../models/anniversary_participation.dart';
@@ -724,6 +725,71 @@ class SettingsService extends ChangeNotifier {
       'enabled': enabled,
     });
     notifyListeners();
+  }
+
+  // 首页卡片开关（至少保留一张开启）
+  Future<void> _homeCardSettingsWriteChain = Future<void>.value();
+
+  Future<T> _enqueueHomeCardSettingsUpdate<T>(Future<T> Function() action) {
+    final next = _homeCardSettingsWriteChain.then((_) => action());
+    _homeCardSettingsWriteChain = next.then(
+      (_) {},
+      onError: (Object _, StackTrace __) {},
+    );
+    return next;
+  }
+
+  bool get homeMemoryCardEnabled => _appSettings.homeMemoryCardEnabled;
+  bool get homeDailyQuoteCardEnabled => _appSettings.homeDailyQuoteCardEnabled;
+
+  Future<bool> setHomeMemoryCardEnabled(bool enabled) {
+    return _enqueueHomeCardSettingsUpdate(() async {
+      if (!enabled && !_appSettings.homeDailyQuoteCardEnabled) {
+        return false;
+      }
+      final nextSettings =
+          _appSettings.copyWith(homeMemoryCardEnabled: enabled);
+      final saved = await _mmkv.setString(
+        _appSettingsKey,
+        json.encode(nextSettings.toJson()),
+      );
+      if (!saved) {
+        throw StateError('Failed to persist homeMemoryCardEnabled');
+      }
+      _appSettings = nextSettings;
+      AptabaseHelper.trackEvent('feature_used', {
+        'action': 'toggle_setting',
+        'setting': 'home_memory_card',
+        'enabled': enabled,
+      });
+      notifyListeners();
+      return true;
+    });
+  }
+
+  Future<bool> setHomeDailyQuoteCardEnabled(bool enabled) {
+    return _enqueueHomeCardSettingsUpdate(() async {
+      if (!enabled && !_appSettings.homeMemoryCardEnabled) {
+        return false;
+      }
+      final nextSettings =
+          _appSettings.copyWith(homeDailyQuoteCardEnabled: enabled);
+      final saved = await _mmkv.setString(
+        _appSettingsKey,
+        json.encode(nextSettings.toJson()),
+      );
+      if (!saved) {
+        throw StateError('Failed to persist homeDailyQuoteCardEnabled');
+      }
+      _appSettings = nextSettings;
+      AptabaseHelper.trackEvent('feature_used', {
+        'action': 'toggle_setting',
+        'setting': 'home_daily_quote_card',
+        'enabled': enabled,
+      });
+      notifyListeners();
+      return true;
+    });
   }
 
   Future<void> _notifyDailyQuoteSourceChanged() async {
@@ -2041,7 +2107,7 @@ class SettingsService extends ChangeNotifier {
                 restoredProviderKeys[normalizedId] = rawKey;
               }
 
-              // 传递给 MultiAISettings.fromJson 前，对每个 provider 的 apiKey 进行清洗，确保非 String 类型被移除或置为 null
+              // 传递给 MultiAISettings.fromJson 前，对每个 provider 的 apiKey 与扩展能力字段进行类型清洗
               if (itemMap.containsKey('apiKey') &&
                   itemMap['apiKey'] is! String) {
                 itemMap.remove('apiKey');
@@ -2049,6 +2115,33 @@ class SettingsService extends ChangeNotifier {
               if (itemMap.containsKey('api_key') &&
                   itemMap['api_key'] is! String) {
                 itemMap.remove('api_key');
+              }
+              if (itemMap.containsKey('enableThinking') &&
+                  itemMap['enableThinking'] != null &&
+                  itemMap['enableThinking'] is! bool) {
+                itemMap.remove('enableThinking');
+              }
+              if (itemMap.containsKey('thinkingLevel')) {
+                final rawLevel = itemMap['thinkingLevel'];
+                if (rawLevel is! String ||
+                    AIThinkingLevel.tryParse(rawLevel) == null) {
+                  itemMap.remove('thinkingLevel');
+                }
+              }
+              if (itemMap.containsKey('supportsThinkingOverride') &&
+                  itemMap['supportsThinkingOverride'] != null &&
+                  itemMap['supportsThinkingOverride'] is! bool) {
+                itemMap.remove('supportsThinkingOverride');
+              }
+              if (itemMap.containsKey('supportsVisionOverride') &&
+                  itemMap['supportsVisionOverride'] != null &&
+                  itemMap['supportsVisionOverride'] is! bool) {
+                itemMap.remove('supportsVisionOverride');
+              }
+              if (itemMap.containsKey('requiresApiKey') &&
+                  itemMap['requiresApiKey'] != null &&
+                  itemMap['requiresApiKey'] is! bool) {
+                itemMap.remove('requiresApiKey');
               }
 
               normalizedProviders.add(itemMap);

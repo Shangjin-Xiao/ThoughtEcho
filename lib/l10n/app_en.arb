@@ -5300,6 +5300,56 @@
   "thoughterOnboardingDreamingBody": "Automatically refines and distills your long-term profile at appropriate moments to keep memory concise and relevant.",
   "thoughterOnboardingDreamingNote": "This feature is still experimental and runs when Long-Term Memory is enabled. Toggle it anytime as you prefer.",
   "thoughterOnboardingDreamingRequiresMemory": "Requires Long-Term Memory to be enabled first.",
+  "homeCardsSectionTitle": "Home Cards",
+  "homeCardsSectionSubtitle": "Choose which cards appear in the home swipe deck",
+  "homeMemoryCardTitle": "Past Memories",
+  "homeMemoryCardDesc": "Revisit On This Day, past places, and memories right on Home",
+  "homeDailyQuoteCardTitle": "Daily Quote",
+  "homeDailyQuoteCardDesc": "Show a daily quote from online providers or local notes",
+  "homeCardsAtLeastOneRequired": "At least one home card must remain enabled",
+  "homeMemoryEyebrowYearAgo": "On This Day",
+  "homeMemoryEyebrowYearsAgo": "{years} Years Ago Today",
+  "@homeMemoryEyebrowYearsAgo": {
+    "placeholders": {
+      "years": {
+        "type": "int"
+      }
+    }
+  },
+  "homeMemoryEyebrowMonthAgo": "Monthly Throwback",
+  "homeMemoryEyebrowWeekAgo": "A Week Ago",
+  "homeMemoryEyebrowRevisitPlace": "Revisit Place",
+  "homeMemoryEyebrowSameWeather": "Same Weather",
+  "homeMemoryEyebrowSameTime": "This Time Before",
+  "homeMemoryEyebrowRandom": "Past Note",
+  "homeMemoryEyebrowPushed": "Memory Push",
+  "homeMemoryTapToReadMore": "Tap to read full note",
+  "homeMemoryMediaCount": "+{count} more",
+  "@homeMemoryMediaCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "homeMemoryRevisitCue": "Revisit · {place} · View",
+  "@homeMemoryRevisitCue": {
+    "placeholders": {
+      "place": {
+        "type": "String"
+      }
+    }
+  },
+  "homeMemoryRevisitCueGeneric": "Revisit Place · Memory found · View",
+  "homeMemoryActionLocate": "View in Notes",
+  "homeMemoryActionAskThoughter": "Ask Thoughter",
+  "homeMemoryActionCopy": "Copy",
+  "homeMemoryActionEdit": "Edit",
+  "homeMemoryActionNext": "Next Memory",
+  "homeMemoryDismissCue": "Dismiss cue",
+  "homeCardPrevSemantics": "Previous card",
+  "homeCardNextSemantics": "Next card",
+  "homeMemoryFavoriteSemantics": "Favorite memory",
   "guideNotePageMultiselectTitle": "Long-Press Multi-Select",
   "guideNotePageMultiselectDesc": "Long-press any note to select multiple items—batch edit tags, copy, delete, or export PDF (when export format is PDF).",
   "guideExploreMapMemoryTitle": "Map Memories",
@@ -5318,5 +5368,51 @@
   "releaseV420MultiselectLede": "Long-press any note to enter unified selection mode and batch edit tags, copy, export, or delete.",
   "releaseV420AiRoutingTitle": "Per-Task AI Model Routing",
   "releaseV420AiRoutingLede": "Switch between tiered and per-task routing in AI Settings to pair primary and lightweight models by task.",
-  "plainTextEditClearsRichFormatWarning": "Editing the text here will clear existing rich-text formatting and embeds. Switch to the full-screen editor to preserve them."
+  "plainTextEditClearsRichFormatWarning": "Editing the text here will clear existing rich-text formatting and embeds. Switch to the full-screen editor to preserve them.",
+  "aiProviderSearchHint": "Search provider name or ID...",
+  "aiProviderMoreFromCatalogGroup": "More Providers (models.dev)",
+  "aiProviderCatalogLoading": "Loading provider catalog...",
+  "aiProviderCatalogEmpty": "No matching providers found",
+  "aiProviderCatalogModelCount": "{count} models",
+  "aiProviderCatalogRefreshTooltip": "Refresh catalog",
+  "aiProviderSelectedCatalogDesc": "From models.dev catalog · OpenAI compatible",
+  "aiSelectModelButton": "Choose Model",
+  "aiModelPickerTitle": "Choose Model",
+  "aiModelSearchHint": "Search model name or ID...",
+  "aiModelFilterAll": "All",
+  "aiModelFilterThinking": "Reasoning",
+  "aiModelFilterVision": "Vision",
+  "aiModelFetchRemoteButton": "Fetch from Provider",
+  "aiModelFetchingRemote": "Fetching available models from provider...",
+  "aiModelFetchRemoteFailed": "Failed to fetch provider models: {error}",
+  "aiModelFetchRemoteNeedUrl": "Please enter a valid API URL first",
+  "aiModelFetchRemoteSuccess": "Fetched {count} available models",
+  "aiModelPickerEmpty": "No matching models found. You can also enter a model ID manually.",
+  "aiModelSourceRemoteBadge": "Live",
+  "aiModelDeprecatedBadge": "Deprecated",
+  "aiModelContextBadge": "{tokens} ctx",
+  "aiCapabilityThinkingBadge": "Reasoning",
+  "aiCapabilityVisionBadge": "Vision",
+  "aiCapabilityToolsBadge": "Tools",
+  "aiThinkingLevelLabel": "Thinking Level",
+  "aiThinkingLevelHelperAuto": "Auto: chosen by task (low thinking for short insights on reasoning models)",
+  "aiThinkingLevelHelperNonReasoning": "Not detected as a reasoning model. Override below if needed.",
+  "aiThinkingLevelAuto": "Auto",
+  "aiThinkingLevelOff": "Off",
+  "aiThinkingLevelLow": "Low",
+  "aiThinkingLevelMedium": "Medium",
+  "aiThinkingLevelHigh": "High",
+  "aiThinkingLevelMax": "Max",
+  "aiCapabilitiesAndAdvancedTitle": "Model Capabilities & Advanced",
+  "aiCapabilityThinkingOverrideTitle": "Reasoning Model",
+  "aiCapabilityThinkingOverrideSubtitle": "Override catalog and automatic reasoning detection",
+  "aiCapabilityVisionOverrideTitle": "Image Input (Vision)",
+  "aiCapabilityVisionOverrideSubtitle": "Mark whether this model supports images for upcoming vision features",
+  "aiOverrideAuto": "Auto",
+  "aiOverrideSupported": "Yes",
+  "aiOverrideUnsupported": "No",
+  "aiAddModelSameProvider": "Add Model from Same Provider",
+  "aiClonedFromProviderHint": "Reusing URL and API key from \"{name}\". Pick a model to save.",
+  "aiModelFetchRemoteInvalidPayload": "Invalid model list format returned by provider",
+  "aiCatalogUnsupportedProtocol": "This provider uses a native protocol that is not yet supported by the OpenAI-compatible runtime"
 }

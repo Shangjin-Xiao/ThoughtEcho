@@ -64,6 +64,7 @@ class _CapturingOpenAIStreamService extends OpenAIStreamService {
     required List<openai.ChatMessage> messages,
     double? temperature,
     int? maxTokens,
+    AITask? task,
   }) {
     calls.add(
       _CapturedOpenAICall(
@@ -82,6 +83,8 @@ class _CapturingOpenAIStreamService extends OpenAIStreamService {
     double? temperature,
     int? maxTokens,
     bool? enableThinking,
+    AITask? task,
+    AIThinkingLevel? thinkingLevel,
     void Function(String thinkingContent)? onThinking,
   }) {
     calls.add(
@@ -102,6 +105,9 @@ class _CapturingOpenAIStreamService extends OpenAIStreamService {
     double? temperature,
     int? maxTokens,
     bool? enableThinking,
+    AITask? task,
+    AIThinkingLevel? thinkingLevel,
+    bool isConnectionTest = false,
     Duration? timeout,
   }) async {
     calls.add(

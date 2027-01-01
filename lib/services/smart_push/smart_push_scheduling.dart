@@ -739,6 +739,27 @@ extension SmartPushScheduling on SmartPushService {
     if (dueRegularEntries.isNotEmpty) {
       final addedNoteIds = <String>[];
       DateTime? latestPushTime = _settings.lastPushTime;
+      final dueNoteIds = dueRegularEntries
+          .where((e) =>
+              e.noteId != null &&
+              e.noteId!.isNotEmpty &&
+              e.contentType != 'dailyQuote')
+          .map((e) => e.noteId!)
+          .toSet();
+      Map<String, List<String>> deliveredTagsByNoteId =
+          const <String, List<String>>{};
+      if (dueNoteIds.isNotEmpty) {
+        try {
+          deliveredTagsByNoteId =
+              await _databaseService.getTagIdsByQuoteIds(dueNoteIds);
+        } catch (e, stack) {
+          AppLogger.w(
+            '批量加载已送达推送笔记标签失败',
+            error: e,
+            stackTrace: stack,
+          );
+        }
+      }
 
       for (final entry in dueRegularEntries) {
         if (!await _isAccountingContextStillValid(
@@ -764,6 +785,21 @@ extension SmartPushScheduling on SmartPushService {
             entry.contentType ?? 'pastNote',
             notificationId: entry.id,
             sentAt: deliveredAt,
+          );
+        }
+
+        final deliveredNoteId = entry.noteId;
+        if (deliveredNoteId != null &&
+            deliveredNoteId.isNotEmpty &&
+            entry.contentType != 'dailyQuote') {
+          final deliveredTags =
+              deliveredTagsByNoteId[deliveredNoteId] ?? const <String>[];
+          await _interactionLedger.recordPushSent(
+            noteId: deliveredNoteId,
+            contentType: entry.contentType ?? 'pastNote',
+            tagIds: deliveredTags,
+            at: deliveredAt,
+            deliveryToken: '${entry.id}:${entry.epochMs}',
           );
         }
 
@@ -2346,11 +2382,19 @@ extension SmartPushScheduling on SmartPushService {
             .toList();
       }
 
+      final ledgerSnapshot = _interactionLedger.snapshot();
+      final currentPos = _locationService.currentPosition;
+      final currentPoiName = _locationService.currentPoiName;
+      final plannedRecentTags = <String>{};
+      final plannedRecentSources = <String>{};
+      final plannedRecentTypes = <String>[];
+
       Future<_PushContent?> selectCandidateForDate(
         tz.TZDateTime scheduledDate,
         Set<String> assignedIds,
-        Set<String> sameDayExcludedIds,
-      ) async {
+        Set<String> sameDayExcludedIds, {
+        double? minGateScore,
+      }) async {
         final dayKey = scheduledDate.toIso8601String().substring(0, 10);
         if (_settings.pushMode == PushMode.dailyQuote) {
           final resolved = await resolveDailyQuoteForDate(
@@ -2391,6 +2435,45 @@ extension SmartPushScheduling on SmartPushService {
             }
           }
           return null;
+        }
+
+        if (isSmartMode) {
+          final engineRanked =
+              MemoryRecommendationEngine.selectSmartPushCandidates(
+            notes: allNotes,
+            now: scheduledDate,
+            currentLocation: currentLocation,
+            currentLatitude: currentPos?.latitude,
+            currentLongitude: currentPos?.longitude,
+            currentPoiName: currentPoiName,
+            currentWeather: currentWeather,
+            filterSettings: _settings,
+            contentTypeScores: contentTypeScores,
+            ledgerSnapshot: ledgerSnapshot,
+            strictExcludedIds: sameDayExcludedIds,
+            recentlyPushedIds: assignedIds,
+            plannedRecentTags: plannedRecentTags,
+            plannedRecentSources: plannedRecentSources,
+            plannedRecentTypes: plannedRecentTypes,
+            minGateScore: minGateScore,
+            random: _random,
+            limit: 4,
+          );
+          if (engineRanked.isNotEmpty) {
+            final chosen = engineRanked.first;
+            final note = chosen.quote;
+            return _PushContent(
+              title: _buildTitleForScoredCandidate(chosen, scheduledDate),
+              body: _buildNotificationBody(note),
+              noteId: note.id,
+              sourceNoteId: note.id,
+              contentType: chosen.contentTypeKey,
+              priority: chosen.gateScore,
+            );
+          }
+          if (minGateScore != null && minGateScore > 0) {
+            return null;
+          }
         }
 
         var candidates = candidateIndex.buildTypedCandidates(
@@ -2561,10 +2644,17 @@ extension SmartPushScheduling on SmartPushService {
 
         final sameDayExcludedIds =
             sameDayAssignedIds[dayKey] ?? const <String>{};
+        final slotMinGateScore = (isSmartMode &&
+                smartProfile != null &&
+                dayCount > 0 &&
+                smartProfile.extraQualityFloor > 0)
+            ? smartProfile.extraQualityFloor
+            : null;
         final candidateContent = await selectCandidateForDate(
           rawSlot.date,
           assignedIds,
           sameDayExcludedIds,
+          minGateScore: slotMinGateScore,
         );
 
         final id = SmartPushService.deterministicPreScheduledNotificationId(
@@ -2601,6 +2691,27 @@ extension SmartPushScheduling on SmartPushService {
         if (noteId != null && noteId.isNotEmpty) {
           assignedIds.add(noteId);
           sameDayAssignedIds.putIfAbsent(dayKey, () => <String>{}).add(noteId);
+          final plannedNote = notesById[noteId];
+          if (plannedNote != null) {
+            plannedRecentTags
+              ..clear()
+              ..addAll(plannedNote.tagIds.where((t) => t.isNotEmpty));
+            final work = plannedNote.sourceWork?.trim();
+            if (work != null && work.isNotEmpty) {
+              final author = plannedNote.sourceAuthor?.trim() ?? '';
+              plannedRecentSources.add('$author::$work');
+              if (plannedRecentSources.length > 4) {
+                plannedRecentSources.remove(plannedRecentSources.first);
+              }
+            }
+          }
+        }
+        final plannedType = candidateContent?.contentType;
+        if (plannedType != null && plannedType.isNotEmpty) {
+          plannedRecentTypes.add(plannedType);
+          if (plannedRecentTypes.length > 3) {
+            plannedRecentTypes.removeAt(0);
+          }
         }
 
         if (isSmartMode) {

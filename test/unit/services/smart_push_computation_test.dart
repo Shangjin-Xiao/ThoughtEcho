@@ -578,8 +578,8 @@ void main() {
       );
 
       expect(result.yearAgoQuotes.map((n) => n.id), equals(['year-1']));
-      expect(result.monthAgoQuotes.map((n) => n.id),
-          containsAll(['year-1', 'month-1']));
+      // monthAgoToday 统一排除同月跨年周年笔记（year-1 为去年 3 月 13 日，不应混入往月今日）
+      expect(result.monthAgoQuotes.map((n) => n.id), equals(['month-1']));
       expect(result.weekAgoQuotes.map((n) => n.id), equals(['week-1']));
       expect(result.sameTimeQuotes.map((n) => n.id), contains('time-1'));
       expect(
@@ -591,5 +591,113 @@ void main() {
           result.sameWeatherQuotes.map((n) => n.id), equals(['weather-rain']));
       expect(result.selectedSameWeather?.id, equals('weather-rain'));
     });
+
+    test(
+      'fixes canonical weather matching for drizzle/thunderstorm/snow_grains and cross-midnight sameTimeOfDay',
+      () {
+        expect(weatherMatches('drizzle', 'drizzle'), isTrue);
+        expect(weatherMatches('drizzle', 'rain'), isTrue);
+        expect(weatherMatches('thunderstorm', 'rain_shower'), isTrue);
+        expect(weatherMatches('thunderstorm_heavy', 'thunderstorm'), isTrue);
+        expect(weatherMatches('snow_grains', 'snow'), isTrue);
+        expect(weatherMatches('partly_cloudy', 'cloudy'), isTrue);
+        expect(weatherMatches('drizzle', 'clear'), isFalse);
+
+        final midnightNow = DateTime(2026, 3, 13, 0, 10);
+        final lateNightNote = _quote(
+          id: 'late-night-2350',
+          date: DateTime(2026, 2, 10, 23, 50),
+        );
+        final earlyMorningNote = _quote(
+          id: 'early-0025',
+          date: DateTime(2026, 2, 11, 0, 25),
+        );
+        final farNote = _quote(
+          id: 'far-1200',
+          date: DateTime(2026, 2, 12, 12, 0),
+        );
+
+        final matched = filterSameTimeOfDay(
+          [lateNightNote, earlyMorningNote, farNote],
+          midnightNow,
+        );
+        expect(
+          matched.map((q) => q.id).toList(),
+          equals(['late-night-2350', 'early-0025']),
+        );
+
+        final index = SmartPushCandidateIndex(
+          notes: [lateNightNote, earlyMorningNote, farNote],
+        );
+        expect(
+          index.sameTimeOfDay(midnightNow).map((q) => q.id).toList(),
+          equals(['late-night-2350', 'early-0025']),
+        );
+      },
+    );
+
+    test(
+      'buildTypedCandidates caps sameLocation priority at 50 for small DB even when note is old',
+      () {
+        final oldRare = _quote(
+          id: 'old-rare-small-db',
+          date: now.subtract(const Duration(days: 60)),
+          location: '中国,示例省,示例市,远行区',
+        );
+        final smallDbNotes = <Quote>[
+          oldRare,
+          for (var i = 0; i < 10; i++)
+            _quote(
+              id: 'home-small-$i',
+              date: now.subtract(Duration(days: 20 + i)),
+              location: '中国,示例省,示例市,常驻区',
+            ),
+        ];
+
+        final typed = buildTypedCandidates(
+          notes: smallDbNotes,
+          now: now,
+          enabledPastNoteTypes: const {PastNoteType.sameLocation},
+          recentPushedIds: const {},
+          random: Random(9),
+          currentLocation: '中国,示例省,示例市,远行区',
+        );
+        expect(typed, hasLength(1));
+        expect(typed.single.note.id, 'old-rare-small-db');
+        expect(typed.single.priority, lessThanOrEqualTo(50));
+      },
+    );
+
+    test(
+      'buildTypedCandidates caps sameLocation priority at 50 for recent notes even in large DB',
+      () {
+        final recentRare = _quote(
+          id: 'recent-rare-large-db',
+          date: now.subtract(const Duration(days: 5)),
+          location: '中国,示例省,示例市,远行区',
+        );
+        final largeDbNotes = <Quote>[
+          recentRare,
+          for (var i = 0; i < 25; i++)
+            _quote(
+              id: 'home-large-$i',
+              date: now.subtract(Duration(days: 20 + i)),
+              location: '中国,示例省,示例市,常驻区',
+            ),
+        ];
+
+        final typed = buildTypedCandidates(
+          notes: largeDbNotes,
+          now: now,
+          enabledPastNoteTypes: const {PastNoteType.sameLocation},
+          recentPushedIds: const {},
+          random: Random(9),
+          currentLocation: '中国,示例省,示例市,远行区',
+        );
+        expect(typed, hasLength(1));
+        expect(typed.single.note.id, 'recent-rare-large-db');
+        expect(typed.single.priority, lessThanOrEqualTo(50));
+      },
+    );
   });
 }

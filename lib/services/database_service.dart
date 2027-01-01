@@ -312,6 +312,11 @@ abstract class _DatabaseServiceBase extends ChangeNotifier {
     bool includeDeleted = false,
   });
 
+  /// 批量查询多条笔记关联的标签 ID 映射（避免循环内逐条查询）。
+  Future<Map<String, List<String>>> getTagIdsByQuoteIds(
+    Iterable<String> quoteIds,
+  );
+
   /// 地图回忆页要用的坐标点，只取 marker 需要的四列，支持视口 Bounding Box 过滤和分页。
   Future<List<QuoteMapPoint>> getQuotesWithCoordinates({
     double? minLatitude,

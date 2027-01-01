@@ -605,5 +605,26 @@ void main() {
         'https://gateway.example/v1/messages',
       );
     });
+
+    test('isLocalOllama excludes ollama.com cloud and matches IPv6 :11434', () {
+      const cloudWithOllamaId = AIProviderSettings(
+        id: 'ollama',
+        name: 'Ollama Cloud',
+        apiUrl: 'https://ollama.com/v1',
+        model: 'deepseek-r1',
+        providerSlug: 'ollama',
+      );
+      expect(cloudWithOllamaId.isLocalOllama, isFalse);
+      expect(cloudWithOllamaId.openAIDialect, OpenAIDialect.standard);
+
+      const localIpv6 = AIProviderSettings(
+        id: 'custom_local',
+        name: 'Local IPv6 Ollama',
+        apiUrl: 'http://[::1]:11434/v1',
+        model: 'qwen3:8b',
+      );
+      expect(localIpv6.isLocalOllama, isTrue);
+      expect(localIpv6.openAIDialect, OpenAIDialect.ollamaLocal);
+    });
   });
 }

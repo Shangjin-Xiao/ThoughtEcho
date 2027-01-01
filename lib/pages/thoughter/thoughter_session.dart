@@ -1,5 +1,36 @@
 part of '../thoughter_page.dart';
 
+/// 解析 Thoughter 思考开关状态（供会话初始化、设置联动与回归测试共用）。
+@visibleForTesting
+bool resolveThoughterThinkingFlag(AIProviderSettings? provider) {
+  if (provider == null) return false;
+  final level = provider.effectiveThinkingLevel;
+  if (level == AIThinkingLevel.off) return false;
+  if (level.isExplicit) return true;
+  return provider.supportsThinking;
+}
+
+/// 将 Thoughter 思考开关切换应用到服务商配置，保留显式档位并兼容旧版未收录自定义模型覆写。
+@visibleForTesting
+AIProviderSettings applyThoughterThinkingToggle(
+  AIProviderSettings provider,
+  bool enabled,
+) {
+  return provider.copyWith(
+    enableThinking: enabled,
+    thinkingLevel: enabled
+        ? (provider.thinkingLevel == null ||
+                provider.thinkingLevel == AIThinkingLevel.auto ||
+                provider.thinkingLevel == AIThinkingLevel.off
+            ? (provider.modelMetadata?.reasoning == false &&
+                    provider.supportsThinkingOverride != true
+                ? AIThinkingLevel.auto
+                : null)
+            : provider.thinkingLevel)
+        : AIThinkingLevel.off,
+  );
+}
+
 extension _ThoughterSession on _ThoughterPageState {
   void _initStateImpl() {
     _currentMode = _entryConfig.defaultMode;
@@ -197,11 +228,10 @@ extension _ThoughterSession on _ThoughterPageState {
         _currentMode = restoredMode;
       }
 
-      // 按 Thoughter 专属任务路由配置初始化：优先使用用户开关，其次自动推断
+      // 按 Thoughter 专属任务路由配置初始化：优先使用用户思考等级/开关，其次自动推断
       final agentProvider =
           _settingsService.multiAISettings.resolveProviderForTask(AITask.agent);
-      _enableThinking = agentProvider?.enableThinking ??
-          (agentProvider?.supportsThinking ?? false);
+      _enableThinking = _resolveProviderThinkingFlag(agentProvider);
 
       if (widget.session != null) {
         await _loadSession(widget.session!.id);
@@ -245,12 +275,14 @@ extension _ThoughterSession on _ThoughterPageState {
     return _entryConfig.resolveRestoredMode(restored);
   }
 
+  bool _resolveProviderThinkingFlag(AIProviderSettings? provider) =>
+      resolveThoughterThinkingFlag(provider);
+
   void _onSettingsServiceChanged() {
     if (!mounted || !_settingsReady || _isDisposed) return;
     final agentProvider =
         _settingsService.multiAISettings.resolveProviderForTask(AITask.agent);
-    final nextThinking = agentProvider?.enableThinking ??
-        (agentProvider?.supportsThinking ?? false);
+    final nextThinking = _resolveProviderThinkingFlag(agentProvider);
     _setState(() {
       _enableThinking = nextThinking;
     });
@@ -273,7 +305,7 @@ extension _ThoughterSession on _ThoughterPageState {
     final updatedProviders = multiSettings.providers
         .map(
           (provider) => provider.id == agentProvider.id
-              ? provider.copyWith(enableThinking: enabled)
+              ? applyThoughterThinkingToggle(provider, enabled)
               : provider,
         )
         .toList(growable: false);

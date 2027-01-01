@@ -11,6 +11,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
 
 import '../gen_l10n/app_localizations.dart';
+import '../models/ai_model_metadata.dart';
+import '../models/ai_provider_settings.dart';
 import '../models/ai_task.dart';
 import '../models/thoughter_entry.dart';
 import '../models/ai_insight_workflow_options.dart';

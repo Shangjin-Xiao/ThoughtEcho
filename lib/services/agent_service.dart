@@ -8,9 +8,12 @@ import 'package:openai_dart/openai_dart.dart' as openai;
 
 import '../constants/ai_provider_presets.dart';
 import '../models/agent_memory.dart';
+import '../models/ai_message_content.dart';
+import '../models/ai_model_metadata.dart';
 import '../models/ai_provider_settings.dart';
 import '../models/ai_task.dart';
 import '../models/chat_message.dart' as app_chat;
+import '../models/multi_ai_settings.dart';
 import '../models/note_proposal_artifact.dart';
 import '../utils/agent_stream_accumulator.dart';
 import '../utils/ai_endpoint_security.dart';
@@ -22,6 +25,7 @@ import 'agent_memory_service.dart';
 import 'agent_tool.dart';
 import 'agent_tools/ask_user_tool.dart';
 import 'agent_tools/truncating_agent_tool.dart';
+import 'ai_request_compiler.dart';
 import 'api_key_manager.dart';
 import 'openai_stream_service.dart';
 import 'settings_service.dart';
@@ -910,9 +914,7 @@ class AgentService extends ChangeNotifier {
       );
     }
 
-    final preset = AIProviderPresets.bySlugOrId(provider.providerSlug) ??
-        AIProviderPresets.matchApiUrl(provider.apiUrl);
-    final requiresApiKey = preset?.requiresApiKey ?? true;
+    final requiresApiKey = MultiAISettings.providerRequiresApiKey(provider);
 
     final apiKey = await (_apiKeyResolver?.call(provider.id) ??
         _apiKeyManager.getProviderApiKey(provider.id));
@@ -924,6 +926,49 @@ class AgentService extends ChangeNotifier {
     }
 
     return provider.copyWith(apiKey: apiKey.trim().isEmpty ? '' : apiKey);
+  }
+
+  ({
+    openai.ChatCompletionCreateRequest request,
+    Map<String, dynamic>? customRequestBody,
+    bool useCustomBody,
+  }) _compileAgentChatRequest({
+    required AIProviderSettings provider,
+    required String model,
+    required List<openai.ChatMessage> messages,
+    required List<openai.Tool> tools,
+    required double temperature,
+    required int maxTokens,
+  }) {
+    final request = openai.ChatCompletionCreateRequest(
+      model: model,
+      messages: messages,
+      tools: tools.isEmpty ? null : tools,
+      toolChoice: tools.isEmpty ? openai.ToolChoice.none() : null,
+      parallelToolCalls: true,
+      temperature: temperature,
+      maxTokens: maxTokens,
+      reasoningEffort: _reasoningEffortFor(provider),
+      openRouterReasoning: AIRequestCompiler.toOpenRouterReasoning(
+        provider: provider,
+        resolvedLevel: AIRequestCompiler.resolveThinkingLevel(
+          provider: provider,
+          task: AITask.agent,
+        ),
+        isExplicitRequest: provider.effectiveThinkingLevel.isExplicit,
+      ),
+    );
+    final body = request.toJson();
+    final useCustomBody = OpenAIStreamService.applyProviderThinkingParams(
+      body,
+      provider: provider,
+      task: AITask.agent,
+    );
+    return (
+      request: request,
+      customRequestBody: useCustomBody ? body : null,
+      useCustomBody: useCustomBody,
+    );
   }
 
   Future<openai.ChatCompletion> _requestCompletion({
@@ -970,9 +1015,17 @@ class AgentService extends ChangeNotifier {
       for (var attempt = 0; attempt < 2; attempt++) {
         await _paceGeminiRequestIfNeeded(currentProvider);
 
-        final client = openai.OpenAIClient(
-          config: _buildOpenAIConfig(currentProvider),
+        final config = _buildOpenAIConfig(currentProvider);
+        final compiled = _compileAgentChatRequest(
+          provider: currentProvider,
+          model: currentModel,
+          messages: messages,
+          tools: tools,
+          temperature: temperature,
+          maxTokens: maxTokens,
         );
+        final client =
+            compiled.useCustomBody ? null : openai.OpenAIClient(config: config);
 
         try {
           if (runId != null) {
@@ -980,17 +1033,13 @@ class AgentService extends ChangeNotifier {
             onModelSelected?.call(label);
             _emitEvent(AgentModelSelectedEvent(label), runId: runId);
           }
-          return await client.chat.completions.create(
-            openai.ChatCompletionCreateRequest(
-              model: currentModel,
-              messages: messages,
-              tools: tools.isEmpty ? null : tools,
-              toolChoice: tools.isEmpty ? openai.ToolChoice.none() : null,
-              parallelToolCalls: true,
-              temperature: temperature,
-              maxTokens: maxTokens,
-            ),
-          );
+          if (compiled.useCustomBody && compiled.customRequestBody != null) {
+            return await OpenAIStreamService().chatCompletionWithCustomBody(
+              config: config,
+              requestBody: compiled.customRequestBody!,
+            );
+          }
+          return await client!.chat.completions.create(compiled.request);
         } catch (e) {
           lastError = e;
           final errorStr = e.toString().toLowerCase();
@@ -1019,7 +1068,7 @@ class AgentService extends ChangeNotifier {
           // 非瞬态错误（如 400/401 等致命错误）立即向上抛出，绝不遍历后续 fallback 模型进行慢速重试
           rethrow;
         } finally {
-          client.close();
+          client?.close();
         }
       }
     }
@@ -1107,15 +1156,23 @@ class AgentService extends ChangeNotifier {
           await _paceGeminiRequestIfNeeded(currentProvider);
         }
 
-        final useGeminiThinkingBody = _streamRequester == null &&
-            currentProvider.isGemini &&
-            OpenAIStreamService.resolveThinkingEnabled(
-              provider: currentProvider,
-            );
-        final client = _streamRequester == null && !useGeminiThinkingBody
+        final compiled = _streamRequester == null
+            ? _compileAgentChatRequest(
+                provider: currentProvider,
+                model: currentModel,
+                messages: messages,
+                tools: tools,
+                temperature: temperature,
+                maxTokens: maxTokens,
+              )
+            : null;
+        final request = compiled?.request;
+        final customRequestBody = compiled?.customRequestBody;
+        final useCustomDialectBody = compiled?.useCustomBody ?? false;
+        final client = _streamRequester == null && !useCustomDialectBody
             ? openai.OpenAIClient(config: _buildOpenAIConfig(currentProvider))
             : null;
-        final customHttpClient = useGeminiThinkingBody ? http.Client() : null;
+        final customHttpClient = useCustomDialectBody ? http.Client() : null;
         _activeStreamClient = client;
         _activeStreamHttpClient = customHttpClient;
         final accumulator = AgentChatStreamAccumulator();
@@ -1139,48 +1196,30 @@ class AgentService extends ChangeNotifier {
               temperature: temperature,
               maxTokens: maxTokens,
             );
-          } else {
-            final request = openai.ChatCompletionCreateRequest(
-              model: currentModel,
-              messages: messages,
-              tools: tools.isEmpty ? null : tools,
-              toolChoice: tools.isEmpty ? openai.ToolChoice.none() : null,
-              parallelToolCalls: true,
-              temperature: temperature,
-              maxTokens: maxTokens,
-              reasoningEffort: _reasoningEffortFor(currentProvider),
+          } else if (useCustomDialectBody && customRequestBody != null) {
+            final customController = StreamController<openai.ChatStreamEvent>();
+            stream = customController.stream;
+            unawaited(
+              OpenAIStreamService()
+                  .streamWithCustomBody(
+                config: _buildOpenAIConfig(currentProvider),
+                requestBody: customRequestBody,
+                controller: customController,
+                httpClient: customHttpClient,
+              )
+                  .then((_) async {
+                if (!customController.isClosed) {
+                  await customController.close();
+                }
+              }).catchError((Object e, StackTrace st) async {
+                if (!customController.isClosed) {
+                  customController.addError(e, st);
+                  await customController.close();
+                }
+              }),
             );
-            if (useGeminiThinkingBody) {
-              final requestBody = request.toJson();
-              OpenAIStreamService.applyProviderThinkingParams(
-                requestBody,
-                provider: currentProvider,
-              );
-              final customController =
-                  StreamController<openai.ChatStreamEvent>();
-              stream = customController.stream;
-              unawaited(
-                OpenAIStreamService()
-                    .streamWithCustomBody(
-                  config: _buildOpenAIConfig(currentProvider),
-                  requestBody: requestBody,
-                  controller: customController,
-                  httpClient: customHttpClient,
-                )
-                    .then((_) async {
-                  if (!customController.isClosed) {
-                    await customController.close();
-                  }
-                }).catchError((Object e, StackTrace st) async {
-                  if (!customController.isClosed) {
-                    customController.addError(e, st);
-                    await customController.close();
-                  }
-                }),
-              );
-            } else {
-              stream = client!.chat.completions.createStream(request);
-            }
+          } else {
+            stream = client!.chat.completions.createStream(request!);
           }
 
           if (!_shouldContinue(runId)) {
@@ -2230,7 +2269,11 @@ $untrustedDataRule
       messages.fold<int>(
         0,
         (total, message) =>
-            total + estimateTokens(jsonEncode(message.toJson())),
+            total +
+            estimateOpenAIMessageTokens(
+              message,
+              estimateTextTokens: estimateTokens,
+            ),
       );
 
   /// 计算当前 provider 对应的上下文裁剪 token 预算。
@@ -2335,23 +2378,17 @@ $untrustedDataRule
   /// [AIProviderSettings.supportsThinking] 收窄；用户在 provider 上写死
   /// `enableThinking` 时以用户的为准。
   openai.ReasoningEffort? _reasoningEffortFor(AIProviderSettings provider) {
-    final thinking = provider.enableThinking ?? provider.supportsThinking;
-    if (!thinking || _alreadyEmitsReasoning(provider.model)) {
+    if (provider.openAIDialect != OpenAIDialect.standard) {
       return null;
     }
-    return openai.ReasoningEffort.medium;
-  }
-
-  /// 默认就返回思考内容、不需要我们额外要的模型。
-  ///
-  /// 名单靠实测维护，宁可漏也不要错：漏了只是多花一点 token，错了用户就看不到
-  /// 思考过程。opencode 也是这么干的（`transform.ts` 里把 `kimi-k2-thinking`
-  /// 从 DashScope 的 `enable_thinking` 名单里排除，理由一模一样）。
-  static bool _alreadyEmitsReasoning(String model) {
-    final m = model.toLowerCase();
-    return m.contains('gpt-oss') ||
-        m.contains('minimax') ||
-        m.contains('kimi-k2-thinking');
+    final resolved = AIRequestCompiler.resolveThinkingLevel(
+      provider: provider,
+      task: AITask.agent,
+    );
+    return AIRequestCompiler.toOpenAIDartReasoningEffortFor(
+      provider,
+      resolved,
+    );
   }
 
   AgentFailureType _failureTypeFor(Object error) {

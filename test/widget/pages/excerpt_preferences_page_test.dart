@@ -148,6 +148,35 @@ class _TestSettingsService extends ChangeNotifier implements SettingsService {
   @override
   Future<void> setAICardGenerationEnabled(bool enabled) async {}
 
+  bool _homeMemoryCardEnabled = true;
+  bool _homeDailyQuoteCardEnabled = true;
+
+  @override
+  bool get homeMemoryCardEnabled => _homeMemoryCardEnabled;
+
+  @override
+  bool get homeDailyQuoteCardEnabled => _homeDailyQuoteCardEnabled;
+
+  @override
+  Future<bool> setHomeMemoryCardEnabled(bool enabled) async {
+    if (!enabled && !_homeDailyQuoteCardEnabled) {
+      return false;
+    }
+    _homeMemoryCardEnabled = enabled;
+    notifyListeners();
+    return true;
+  }
+
+  @override
+  Future<bool> setHomeDailyQuoteCardEnabled(bool enabled) async {
+    if (!enabled && !_homeMemoryCardEnabled) {
+      return false;
+    }
+    _homeDailyQuoteCardEnabled = enabled;
+    notifyListeners();
+    return true;
+  }
+
   @override
   bool get requireBiometricForHidden => _requireBiometricForHidden;
 
