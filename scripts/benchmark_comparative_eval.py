@@ -13,19 +13,13 @@ ThoughtEcho Thoughter AI 记忆系统全景深度对比评测引擎 (Comparative
 import os
 import sys
 import json
-import time
-import re
-import urllib.request
-import urllib.error
 from datetime import datetime
 
 # 导入基础数据集与工具
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from benchmark_100_notes import (
     generate_100_realistic_notes,
-    optimized_classify_attribution,
     infer_aliases_from_notes,
-    load_env,
     ResilientGeminiClient,
     PREFERRED_MODELS,
     BASE_URL,
