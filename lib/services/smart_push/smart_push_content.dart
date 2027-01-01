@@ -13,7 +13,7 @@ extension SmartPushContentSelection on SmartPushService {
   /// 笔记优先原则：智能推送的核心目标是推送用户自己的笔记，
   /// 每日一言仅作为完全无笔记时的最终兜底。
   Future<_SmartSelectResult> _smartSelectContent() async {
-    final now = DateTime.now();
+    final now = _now();
 
     // 使用 warning 级别确保后台 Isolate 中也能持久化到日志数据库
     AppLogger.w('智能选择：开始查询数据库...');
@@ -312,7 +312,7 @@ extension SmartPushContentSelection on SmartPushService {
 
   /// 生成推送标题
   String _generateTitle(Quote note) {
-    final now = DateTime.now();
+    final now = _now();
     final noteDate = note.tryParsedDate;
 
     if (noteDate != null) {

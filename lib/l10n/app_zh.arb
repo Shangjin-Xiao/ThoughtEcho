@@ -5383,5 +5383,7 @@
         "type": "String"
       }
     }
-  }
+  },
+  "aiModelFetchRemoteInvalidPayload": "服务商返回的模型列表格式无效",
+  "aiCatalogUnsupportedProtocol": "该服务商仅支持原生协议，暂未接入当前 OpenAI 兼容运行链路"
 }

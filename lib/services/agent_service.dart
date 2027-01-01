@@ -928,6 +928,49 @@ class AgentService extends ChangeNotifier {
     return provider.copyWith(apiKey: apiKey.trim().isEmpty ? '' : apiKey);
   }
 
+  ({
+    openai.ChatCompletionCreateRequest request,
+    Map<String, dynamic>? customRequestBody,
+    bool useCustomBody,
+  }) _compileAgentChatRequest({
+    required AIProviderSettings provider,
+    required String model,
+    required List<openai.ChatMessage> messages,
+    required List<openai.Tool> tools,
+    required double temperature,
+    required int maxTokens,
+  }) {
+    final request = openai.ChatCompletionCreateRequest(
+      model: model,
+      messages: messages,
+      tools: tools.isEmpty ? null : tools,
+      toolChoice: tools.isEmpty ? openai.ToolChoice.none() : null,
+      parallelToolCalls: true,
+      temperature: temperature,
+      maxTokens: maxTokens,
+      reasoningEffort: _reasoningEffortFor(provider),
+      openRouterReasoning: AIRequestCompiler.toOpenRouterReasoning(
+        provider: provider,
+        resolvedLevel: AIRequestCompiler.resolveThinkingLevel(
+          provider: provider,
+          task: AITask.agent,
+        ),
+        isExplicitRequest: provider.effectiveThinkingLevel.isExplicit,
+      ),
+    );
+    final body = request.toJson();
+    final useCustomBody = OpenAIStreamService.applyProviderThinkingParams(
+      body,
+      provider: provider,
+      task: AITask.agent,
+    );
+    return (
+      request: request,
+      customRequestBody: useCustomBody ? body : null,
+      useCustomBody: useCustomBody,
+    );
+  }
+
   Future<openai.ChatCompletion> _requestCompletion({
     required AIProviderSettings provider,
     required List<openai.ChatMessage> messages,
@@ -973,33 +1016,16 @@ class AgentService extends ChangeNotifier {
         await _paceGeminiRequestIfNeeded(currentProvider);
 
         final config = _buildOpenAIConfig(currentProvider);
-        final request = openai.ChatCompletionCreateRequest(
+        final compiled = _compileAgentChatRequest(
+          provider: currentProvider,
           model: currentModel,
           messages: messages,
-          tools: tools.isEmpty ? null : tools,
-          toolChoice: tools.isEmpty ? openai.ToolChoice.none() : null,
-          parallelToolCalls: true,
+          tools: tools,
           temperature: temperature,
           maxTokens: maxTokens,
-          reasoningEffort: _reasoningEffortFor(currentProvider),
-          openRouterReasoning: AIRequestCompiler.toOpenRouterReasoning(
-            provider: currentProvider,
-            resolvedLevel: AIRequestCompiler.resolveThinkingLevel(
-              provider: currentProvider,
-              task: AITask.agent,
-            ),
-            isExplicitRequest:
-                currentProvider.effectiveThinkingLevel.isExplicit,
-          ),
-        );
-        final body = request.toJson();
-        final useCustomBody = OpenAIStreamService.applyProviderThinkingParams(
-          body,
-          provider: currentProvider,
-          task: AITask.agent,
         );
         final client =
-            useCustomBody ? null : openai.OpenAIClient(config: config);
+            compiled.useCustomBody ? null : openai.OpenAIClient(config: config);
 
         try {
           if (runId != null) {
@@ -1007,13 +1033,13 @@ class AgentService extends ChangeNotifier {
             onModelSelected?.call(label);
             _emitEvent(AgentModelSelectedEvent(label), runId: runId);
           }
-          if (useCustomBody) {
+          if (compiled.useCustomBody && compiled.customRequestBody != null) {
             return await OpenAIStreamService().chatCompletionWithCustomBody(
               config: config,
-              requestBody: body,
+              requestBody: compiled.customRequestBody!,
             );
           }
-          return await client!.chat.completions.create(request);
+          return await client!.chat.completions.create(compiled.request);
         } catch (e) {
           lastError = e;
           final errorStr = e.toString().toLowerCase();
@@ -1130,42 +1156,19 @@ class AgentService extends ChangeNotifier {
           await _paceGeminiRequestIfNeeded(currentProvider);
         }
 
-        final request = _streamRequester == null
-            ? openai.ChatCompletionCreateRequest(
+        final compiled = _streamRequester == null
+            ? _compileAgentChatRequest(
+                provider: currentProvider,
                 model: currentModel,
                 messages: messages,
-                tools: tools.isEmpty ? null : tools,
-                toolChoice: tools.isEmpty ? openai.ToolChoice.none() : null,
-                parallelToolCalls: true,
+                tools: tools,
                 temperature: temperature,
                 maxTokens: maxTokens,
-                reasoningEffort: _reasoningEffortFor(currentProvider),
-                openRouterReasoning: AIRequestCompiler.toOpenRouterReasoning(
-                  provider: currentProvider,
-                  resolvedLevel: AIRequestCompiler.resolveThinkingLevel(
-                    provider: currentProvider,
-                    task: AITask.agent,
-                  ),
-                  isExplicitRequest:
-                      currentProvider.effectiveThinkingLevel.isExplicit,
-                ),
               )
             : null;
-        final Map<String, dynamic>? customRequestBody;
-        final bool useCustomDialectBody;
-        if (request != null) {
-          final body = request.toJson();
-          useCustomDialectBody =
-              OpenAIStreamService.applyProviderThinkingParams(
-            body,
-            provider: currentProvider,
-            task: AITask.agent,
-          );
-          customRequestBody = useCustomDialectBody ? body : null;
-        } else {
-          useCustomDialectBody = false;
-          customRequestBody = null;
-        }
+        final request = compiled?.request;
+        final customRequestBody = compiled?.customRequestBody;
+        final useCustomDialectBody = compiled?.useCustomBody ?? false;
         final client = _streamRequester == null && !useCustomDialectBody
             ? openai.OpenAIClient(config: _buildOpenAIConfig(currentProvider))
             : null;

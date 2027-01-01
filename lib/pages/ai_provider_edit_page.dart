@@ -108,6 +108,7 @@ class _AIProviderEditPageState extends State<AIProviderEditPage> {
   /// 进入页面时安全存储里已有的 Key，用来判断保存时到底动没动过密钥。
   String _storedApiKey = '';
   bool _obscureApiKey = true;
+  bool _isLoadingApiKey = false;
   bool _isTesting = false;
   bool _isSaving = false;
 
@@ -130,11 +131,13 @@ class _AIProviderEditPageState extends State<AIProviderEditPage> {
       _supportsVisionOverride = provider.supportsVisionOverride;
       _initPresetFromProvider(provider);
       _clampThinkingLevelToAvailable();
+      _isLoadingApiKey = true;
       _loadStoredApiKey(provider.id, isClone: false);
     } else if (cloneSource != null) {
       _apiUrlController.text = cloneSource.apiUrl;
       _hostOverrideController.text = cloneSource.hostOverride ?? '';
       _initPresetFromProvider(cloneSource);
+      _isLoadingApiKey = true;
       _loadStoredApiKey(cloneSource.id, isClone: true);
     } else {
       _preset = widget.initialPreset;
@@ -309,6 +312,10 @@ class _AIProviderEditPageState extends State<AIProviderEditPage> {
     AICatalogProviderShard? shard,
   ) {
     final l10n = AppLocalizations.of(context);
+    if (shard != null && !shard.protocol.isSupportedRuntime) {
+      AppSnackBar.error(context, l10n.aiCatalogUnsupportedProtocol);
+      return;
+    }
     final previousName = _preset?.nameOf(l10n) ?? _catalogProviderName;
     final nameIsUntouched = !_nameEditedByUser ||
         _nameController.text.trim().isEmpty ||
@@ -380,13 +387,23 @@ class _AIProviderEditPageState extends State<AIProviderEditPage> {
     String providerId, {
     required bool isClone,
   }) async {
-    final apiKey = await APIKeyManager().getProviderApiKey(providerId);
-    if (!mounted) return;
-    setState(() {
-      // 复用模式属于新建配置：保存时必须将密钥写入新 providerId，所以 _storedApiKey 保持空串
-      _storedApiKey = isClone ? '' : apiKey;
-      _apiKeyController.text = apiKey;
-    });
+    try {
+      final apiKey = await APIKeyManager().getProviderApiKey(providerId);
+      if (!mounted) return;
+      setState(() {
+        // 复用模式属于新建配置：保存时必须将密钥写入新 providerId，所以 _storedApiKey 保持空串
+        _storedApiKey = isClone ? '' : apiKey;
+        if (_apiKeyController.text.isEmpty) {
+          _apiKeyController.text = apiKey;
+        }
+        _isLoadingApiKey = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingApiKey = false;
+      });
+    }
   }
 
   // --- 校验 ---
@@ -933,7 +950,7 @@ class _AIProviderEditPageState extends State<AIProviderEditPage> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
-    final busy = _isSaving || _isTesting;
+    final busy = _isSaving || _isTesting || _isLoadingApiKey;
     final draft = _buildDraftProvider();
 
     return Scaffold(

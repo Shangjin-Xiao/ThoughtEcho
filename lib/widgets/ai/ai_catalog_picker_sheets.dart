@@ -51,6 +51,7 @@ class _AIProviderCatalogPickerSheetState
       const <AICatalogProviderEntry>[];
   bool _loadingCatalog = true;
   bool _selectingShard = false;
+  String? _selectionError;
   String _query = '';
 
   @override
@@ -82,9 +83,20 @@ class _AIProviderCatalogPickerSheetState
 
   Future<void> _selectCatalogProvider(AICatalogProviderEntry entry) async {
     if (_selectingShard) return;
-    setState(() => _selectingShard = true);
+    setState(() {
+      _selectingShard = true;
+      _selectionError = null;
+    });
     final shard = await _catalogService.loadProviderShard(entry.id);
     if (!mounted) return;
+    if (shard != null && !shard.protocol.isSupportedRuntime) {
+      final l10n = AppLocalizations.of(context);
+      setState(() {
+        _selectingShard = false;
+        _selectionError = l10n.aiCatalogUnsupportedProtocol;
+      });
+      return;
+    }
     setState(() => _selectingShard = false);
     Navigator.of(context).pop(
       AIProviderPickerSelection.catalog(
@@ -189,6 +201,28 @@ class _AIProviderCatalogPickerSheetState
                 ),
               ),
               if (_selectingShard) const LinearProgressIndicator(minHeight: 2),
+              if (_selectionError != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.error_outline,
+                        size: 16,
+                        color: theme.colorScheme.error,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _selectionError!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.error,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               Expanded(
                 child: ListView(
                   controller: scrollController,
@@ -440,8 +474,10 @@ class _AIModelCatalogPickerSheetState extends State<AIModelCatalogPickerSheet> {
       return switch (error.kind) {
         AICatalogFetchErrorKind.insecureUrl => l10n.invalidUrl,
         AICatalogFetchErrorKind.httpStatus => 'HTTP ${error.statusCode ?? 0}',
-        AICatalogFetchErrorKind.apiError => error.detail ?? error.toString(),
-        AICatalogFetchErrorKind.invalidPayload => error.toString(),
+        AICatalogFetchErrorKind.apiError =>
+          error.detail ?? l10n.operationFailedSimple,
+        AICatalogFetchErrorKind.invalidPayload =>
+          l10n.aiModelFetchRemoteInvalidPayload,
       };
     }
     return AIConnectionTester.formatError(error, l10n);

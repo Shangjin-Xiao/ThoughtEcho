@@ -50,16 +50,22 @@ class AIRequestCompiler {
     }
 
     if (isConnectionTest) {
-      return provider.isAlwaysOnThinkingModel
-          ? AIThinkingLevel.low
-          : AIThinkingLevel.off;
+      return _clampLevelForModel(
+        provider,
+        provider.isAlwaysOnThinkingModel
+            ? AIThinkingLevel.low
+            : AIThinkingLevel.off,
+      );
     }
 
     // 极短后台工具任务（标题生成 / 后台记忆整理）：可关则关，常驻思考模型压低至 low
     if (task == AITask.sessionTitle || task == AITask.dreaming) {
-      return provider.isAlwaysOnThinkingModel
-          ? AIThinkingLevel.low
-          : AIThinkingLevel.off;
+      return _clampLevelForModel(
+        provider,
+        provider.isAlwaysOnThinkingModel
+            ? AIThinkingLevel.low
+            : AIThinkingLevel.off,
+      );
     }
 
     if (explicitLevel != null && explicitLevel != AIThinkingLevel.auto) {
@@ -75,7 +81,7 @@ class AIRequestCompiler {
           configured != AIThinkingLevel.off) {
         return _clampLevelForModel(provider, configured);
       }
-      return AIThinkingLevel.high;
+      return _clampLevelForModel(provider, AIThinkingLevel.high);
     }
 
     final configured = provider.effectiveThinkingLevel;
@@ -88,7 +94,7 @@ class AIRequestCompiler {
     if (task == AITask.dailyInsight ||
         task == AITask.periodicInsight ||
         task == AITask.cardGeneration) {
-      return AIThinkingLevel.low;
+      return _clampLevelForModel(provider, AIThinkingLevel.low);
     }
 
     // 2. 主对话 / Agent：默认已吐推理的模型不额外注参；需要显式唤醒的模型（如 Gemma 4、
@@ -96,36 +102,59 @@ class AIRequestCompiler {
     if (alreadyEmitsReasoningByDefault(provider.model)) {
       return null;
     }
-    return AIThinkingLevel.medium;
+    return _clampLevelForModel(provider, AIThinkingLevel.medium);
   }
 
-  /// 将不支持的档位安全收敛到模型允许范围（尤其是绝不给常驻思考模型发 `off`）。
+  /// 将不支持的档位安全收敛到模型允许范围（绝不给常驻思考模型发 `off`，
+  /// 且在目录仅声明子集档位时回退到最近可用档位；无可选项时返回 `null` 省略参数）。
   static AIThinkingLevel? _clampLevelForModel(
     AIProviderSettings provider,
     AIThinkingLevel desired,
   ) {
-    if (desired == AIThinkingLevel.off && provider.isAlwaysOnThinkingModel) {
-      return null;
-    }
     final available = provider.availableThinkingLevels;
+    if (desired == AIThinkingLevel.off) {
+      if (provider.isAlwaysOnThinkingModel ||
+          !available.contains(AIThinkingLevel.off)) {
+        return null;
+      }
+      return AIThinkingLevel.off;
+    }
     if (available.contains(desired)) {
       return desired;
     }
-    if (desired == AIThinkingLevel.max) {
-      if (available.contains(AIThinkingLevel.high)) return AIThinkingLevel.high;
-      if (available.contains(AIThinkingLevel.medium)) {
-        return AIThinkingLevel.medium;
+    final fallbackOrder = switch (desired) {
+      AIThinkingLevel.low => const <AIThinkingLevel>[
+          AIThinkingLevel.medium,
+          AIThinkingLevel.high,
+          AIThinkingLevel.max,
+        ],
+      AIThinkingLevel.medium => const <AIThinkingLevel>[
+          AIThinkingLevel.high,
+          AIThinkingLevel.low,
+          AIThinkingLevel.max,
+        ],
+      AIThinkingLevel.high => const <AIThinkingLevel>[
+          AIThinkingLevel.max,
+          AIThinkingLevel.medium,
+          AIThinkingLevel.low,
+        ],
+      AIThinkingLevel.max => const <AIThinkingLevel>[
+          AIThinkingLevel.high,
+          AIThinkingLevel.medium,
+          AIThinkingLevel.low,
+        ],
+      AIThinkingLevel.auto || AIThinkingLevel.off => const <AIThinkingLevel>[],
+    };
+    for (final candidate in fallbackOrder) {
+      if (available.contains(candidate)) {
+        return candidate;
       }
-      if (available.contains(AIThinkingLevel.low)) return AIThinkingLevel.low;
     }
-    if (desired == AIThinkingLevel.medium) {
-      if (available.contains(AIThinkingLevel.high)) return AIThinkingLevel.high;
-      if (available.contains(AIThinkingLevel.low)) return AIThinkingLevel.low;
-    }
-    return desired;
+    return null;
   }
 
-  /// 计算最终线协议 `effort` 字符串（无目录声明时 `max` 安全回退为 `'high'`，仅当目录声明支持 `'max'`/`'xhigh'` 才下发）。
+  /// 计算最终线协议 `effort` 字符串（无目录声明时 `max` 安全回退为 `'high'`，仅当目录声明支持 `'max'`/`'xhigh'` 才下发；
+  /// 若目录显式声明了非空 effort 列表且均不匹配则返回 `null` 由调用方省略）。
   static String? resolveWireEffort(
     AIProviderSettings provider,
     AIThinkingLevel? resolvedLevel,
@@ -133,8 +162,11 @@ class AIRequestCompiler {
     if (resolvedLevel == null || resolvedLevel == AIThinkingLevel.auto) {
       return null;
     }
-    return provider.modelMetadata?.resolveEffortWireValue(resolvedLevel) ??
-        _defaultEffortWire(resolvedLevel);
+    final metadata = provider.modelMetadata;
+    if (metadata != null && metadata.reasoningEfforts.isNotEmpty) {
+      return metadata.resolveEffortWireValue(resolvedLevel);
+    }
+    return _defaultEffortWire(resolvedLevel);
   }
 
   /// 转为 `openai_dart` 原生支持的 `ReasoningEffort`（严格使用与 [applyDialectParams] 一致的 wire 值）。
@@ -185,7 +217,8 @@ class AIRequestCompiler {
         exclude: true,
       );
     }
-    final wire = resolveWireEffort(provider, resolvedLevel) ?? 'medium';
+    final wire = resolveWireEffort(provider, resolvedLevel);
+    if (wire == null) return null;
     return openai.OpenRouterReasoning(
       effort: wire,
       exclude: false,
@@ -241,7 +274,7 @@ class AIRequestCompiler {
       return needsCustomBody;
     }
 
-    final wireEffort = resolveWireEffort(provider, resolvedLevel) ?? 'medium';
+    final wireEffort = resolveWireEffort(provider, resolvedLevel);
 
     switch (dialect) {
       case OpenAIDialect.ollamaLocal:
@@ -251,7 +284,9 @@ class AIRequestCompiler {
           needsCustomBody = true;
         } else {
           requestBody['think'] = true;
-          if (isExplicitRequest || provider.effectiveThinkingLevel.isExplicit) {
+          if (wireEffort != null &&
+              (isExplicitRequest ||
+                  provider.effectiveThinkingLevel.isExplicit)) {
             requestBody['reasoning_effort'] = wireEffort;
           }
           needsCustomBody = true;
@@ -266,14 +301,16 @@ class AIRequestCompiler {
           }
         } else {
           _injectGeminiIncludeThoughts(requestBody);
-          if (isExplicitRequest ||
-              provider.effectiveThinkingLevel.isExplicit ||
-              resolvedLevel == AIThinkingLevel.low) {
+          if (wireEffort != null &&
+              (isExplicitRequest ||
+                  provider.effectiveThinkingLevel.isExplicit ||
+                  resolvedLevel == AIThinkingLevel.low)) {
             requestBody['reasoning_effort'] = wireEffort;
           }
           needsCustomBody = true;
         }
       case OpenAIDialect.deepseek:
+      case OpenAIDialect.zhipuGlm:
         if (resolvedLevel == AIThinkingLevel.off) {
           if (!provider.isAlwaysOnThinkingModel) {
             requestBody['thinking'] = const <String, dynamic>{
@@ -283,7 +320,8 @@ class AIRequestCompiler {
           }
         } else {
           requestBody['thinking'] = const <String, dynamic>{'type': 'enabled'};
-          if (provider.modelMetadata?.reasoningEfforts.isNotEmpty ?? false) {
+          if (wireEffort != null &&
+              (provider.modelMetadata?.reasoningEfforts.isNotEmpty ?? false)) {
             requestBody['reasoning_effort'] = wireEffort;
           }
           needsCustomBody = true;
@@ -299,21 +337,6 @@ class AIRequestCompiler {
           }
           needsCustomBody = true;
         }
-      case OpenAIDialect.zhipuGlm:
-        if (resolvedLevel == AIThinkingLevel.off) {
-          if (!provider.isAlwaysOnThinkingModel) {
-            requestBody['thinking'] = const <String, dynamic>{
-              'type': 'disabled',
-            };
-            needsCustomBody = true;
-          }
-        } else {
-          requestBody['thinking'] = const <String, dynamic>{'type': 'enabled'};
-          if (provider.modelMetadata?.reasoningEfforts.isNotEmpty ?? false) {
-            requestBody['reasoning_effort'] = wireEffort;
-          }
-          needsCustomBody = true;
-        }
       case OpenAIDialect.openRouter:
         final Map<String, dynamic>? desiredReasoning;
         if (resolvedLevel == AIThinkingLevel.off) {
@@ -321,9 +344,10 @@ class AIRequestCompiler {
             'effort': 'none',
             'exclude': true,
           };
-        } else if (isExplicitRequest ||
-            provider.effectiveThinkingLevel.isExplicit ||
-            resolvedLevel == AIThinkingLevel.low) {
+        } else if (wireEffort != null &&
+            (isExplicitRequest ||
+                provider.effectiveThinkingLevel.isExplicit ||
+                resolvedLevel == AIThinkingLevel.low)) {
           desiredReasoning = <String, dynamic>{
             'effort': wireEffort,
             'exclude': false,
@@ -354,7 +378,7 @@ class AIRequestCompiler {
           } else if (requestBody.remove('reasoning_effort') != null) {
             needsCustomBody = true;
           }
-        } else {
+        } else if (wireEffort != null) {
           final previous = requestBody['reasoning_effort'];
           requestBody['reasoning_effort'] = wireEffort;
           if (previous != wireEffort ||
@@ -363,6 +387,8 @@ class AIRequestCompiler {
                   wireEffort != 'high')) {
             needsCustomBody = true;
           }
+        } else if (requestBody.remove('reasoning_effort') != null) {
+          needsCustomBody = true;
         }
     }
 

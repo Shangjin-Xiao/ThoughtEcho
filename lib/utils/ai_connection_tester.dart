@@ -57,8 +57,9 @@ class AIConnectionTester {
     // 超时交给 client 自己：`Future.timeout` 只让等待方提前返回，底层请求会继续
     // 跑到底，`chatCompletion` 里的 `client.close()` 也要等它跑完才执行——用户
     // 连点几次「测试连接」就会攒下一批在飞的连接。
-    final testMaxTokens =
-        provider.supportsThinking ? _thinkingTestMaxTokens : _testMaxTokens;
+    final testMaxTokens = provider.isAlwaysOnThinkingModel
+        ? _thinkingTestMaxTokens
+        : _testMaxTokens;
     return await OpenAIStreamService().chatCompletion(
       provider: provider,
       messages: [

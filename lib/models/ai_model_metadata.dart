@@ -279,18 +279,21 @@ class AIModelMetadata {
   }
 
   /// 将统一的 [AIThinkingLevel] 映射为模型支持的最精确线协议 `effort` 字符串。
+  ///
+  /// 若模型显式声明了非空的 [reasoningEfforts] 列表但均不匹配目标档位，返回 `null`
+  /// 由调用方省略参数，避免下发不受支持的 effort 触发 HTTP 400。
   String? resolveEffortWireValue(AIThinkingLevel level) {
     if (level == AIThinkingLevel.auto) return null;
     final lowerEfforts =
         reasoningEfforts.map((e) => e.trim().toLowerCase()).toList();
-    String pick(List<String> preferred, String fallback) {
+    String? pick(List<String> preferred, String fallback) {
       if (lowerEfforts.isEmpty) return fallback;
       for (final candidate in preferred) {
         if (lowerEfforts.contains(candidate)) {
           return candidate;
         }
       }
-      return fallback;
+      return null;
     }
 
     switch (level) {

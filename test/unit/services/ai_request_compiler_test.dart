@@ -1145,5 +1145,81 @@ void main() {
       ];
       expect(AgentService.pruneMessages(messages), isFalse);
     });
+
+    test(
+        'clamps auto, connection test, and explicit levels when catalog only declares high or xhigh',
+        () {
+      const highOnlyProvider = AIProviderSettings(
+        id: 'p_high_only',
+        name: 'High Only',
+        apiUrl: 'https://api.relay.example/v1',
+        model: 'custom-reasoner',
+        modelMetadata: AIModelMetadata(
+          reasoning: true,
+          reasoningEfforts: ['high'],
+          reasoningToggle: false,
+        ),
+      );
+
+      expect(
+        AIRequestCompiler.resolveThinkingLevel(
+          provider: highOnlyProvider,
+          task: AITask.dailyInsight,
+        ),
+        AIThinkingLevel.high,
+      );
+      expect(
+        AIRequestCompiler.resolveThinkingLevel(
+          provider: highOnlyProvider,
+          isConnectionTest: true,
+        ),
+        AIThinkingLevel.high,
+      );
+      expect(
+        AIRequestCompiler.resolveThinkingLevel(
+          provider: highOnlyProvider,
+          explicitLevel: AIThinkingLevel.low,
+        ),
+        AIThinkingLevel.high,
+      );
+      expect(
+        AIRequestCompiler.resolveThinkingLevel(
+          provider: highOnlyProvider,
+          explicitLevel: AIThinkingLevel.off,
+        ),
+        isNull,
+      );
+
+      const xhighOnlyProvider = AIProviderSettings(
+        id: 'p_xhigh_only',
+        name: 'XHigh Only',
+        apiUrl: 'https://api.relay.example/v1',
+        model: 'custom-xhigh-reasoner',
+        modelMetadata: AIModelMetadata(
+          reasoning: true,
+          reasoningEfforts: ['xhigh'],
+          reasoningToggle: false,
+        ),
+      );
+      final resolved = AIRequestCompiler.resolveThinkingLevel(
+        provider: xhighOnlyProvider,
+        task: AITask.periodicInsight,
+      );
+      expect(resolved, AIThinkingLevel.max);
+      expect(
+        AIRequestCompiler.resolveWireEffort(xhighOnlyProvider, resolved),
+        'xhigh',
+      );
+      final body = <String, dynamic>{'model': 'custom-xhigh-reasoner'};
+      expect(
+        AIRequestCompiler.applyDialectParams(
+          body,
+          provider: xhighOnlyProvider,
+          resolvedLevel: resolved,
+        ),
+        isTrue,
+      );
+      expect(body['reasoning_effort'], 'xhigh');
+    });
   });
 }

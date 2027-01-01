@@ -2,11 +2,13 @@ import 'package:flutter/foundation.dart';
 import 'package:openai_dart/openai_dart.dart' as openai;
 import '../models/quote_model.dart';
 import '../models/chat_message.dart';
+import '../models/ai_model_metadata.dart';
 import '../models/ai_provider_settings.dart';
 import '../models/ai_task.dart';
 import '../models/multi_ai_settings.dart';
 import '../models/weather_data.dart' show WeatherCodeMapper;
 import '../services/agent_memory_service.dart';
+import '../services/ai_request_compiler.dart';
 import '../services/settings_service.dart' show SettingsService;
 import '../services/api_key_manager.dart';
 import '../services/openai_stream_service.dart';
@@ -375,12 +377,24 @@ class AIService extends ChangeNotifier {
           profileBlock: profileBlock,
         );
 
+        final resolvedThinkingLevel = AIRequestCompiler.resolveThinkingLevel(
+          provider: provider,
+          task: task,
+          legacyEnableThinking: enableThinking,
+        );
+        final effectiveMaxTokens = maxTokens != null
+            ? (resolvedThinkingLevel != null &&
+                    resolvedThinkingLevel != AIThinkingLevel.off &&
+                    maxTokens < 1024
+                ? 1024
+                : maxTokens)
+            : (provider.maxTokens > 0 ? provider.maxTokens : null);
+
         await for (final chunk in _openAIStreamService.streamChatWithThinking(
           provider: provider,
           messages: messages,
           temperature: temperature ?? provider.temperature,
-          maxTokens:
-              maxTokens ?? (provider.maxTokens > 0 ? provider.maxTokens : null),
+          maxTokens: effectiveMaxTokens,
           enableThinking: enableThinking,
           task: task,
           onThinking: onThinking,

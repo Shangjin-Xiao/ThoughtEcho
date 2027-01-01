@@ -572,7 +572,7 @@ class AIModelCatalogService {
           modelsDevModelId: modelId,
           reasoning: probe.supportsThinking,
           supportsVision: probe.supportsVision,
-          toolCall: true,
+          toolCall: null,
         ),
         isSuggested: true,
       );

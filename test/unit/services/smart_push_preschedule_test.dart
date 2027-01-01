@@ -1947,6 +1947,7 @@ void main() {
         DistributionConfig.debugChannelOverride = DistributionChannel.standard;
         exactAlarmPermitted = true;
         final wallNow = DateTime.now();
+        currentNow = wallNow;
         databaseService.notes = [
           Quote(
             id: 'dddd4444-4444-4444-4444-444444444444',

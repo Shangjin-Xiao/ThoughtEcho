@@ -644,20 +644,45 @@ class OpenAIStreamService extends ChangeNotifier {
     }
     headers.addAll(config.defaultHeaders);
 
+    final maxRetries = config.retryPolicy.maxRetries;
+    var delay = config.retryPolicy.initialDelay;
+    final encodedBody = jsonEncode(body);
+
     final client = httpClient ?? http.Client();
     try {
-      final response = await client
-          .post(url, headers: headers, body: jsonEncode(body))
-          .timeout(config.timeout);
-      if (response.statusCode != 200) {
-        final rawError = utf8.decode(response.bodyBytes, allowMalformed: true);
-        throw Exception('AI 请求失败 (HTTP ${response.statusCode}): $rawError');
+      for (var attempt = 0;; attempt++) {
+        try {
+          final response = await client
+              .post(url, headers: headers, body: encodedBody)
+              .timeout(config.timeout);
+          if (response.statusCode == 200) {
+            final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+            if (decoded is! Map<String, dynamic>) {
+              throw const FormatException('AI 非流式响应格式无效');
+            }
+            return openai.ChatCompletion.fromJson(decoded);
+          }
+
+          final isRetryableStatus = response.statusCode == 429 ||
+              (response.statusCode >= 500 && response.statusCode < 600);
+          if (isRetryableStatus && attempt < maxRetries) {
+            await Future<void>.delayed(delay);
+            delay *= 2;
+            continue;
+          }
+
+          final rawError =
+              utf8.decode(response.bodyBytes, allowMalformed: true);
+          throw Exception('AI 请求失败 (HTTP ${response.statusCode}): $rawError');
+        } on TimeoutException {
+          if (attempt < maxRetries) {
+            await Future<void>.delayed(delay);
+            delay *= 2;
+            continue;
+          }
+          rethrow;
+        }
       }
-      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-      if (decoded is! Map<String, dynamic>) {
-        throw const FormatException('AI 非流式响应格式无效');
-      }
-      return openai.ChatCompletion.fromJson(decoded);
     } finally {
       if (httpClient == null) {
         client.close();

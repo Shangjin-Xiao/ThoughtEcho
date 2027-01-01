@@ -391,12 +391,12 @@ class AIProviderSettings implements AIConfig {
   /// 是否为本地 Ollama 服务（排除远程 ollama.com 云端服务）。
   bool get isLocalOllama {
     final lowerUrl = apiUrl.toLowerCase();
-    return id == 'ollama' ||
-        id == 'ollama_local' ||
-        _normalizedSlug == 'ollama' ||
-        _normalizedSlug == 'ollama_local' ||
-        lowerUrl.contains('localhost:11434') ||
-        lowerUrl.contains('127.0.0.1:11434');
+    return !lowerUrl.contains('ollama.com') &&
+        (id == 'ollama' ||
+            id == 'ollama_local' ||
+            _normalizedSlug == 'ollama' ||
+            _normalizedSlug == 'ollama_local' ||
+            lowerUrl.contains(':11434'));
   }
 
   /// OpenAI 兼容协议族下的厂商方言分类。
