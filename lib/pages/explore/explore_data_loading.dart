@@ -247,8 +247,30 @@ extension _ExploreDataLoading on _ExplorePageState {
     })? emptyContext;
     String emptyContextSignature = '';
     if (_periodQuotes.isEmpty) {
-      emptyContext = await _lookupEmptyPeriodContext(settingsService);
-      if (!mounted || token != _loadToken) return;
+      if (!_computeIsPageVisible()) {
+        _pendingPeriodicInsightRefresh = true;
+        return;
+      }
+      final lookupInsightToken = _insightToken;
+      _isEmptyInsightLookupInFlight = true;
+      try {
+        emptyContext = await _lookupEmptyPeriodContext(
+          settingsService,
+          shouldCancel: () =>
+              token != _loadToken ||
+              lookupInsightToken != _insightToken ||
+              !_computeIsPageVisible(),
+        );
+      } finally {
+        if (token == _loadToken && lookupInsightToken == _insightToken) {
+          _isEmptyInsightLookupInFlight = false;
+        }
+      }
+      if (!mounted ||
+          token != _loadToken ||
+          lookupInsightToken != _insightToken) {
+        return;
+      }
       emptyContextSignature = _emptyContextFingerprint(emptyContext);
     }
 
@@ -321,10 +343,21 @@ extension _ExploreDataLoading on _ExplorePageState {
         bool everWroteAnything,
         DateTime? lastNoteDate,
         String? languageSample
-      })> _lookupEmptyPeriodContext(SettingsService settings) async {
+      })> _lookupEmptyPeriodContext(
+    SettingsService settings, {
+    bool Function()? shouldCancel,
+  }) async {
     DateTime? lastNoteDate;
     var everWroteAnything = false;
     String? languageSample;
+    bool isCancelled() => !mounted || (shouldCancel?.call() ?? false);
+    if (isCancelled()) {
+      return (
+        everWroteAnything: false,
+        lastNoteDate: null,
+        languageSample: null,
+      );
+    }
     try {
       AgentMemoryService? memoryService;
       try {
@@ -332,17 +365,17 @@ extension _ExploreDataLoading on _ExplorePageState {
       } catch (_) {
         memoryService = null;
       }
+      final databaseService = context.read<DatabaseService>();
       await memoryService?.ensureIdentityAliasesLoaded(
         source: 'ExploreDataLoading',
       );
-      if (!mounted) {
+      if (!mounted || isCancelled()) {
         return (
           everWroteAnything: false,
           lastNoteDate: null,
           languageSample: null,
         );
       }
-      final databaseService = context.read<DatabaseService>();
       final snippets = await AILanguageResolver.loadRecentOriginalSnippets(
         fetchPage: (offset, limit) =>
             databaseService.getUserQuotes(offset: offset, limit: limit),
@@ -352,6 +385,7 @@ extension _ExploreDataLoading on _ExplorePageState {
         userAliases: settings.userAliases,
         maxCount: 1,
         maxCharsPerSnippet: 80,
+        shouldCancel: isCancelled,
         onFirstPage: (firstPage) {
           if (firstPage.isNotEmpty) {
             everWroteAnything = true;
@@ -669,7 +703,11 @@ extension _ExploreDataLoading on _ExplorePageState {
       _isEmptyInsightLookupInFlight = true;
       try {
         final settings = context.read<SettingsService>();
-        final lookedUp = await _lookupEmptyPeriodContext(settings);
+        final lookedUp = await _lookupEmptyPeriodContext(
+          settings,
+          shouldCancel: () =>
+              insightToken != _insightToken || !_computeIsPageVisible(),
+        );
         everWroteAnything = lookedUp.everWroteAnything;
         lastNoteDate = lookedUp.lastNoteDate;
         languageSample = lookedUp.languageSample;

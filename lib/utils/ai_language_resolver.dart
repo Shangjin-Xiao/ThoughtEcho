@@ -301,6 +301,7 @@ class AILanguageResolver {
     int pageSize = 20,
     int maxPages = 10,
     void Function(List<Quote> firstPage)? onFirstPage,
+    bool Function()? shouldCancel,
   }) async {
     if (maxCount <= 0 ||
         maxCharsPerSnippet <= 0 ||
@@ -310,7 +311,13 @@ class AILanguageResolver {
     }
     final collected = <String>[];
     for (var page = 0; page < maxPages && collected.length < maxCount; page++) {
+      if (shouldCancel?.call() ?? false) {
+        break;
+      }
       final batch = await fetchPage(page * pageSize, pageSize);
+      if (shouldCancel?.call() ?? false) {
+        break;
+      }
       if (page == 0) {
         onFirstPage?.call(batch);
       }

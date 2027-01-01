@@ -61,9 +61,9 @@ class AiCardGenerationStrategy implements CardGenerationStrategy {
           : resolvedLang.fallbackLocaleTag,
     );
     final effectiveTemplateLang = postProcessLang ?? languageCode;
-    final formattedDate = CardGenerationUtils.formatDate(
+    final formattedDate = formatPromptDate(
       note.date,
-      languageCode: effectiveTemplateLang,
+      supportedTemplateLanguage: postProcessLang,
     );
 
     // 1.1 智能选择最适合的提示词
@@ -159,6 +159,27 @@ class AiCardGenerationStrategy implements CardGenerationStrategy {
       date: note.date,
       dayPeriod: note.dayPeriod,
     );
+  }
+
+  /// 仅在目标语言属于原生支持的模板语种时做本地化日期格式化；
+  /// 否则返回原始 ISO 日期（YYYY-MM-DD），避免把英文等 UI 语言日期混入其他语种提示词。
+  @visibleForTesting
+  static String formatPromptDate(
+    String rawDate, {
+    required String? supportedTemplateLanguage,
+  }) {
+    if (supportedTemplateLanguage != null) {
+      return CardGenerationUtils.formatDate(
+        rawDate,
+        languageCode: supportedTemplateLanguage,
+      );
+    }
+    final parsed = DateTime.tryParse(rawDate);
+    if (parsed == null) return rawDate;
+    final year = parsed.year.toString().padLeft(4, '0');
+    final month = parsed.month.toString().padLeft(2, '0');
+    final day = parsed.day.toString().padLeft(2, '0');
+    return '$year-$month-$day';
   }
 
   /// 将解析出的语言标签映射至 [CardGenerationUtils] 原生支持的模板语种；

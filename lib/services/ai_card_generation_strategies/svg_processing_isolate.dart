@@ -61,22 +61,20 @@ Future<AICardProcessingResult> processSVGTask(AICardProcessingData data) async {
     // 1. Clean SVG
     String cleaned = _cleanSVGContentStatic(data.svgContent, logs);
 
-    // 2. Ensure Metadata（自定义语言或原生小语种卡片跳过按 UI 语言的元数据补全，避免混入无关语种）
-    if (!data.skipMetadataInjection) {
-      cleaned = _ensureMetadataPresenceStatic(
-        cleaned,
-        brandName: data.brandName,
-        date: data.date,
-        location: data.location,
-        weather: data.weather,
-        temperature: data.temperature,
-        author: data.author,
-        source: data.source,
-        dayPeriod: data.dayPeriod,
-        languageCode: data.languageCode,
-        logs: logs,
-      );
-    }
+    // 2. Ensure Metadata（自定义语言或原生小语种卡片仍保留品牌印记补全，仅跳过按 UI 语言的元数据字段）
+    cleaned = _ensureMetadataPresenceStatic(
+      cleaned,
+      brandName: data.brandName,
+      date: data.skipMetadataInjection ? null : data.date,
+      location: data.skipMetadataInjection ? null : data.location,
+      weather: data.skipMetadataInjection ? null : data.weather,
+      temperature: data.skipMetadataInjection ? null : data.temperature,
+      author: data.skipMetadataInjection ? null : data.author,
+      source: data.skipMetadataInjection ? null : data.source,
+      dayPeriod: data.skipMetadataInjection ? null : data.dayPeriod,
+      languageCode: data.languageCode,
+      logs: logs,
+    );
 
     logs.add(AICardProcessingLog('DEBUG', 'SVG处理完成，最终长度: ${cleaned.length}'));
     return AICardProcessingResult(svg: cleaned, logs: logs);
@@ -230,7 +228,8 @@ String _ensureMetadataPresenceStatic(
   final hasWeather = localizedWeather != null &&
       (_svgSafeContains(lower, localizedWeather) ||
           _svgSafeContains(lower, _escape(localizedWeather)));
-  final hasBrand = _svgSafeContains(lower, brandName) ||
+  final hasBrand = brandName.trim().isEmpty ||
+      _svgSafeContains(lower, brandName) ||
       _svgSafeContains(lower, _escape(brandName));
   final hasAuthor = author != null &&
       (_svgSafeContains(lower, author) ||

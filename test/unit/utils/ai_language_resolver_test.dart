@@ -15,10 +15,7 @@ import 'package:thoughtecho/utils/ai_language_resolver.dart';
 import 'package:thoughtecho/utils/ai_prompt_manager.dart';
 
 class _TestSettingsService extends Fake implements SettingsService {
-  _TestSettingsService({
-    this.localeCode,
-    this.aiResponseLanguage,
-  });
+  _TestSettingsService({this.localeCode, this.aiResponseLanguage});
 
   @override
   String? localeCode;
@@ -70,42 +67,49 @@ void main() {
     });
 
     test(
-        'sanitizes control characters, newlines, prompt delimiters, and length',
-        () {
-      expect(
-        AILanguageResolver.sanitizeResponseLanguage('  Čeština\n<ignore>\r\t'),
-        'Čeština ignore',
-      );
-      expect(
-        AILanguageResolver.sanitizeResponseLanguage('`{Polski}[test]\\'),
-        'Polski test',
-      );
-      final overLimit = '捷克语与非常长的自定义语言名称测试一二三四五六七八九十甲乙丙丁戊己庚辛';
-      final sanitized = AILanguageResolver.sanitizeResponseLanguage(overLimit);
-      expect(sanitized, isNotNull);
-      expect(
-        sanitized!.runes.length,
-        lessThanOrEqualTo(AILanguageResolver.maxCustomLanguageLength),
-      );
-    });
+      'sanitizes control characters, newlines, prompt delimiters, and length',
+      () {
+        expect(
+          AILanguageResolver.sanitizeResponseLanguage(
+            '  Čeština\n<ignore>\r\t',
+          ),
+          'Čeština ignore',
+        );
+        expect(
+          AILanguageResolver.sanitizeResponseLanguage('`{Polski}[test]\\'),
+          'Polski test',
+        );
+        final overLimit = '捷克语与非常长的自定义语言名称测试一二三四五六七八九十甲乙丙丁戊己庚辛';
+        final sanitized = AILanguageResolver.sanitizeResponseLanguage(
+          overLimit,
+        );
+        expect(sanitized, isNotNull);
+        expect(
+          sanitized!.runes.length,
+          lessThanOrEqualTo(AILanguageResolver.maxCustomLanguageLength),
+        );
+      },
+    );
 
-    test('S1: Czech OS with follow-system preserves cs-CZ for AI and en for UI',
-        () {
-      final resolved = AILanguageResolver.resolve(
-        aiResponseLanguage: null,
-        appLocaleCode: null,
-        systemLocaleOverride: const Locale('cs', 'CZ'),
-      );
-      expect(resolved.isExplicit, isFalse);
-      expect(resolved.fallbackLocaleTag, 'cs-CZ');
-      expect(resolved.fallbackPromptLabel, 'cs-CZ');
+    test(
+      'S1: Czech OS with follow-system preserves cs-CZ for AI and en for UI',
+      () {
+        final resolved = AILanguageResolver.resolve(
+          aiResponseLanguage: null,
+          appLocaleCode: null,
+          systemLocaleOverride: const Locale('cs', 'CZ'),
+        );
+        expect(resolved.isExplicit, isFalse);
+        expect(resolved.fallbackLocaleTag, 'cs-CZ');
+        expect(resolved.fallbackPromptLabel, 'cs-CZ');
 
-      final uiLocale = AILanguageResolver.resolveEffectiveUiLocale(
-        appLocaleCode: null,
-        systemLocalesOverride: const [Locale('cs', 'CZ')],
-      );
-      expect(uiLocale.languageCode, 'en');
-    });
+        final uiLocale = AILanguageResolver.resolveEffectiveUiLocale(
+          appLocaleCode: null,
+          systemLocalesOverride: const [Locale('cs', 'CZ')],
+        );
+        expect(uiLocale.languageCode, 'en');
+      },
+    );
 
     test('telemetryBucket never leaks custom free text', () {
       expect(AILanguageResolver.telemetryBucket(null), 'auto');
@@ -116,33 +120,35 @@ void main() {
       expect(AILanguageResolver.telemetryBucket('捷克语'), 'custom');
     });
 
-    test('cacheSignatureKey reflects explicit language and fallback changes',
-        () {
-      final autoCs = AILanguageResolver.cacheSignatureKey(
-        aiResponseLanguage: null,
-        appLocaleCode: null,
-        systemLocaleOverride: const Locale('cs', 'CZ'),
-      );
-      final autoEn = AILanguageResolver.cacheSignatureKey(
-        aiResponseLanguage: null,
-        appLocaleCode: 'en',
-        systemLocaleOverride: const Locale('cs', 'CZ'),
-      );
-      final customCs = AILanguageResolver.cacheSignatureKey(
-        aiResponseLanguage: 'Čeština',
-        appLocaleCode: 'en',
-        systemLocaleOverride: const Locale('en', 'US'),
-      );
-      final customZh = AILanguageResolver.cacheSignatureKey(
-        aiResponseLanguage: 'zh',
-        appLocaleCode: 'en',
-        systemLocaleOverride: const Locale('en', 'US'),
-      );
+    test(
+      'cacheSignatureKey reflects explicit language and fallback changes',
+      () {
+        final autoCs = AILanguageResolver.cacheSignatureKey(
+          aiResponseLanguage: null,
+          appLocaleCode: null,
+          systemLocaleOverride: const Locale('cs', 'CZ'),
+        );
+        final autoEn = AILanguageResolver.cacheSignatureKey(
+          aiResponseLanguage: null,
+          appLocaleCode: 'en',
+          systemLocaleOverride: const Locale('cs', 'CZ'),
+        );
+        final customCs = AILanguageResolver.cacheSignatureKey(
+          aiResponseLanguage: 'Čeština',
+          appLocaleCode: 'en',
+          systemLocaleOverride: const Locale('en', 'US'),
+        );
+        final customZh = AILanguageResolver.cacheSignatureKey(
+          aiResponseLanguage: 'zh',
+          appLocaleCode: 'en',
+          systemLocaleOverride: const Locale('en', 'US'),
+        );
 
-      expect(autoCs, isNot(equals(autoEn)));
-      expect(customCs, isNot(equals(autoEn)));
-      expect(customCs, isNot(equals(customZh)));
-    });
+        expect(autoCs, isNot(equals(autoEn)));
+        expect(customCs, isNot(equals(autoEn)));
+        expect(customCs, isNot(equals(customZh)));
+      },
+    );
   });
 
   group('AILanguageResolver.selectRecentOriginalSnippets (S2/S4/S5)', () {
@@ -185,29 +191,31 @@ void main() {
       expect(snippets[1], contains('Večerní procházka'));
     });
 
-    test('S4 pure excerpts: returns empty list when user has 0 original notes',
-        () {
-      final onlyExcerpts = [
-        Quote(
-          id: 'ex1',
-          content: 'Stay hungry, stay foolish.',
-          date: '2026-12-06T10:00:00Z',
-          sourceAuthor: 'Steve Jobs',
-        ),
-        Quote(
-          id: 'ex2',
-          content: '吾生也有涯，而知也无涯。',
-          date: '2026-12-05T10:00:00Z',
-          sourceWork: '庄子',
-        ),
-      ];
+    test(
+      'S4 pure excerpts: returns empty list when user has 0 original notes',
+      () {
+        final onlyExcerpts = [
+          Quote(
+            id: 'ex1',
+            content: 'Stay hungry, stay foolish.',
+            date: '2026-12-06T10:00:00Z',
+            sourceAuthor: 'Steve Jobs',
+          ),
+          Quote(
+            id: 'ex2',
+            content: '吾生也有涯，而知也无涯。',
+            date: '2026-12-05T10:00:00Z',
+            sourceWork: '庄子',
+          ),
+        ];
 
-      final snippets = AILanguageResolver.selectRecentOriginalSnippets(
-        onlyExcerpts,
-        maxCount: 3,
-      );
-      expect(snippets, isEmpty);
-    });
+        final snippets = AILanguageResolver.selectRecentOriginalSnippets(
+          onlyExcerpts,
+          maxCount: 3,
+        );
+        expect(snippets, isEmpty);
+      },
+    );
 
     test('S5 zero notes and non-linguistic snippets return empty list', () {
       expect(
@@ -242,9 +250,7 @@ void main() {
     test(
         'S2: Daily Prompt on EN UI with Czech original snippets puts samples in user message and mirrors them',
         () {
-      const samples = [
-        'Dnes jsem konečně dokončil ten malý projekt.',
-      ];
+      const samples = ['Dnes jsem konečně dokončil ten malý projekt.'];
       final sysPrompt = manager.getDailyPromptSystemPromptWithContext(
         languageCode: 'en',
         recentOriginalNotes: samples,
@@ -271,95 +277,106 @@ void main() {
       expect(prompt, contains('Always respond strictly in Čeština.'));
     });
 
-    test('Periodic Insight prioritizes original notes and removes en/zh split',
-        () {
-      final sysPrompt = manager.getReportInsightSystemPrompt(
-        'poetic',
-        languageCode: 'en',
-      );
-      expect(sysPrompt, contains('original notes'));
-      expect(sysPrompt, contains('quoted excerpts'));
-
-      final userMsgJa = manager.buildReportInsightUserMessage(
-        periodLabel: '今週',
-        activeDays: 3,
-        noteCount: 5,
-        totalWordCount: 300,
-        languageCode: 'ja',
-      );
-      expect(userMsgJa, isNot(contains('中文控制在 55–85 字')));
-      expect(userMsgJa, contains('required target language'));
-    });
-
-    test('Empty Period Insight includes language_sample_only when provided',
-        () {
-      final sysPrompt = manager.getEmptyPeriodInsightSystemPrompt(
-        languageCode: 'en',
-        hasLanguageSample: true,
-      );
-      expect(sysPrompt, contains('<language_sample_only>'));
-      expect(sysPrompt, contains('Mirror the language used'));
-
-      final userMsg = manager.buildEmptyPeriodInsightUserMessage(
-        periodLabel: 'This Week',
-        now: DateTime(2026, 12, 6),
-        languageSample: 'Dnes prší a mám chuť na kávu.',
-      );
-      expect(userMsg, contains('<language_sample_only>'));
-      expect(userMsg, contains('Dnes prší'));
-      expect(userMsg, contains('NEVER mention'));
-    });
-
-    test('appendInsightsLanguageDirective requires translating Markdown titles',
-        () {
-      final base = manager.getAnalysisTypePrompt('emotional');
-      final withLang = manager.appendInsightsLanguageDirective(
-        base,
-        languageCode: null,
-        systemLocaleOverride: const Locale('cs', 'CZ'),
-      );
-      expect(withLang, contains('Translate all Markdown section headings'));
-      expect(withLang, contains('cs-CZ'));
-    });
-
-    test('formatLocalReportInsight fixes null and non-zh/en locale fallback',
-        () {
-      final csFallback = manager.formatLocalReportInsight(
-        periodLabel: 'This Week',
-        activeDays: 3,
-        noteCount: 5,
-        totalWordCount: 200,
-        languageCode: null,
-        seed: 0,
-        systemLocalesOverride: const [Locale('cs', 'CZ')],
-      );
-      expect(csFallback, isNot(contains('记录')));
-
-      for (final lang in const ['ja', 'ko', 'fr', 'es', 'de']) {
-        final out = manager.formatLocalReportInsight(
-          periodLabel: 'This Week',
-          activeDays: 2,
-          noteCount: 4,
-          totalWordCount: 180,
-          languageCode: lang,
-          seed: 0,
+    test(
+      'Periodic Insight prioritizes original notes and removes en/zh split',
+      () {
+        final sysPrompt = manager.getReportInsightSystemPrompt(
+          'poetic',
+          languageCode: 'en',
         );
-        expect(out, isNot(contains('记录')),
-            reason: 'lang=$lang fell back to zh');
-      }
+        expect(sysPrompt, contains('original notes'));
+        expect(sysPrompt, contains('quoted excerpts'));
 
-      final zhSystem = manager.formatLocalReportInsight(
-        periodLabel: '本周',
-        activeDays: 3,
-        noteCount: 5,
-        totalWordCount: 200,
-        languageCode: null,
-        seed: 0,
-        systemLocalesOverride: const [Locale('zh', 'CN')],
-      );
-      expect(zhSystem, contains('3'));
-      expect(zhSystem, isNot(contains('journaled')));
-    });
+        final userMsgJa = manager.buildReportInsightUserMessage(
+          periodLabel: '今週',
+          activeDays: 3,
+          noteCount: 5,
+          totalWordCount: 300,
+          languageCode: 'ja',
+        );
+        expect(userMsgJa, isNot(contains('中文控制在 55–85 字')));
+        expect(userMsgJa, contains('required target language'));
+      },
+    );
+
+    test(
+      'Empty Period Insight includes language_sample_only when provided',
+      () {
+        final sysPrompt = manager.getEmptyPeriodInsightSystemPrompt(
+          languageCode: 'en',
+          hasLanguageSample: true,
+        );
+        expect(sysPrompt, contains('<language_sample_only>'));
+        expect(sysPrompt, contains('Mirror the language used'));
+
+        final userMsg = manager.buildEmptyPeriodInsightUserMessage(
+          periodLabel: 'This Week',
+          now: DateTime(2026, 12, 6),
+          languageSample: 'Dnes prší a mám chuť na kávu.',
+        );
+        expect(userMsg, contains('<language_sample_only>'));
+        expect(userMsg, contains('Dnes prší'));
+        expect(userMsg, contains('NEVER mention'));
+      },
+    );
+
+    test(
+      'appendInsightsLanguageDirective requires translating Markdown titles',
+      () {
+        final base = manager.getAnalysisTypePrompt('emotional');
+        final withLang = manager.appendInsightsLanguageDirective(
+          base,
+          languageCode: null,
+          systemLocaleOverride: const Locale('cs', 'CZ'),
+        );
+        expect(withLang, contains('Translate all Markdown section headings'));
+        expect(withLang, contains('cs-CZ'));
+      },
+    );
+
+    test(
+      'formatLocalReportInsight fixes null and non-zh/en locale fallback',
+      () {
+        final csFallback = manager.formatLocalReportInsight(
+          periodLabel: 'This Week',
+          activeDays: 3,
+          noteCount: 5,
+          totalWordCount: 200,
+          languageCode: null,
+          seed: 0,
+          systemLocalesOverride: const [Locale('cs', 'CZ')],
+        );
+        expect(csFallback, isNot(contains('记录')));
+
+        for (final lang in const ['ja', 'ko', 'fr', 'es', 'de']) {
+          final out = manager.formatLocalReportInsight(
+            periodLabel: 'This Week',
+            activeDays: 2,
+            noteCount: 4,
+            totalWordCount: 180,
+            languageCode: lang,
+            seed: 0,
+          );
+          expect(
+            out,
+            isNot(contains('记录')),
+            reason: 'lang=$lang fell back to zh',
+          );
+        }
+
+        final zhSystem = manager.formatLocalReportInsight(
+          periodLabel: '本周',
+          activeDays: 3,
+          noteCount: 5,
+          totalWordCount: 200,
+          languageCode: null,
+          seed: 0,
+          systemLocalesOverride: const [Locale('zh', 'CN')],
+        );
+        expect(zhSystem, contains('3'));
+        expect(zhSystem, isNot(contains('journaled')));
+      },
+    );
 
     test('formatLocalEmptyPeriodInsight respects OS locale when null', () {
       final csEmpty = manager.formatLocalEmptyPeriodInsight(
@@ -382,18 +399,20 @@ void main() {
   });
 
   group('AgentService.buildSystemPrompt language routing', () {
-    test('S1: Free chat with null localeCode falls back to cs-CZ OS locale',
-        () {
-      final settings = _TestSettingsService(localeCode: null);
-      final agent = AgentService(settingsService: settings, tools: const []);
-      addTearDown(agent.dispose);
+    test(
+      'S1: Free chat with null localeCode falls back to cs-CZ OS locale',
+      () {
+        final settings = _TestSettingsService(localeCode: null);
+        final agent = AgentService(settingsService: settings, tools: const []);
+        addTearDown(agent.dispose);
 
-      final prompt = agent.buildSystemPrompt(
-        systemLocaleOverride: const Locale('cs', 'CZ'),
-      );
-      expect(prompt, contains('优先跟随用户本轮输入的语言'));
-      expect(prompt, contains('请回退至 cs-CZ'));
-    });
+        final prompt = agent.buildSystemPrompt(
+          systemLocaleOverride: const Locale('cs', 'CZ'),
+        );
+        expect(prompt, contains('优先跟随用户本轮输入的语言'));
+        expect(prompt, contains('请回退至 cs-CZ'));
+      },
+    );
 
     test(
         'Polish / Continue strictly lock note original language even with custom AI language',
@@ -422,8 +441,10 @@ void main() {
         localeCode: 'en',
         aiResponseLanguage: null,
       );
-      final autoAgent =
-          AgentService(settingsService: autoSettings, tools: const []);
+      final autoAgent = AgentService(
+        settingsService: autoSettings,
+        tools: const [],
+      );
       addTearDown(autoAgent.dispose);
 
       final autoPrompt = autoAgent.buildSystemPrompt(
@@ -436,8 +457,10 @@ void main() {
         localeCode: 'en',
         aiResponseLanguage: 'Čeština',
       );
-      final customAgent =
-          AgentService(settingsService: customSettings, tools: const []);
+      final customAgent = AgentService(
+        settingsService: customSettings,
+        tools: const [],
+      );
       addTearDown(customAgent.dispose);
 
       final customPrompt = customAgent.buildSystemPrompt(
@@ -448,46 +471,48 @@ void main() {
   });
 
   group('AiCardGenerationStrategy footer language directive', () {
-    test('Auto mode matches note content language; Custom mode locks custom',
-        () async {
-      final note = Quote(
-        id: 'n1',
-        content: 'Dnes je krásný den v Praze.',
-        date: '2026-12-06T10:00:00Z',
-      );
+    test(
+      'Auto mode matches note content language; Custom mode locks custom',
+      () async {
+        final note = Quote(
+          id: 'n1',
+          content: 'Dnes je krásný den v Praze.',
+          date: '2026-12-06T10:00:00Z',
+        );
 
-      final aiAuto = _CapturingSvgAIService();
-      final stratAuto = AiCardGenerationStrategy(
-        aiAuto,
-        _TestSettingsService(localeCode: 'en', aiResponseLanguage: null),
-      );
-      await stratAuto.generate(
-        note: note,
-        brandName: 'ThoughtEcho',
-        languageCode: 'en',
-      );
-      expect(
-        aiAuto.capturedPrompt,
-        contains(
-          'Use the same language as the note content for all footer metadata',
-        ),
-      );
+        final aiAuto = _CapturingSvgAIService();
+        final stratAuto = AiCardGenerationStrategy(
+          aiAuto,
+          _TestSettingsService(localeCode: 'en', aiResponseLanguage: null),
+        );
+        await stratAuto.generate(
+          note: note,
+          brandName: 'ThoughtEcho',
+          languageCode: 'en',
+        );
+        expect(
+          aiAuto.capturedPrompt,
+          contains(
+            'Use the same language as the note content for all footer metadata',
+          ),
+        );
 
-      final aiCustom = _CapturingSvgAIService();
-      final stratCustom = AiCardGenerationStrategy(
-        aiCustom,
-        _TestSettingsService(localeCode: 'en', aiResponseLanguage: 'Čeština'),
-      );
-      await stratCustom.generate(
-        note: note,
-        brandName: 'ThoughtEcho',
-        languageCode: 'en',
-      );
-      expect(
-        aiCustom.capturedPrompt,
-        contains('Use Čeština for all footer metadata'),
-      );
-    });
+        final aiCustom = _CapturingSvgAIService();
+        final stratCustom = AiCardGenerationStrategy(
+          aiCustom,
+          _TestSettingsService(localeCode: 'en', aiResponseLanguage: 'Čeština'),
+        );
+        await stratCustom.generate(
+          note: note,
+          brandName: 'ThoughtEcho',
+          languageCode: 'en',
+        );
+        expect(
+          aiCustom.capturedPrompt,
+          contains('Use Čeština for all footer metadata'),
+        );
+      },
+    );
   });
 
   group('AppSettings.aiResponseLanguage serialization', () {
@@ -517,8 +542,9 @@ void main() {
       final direct = AppSettings(aiResponseLanguage: '  auto  ');
       expect(direct.aiResponseLanguage, isNull);
 
-      final directCustom =
-          AppSettings(aiResponseLanguage: '  Čeština\n<tag>  ');
+      final directCustom = AppSettings(
+        aiResponseLanguage: '  Čeština\n<tag>  ',
+      );
       expect(directCustom.aiResponseLanguage, 'Čeština tag');
 
       final copied = directCustom.copyWith(clearAiResponseLanguage: true);
@@ -537,17 +563,20 @@ void main() {
         () {
       final quotes = [
         Quote(
-            id: 'u1',
-            content: 'www.example.com/some/path',
-            date: '2026-04-10T09:00:00'),
+          id: 'u1',
+          content: 'www.example.com/some/path',
+          date: '2026-04-10T09:00:00',
+        ),
         Quote(
-            id: 'u2',
-            content: 'docs.flutter.dev/ui/layout',
-            date: '2026-04-10T08:00:00'),
+          id: 'u2',
+          content: 'docs.flutter.dev/ui/layout',
+          date: '2026-04-10T08:00:00',
+        ),
         Quote(
-            id: 'u3',
-            content: 'ftp://files.example.org/archive.zip',
-            date: '2026-04-10T07:00:00'),
+          id: 'u3',
+          content: 'ftp://files.example.org/archive.zip',
+          date: '2026-04-10T07:00:00',
+        ),
         Quote(id: 'ok', content: 'a' * 150, date: '2026-04-10T06:00:00'),
       ];
       final snippets = AILanguageResolver.selectRecentOriginalSnippets(
@@ -595,13 +624,45 @@ void main() {
       expect(snippets, ['Dnes je krásný den na psaní.']);
     });
 
-    test('resolveEffectiveUiLocale negotiates full systemLocalesOverride list',
-        () {
-      final locale = AILanguageResolver.resolveEffectiveUiLocale(
-        appLocaleCode: null,
-        systemLocalesOverride: const [Locale('cs', 'CZ'), Locale('ja', 'JP')],
+    test(
+        'loadRecentOriginalSnippets stops paginating immediately when shouldCancel returns true',
+        () async {
+      var fetchedPages = 0;
+      var cancelled = false;
+      final snippets = await AILanguageResolver.loadRecentOriginalSnippets(
+        fetchPage: (offset, limit) async {
+          fetchedPages++;
+          if (fetchedPages == 1) {
+            cancelled = true;
+          }
+          return List<Quote>.generate(
+            limit,
+            (i) => Quote(
+              id: 'ex_${offset + i}',
+              content: 'Excerpt quote ${offset + i}',
+              sourceAuthor: 'External Author',
+              date: '2026-04-10T10:00:00',
+            ),
+          );
+        },
+        maxCount: 1,
+        pageSize: 10,
+        maxPages: 10,
+        shouldCancel: () => cancelled,
       );
-      expect(locale.languageCode, 'ja');
+      expect(fetchedPages, 1);
+      expect(snippets, isEmpty);
     });
+
+    test(
+      'resolveEffectiveUiLocale negotiates full systemLocalesOverride list',
+      () {
+        final locale = AILanguageResolver.resolveEffectiveUiLocale(
+          appLocaleCode: null,
+          systemLocalesOverride: const [Locale('cs', 'CZ'), Locale('ja', 'JP')],
+        );
+        expect(locale.languageCode, 'ja');
+      },
+    );
   });
 }
