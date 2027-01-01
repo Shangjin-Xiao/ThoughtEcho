@@ -814,4 +814,214 @@ void main() {
       },
     );
   });
+
+  group('HomeMemoryCard adaptive typography & anti-flicker stability', () {
+    testWidgets(
+      'scales short notes up to editorial headlineSmall on tall card and steps down cleanly for long notes or tight heights',
+      (tester) async {
+        const shortText = '风吹过树梢，午后安静得像一页旧书。';
+        final longText = List<String>.filled(
+          14,
+          '这是一段很长的往日回忆正文，用来验证长篇笔记在首页卡片里保持舒适的正文字阶并平滑衔接页脚。',
+        ).join();
+
+        final shortCandidate = HomeMemoryCandidate(
+          quote: _makeQuote(
+              id: 'short-1',
+              content: shortText,
+              date: DateTime(2026, 5, 15, 10, 0)),
+          reason: HomeMemoryReason.monthAgoToday,
+          basePriority: 70,
+          score: 80,
+        );
+        final longCandidate = HomeMemoryCandidate(
+          quote: _makeQuote(
+              id: 'long-1',
+              content: longText,
+              date: DateTime(2026, 4, 15, 10, 0)),
+          reason: HomeMemoryReason.randomMemory,
+          basePriority: 35,
+          score: 50,
+        );
+
+        // 1. 高卡片 + 短笔记：字号显著放大到 headlineSmall（高于 bodyLarge）
+        await tester.pumpWidget(
+          _wrapWithApp(
+            SizedBox(
+              width: 340,
+              height: 460,
+              child: HomeMemoryCard(
+                candidate: shortCandidate,
+                showFavoriteButton: false,
+                onTapCard: (_) {},
+                onFavoriteTap: () {},
+                onFavoriteLongPress: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final shortTextWidget = tester.widget<Text>(find.text(shortText));
+        final theme = Theme.of(tester.element(find.text(shortText)));
+        expect(
+          shortTextWidget.style?.fontSize,
+          theme.textTheme.headlineSmall?.fontSize,
+        );
+        expect(
+          shortTextWidget.style!.fontSize!,
+          greaterThan(theme.textTheme.bodyLarge!.fontSize!),
+        );
+
+        // 2. 长笔记：回落至 bodyLarge，不报错不溢出
+        await tester.pumpWidget(
+          _wrapWithApp(
+            SizedBox(
+              width: 340,
+              height: 460,
+              child: HomeMemoryCard(
+                candidate: longCandidate,
+                showFavoriteButton: false,
+                onTapCard: (_) {},
+                onFavoriteTap: () {},
+                onFavoriteLongPress: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final longTextWidget = tester.widget<Text>(find.text(longText));
+        expect(
+          longTextWidget.style?.fontSize,
+          theme.textTheme.bodyLarge?.fontSize,
+        );
+
+        // 3. 大号无障碍字阶 + 极矮容器：短笔记自动逐级回落，不截断崩溃
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(
+              size: Size(360, 640),
+              textScaler: TextScaler.linear(1.6),
+            ),
+            child: _wrapWithApp(
+              SizedBox(
+                width: 240,
+                height: 220,
+                child: HomeMemoryCard(
+                  candidate: shortCandidate,
+                  showFavoriteButton: false,
+                  onTapCard: (_) {},
+                  onFavoriteTap: () {},
+                  onFavoriteLongPress: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final steppedDown = tester.widget<Text>(find.text(shortText));
+        expect(
+          steppedDown.style!.fontSize!,
+          lessThan(theme.textTheme.headlineSmall!.fontSize!),
+        );
+      },
+    );
+
+    testWidgets(
+      'HomeCardDeck keeps front memory card stable when late location and weather arrive after cold start',
+      (tester) async {
+        final now = DateTime(2026, 6, 15, 14, 30);
+        final monthAgoQuote = Quote(
+          id: 'month-front',
+          content: '往月今日的首屏回忆卡片',
+          date: DateTime(2026, 5, 15, 10, 0).toIso8601String(),
+          location: 'State X,City X,District A',
+        );
+        final revisitQuote = Quote(
+          id: 'revisit-late',
+          content: '晚到定位命中的远行回忆',
+          date: DateTime(2026, 4, 1, 10, 0).toIso8601String(),
+          location: 'State X,City X,Harbor District',
+          poiName: 'Harbor Park',
+        );
+        final allNotes = <Quote>[
+          monthAgoQuote,
+          revisitQuote,
+          for (var i = 0; i < 20; i++)
+            Quote(
+              id: 'filler-$i',
+              content: '日常笔记 $i',
+              date: DateTime(2026, 3 + (i ~/ 10), 1 + (i % 10), 9, 0)
+                  .toIso8601String(),
+              location: 'State X,City X,District A',
+            ),
+        ];
+        final byId = {for (final q in allNotes) q.id!: q};
+
+        final controller = HomeCardDeckController(
+          selector: HomeMemorySelector(
+            loadQuotes: ({int limit = 5000}) async => allNotes,
+            loadQuoteById: (id) async => byId[id],
+            isQuoteHidden: (_) async => false,
+            nowProvider: () => now,
+            random: Random(9),
+          ),
+          isMemoryCardEnabled: () => true,
+          isDailyQuoteCardEnabled: () => true,
+          nowProvider: () => now,
+        );
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        expect(controller.activeSlotId, HomeCardSlotId.memory);
+        expect(controller.activeMemory?.quote.id, 'month-front');
+
+        await tester.pumpWidget(
+          _wrapWithApp(
+            SizedBox(
+              width: 360,
+              height: 520,
+              child: HomeCardDeck(
+                controller: controller,
+                slotBuilder: (context, slot, isActive) {
+                  if (slot.id == HomeCardSlotId.memory &&
+                      controller.activeMemory != null) {
+                    return HomeMemoryCard(
+                      candidate: controller.activeMemory!,
+                      isActive: isActive,
+                      showFavoriteButton: false,
+                      onTapCard: (_) {},
+                      onFavoriteTap: () {},
+                      onFavoriteLongPress: () {},
+                    );
+                  }
+                  return const Text('Daily Quote');
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('往月今日的首屏回忆卡片'), findsOneWidget);
+
+        // 模拟冷启动后定位与天气分批晚到
+        await controller.onEnvironmentUpdated(
+          currentLocation: 'State X,City X,Harbor District',
+          currentPoiName: 'Harbor Park',
+        );
+        await controller.onEnvironmentUpdated(
+          currentLocation: 'State X,City X,Harbor District',
+          currentPoiName: 'Harbor Park',
+          currentWeather: 'rain',
+        );
+        await tester.pumpAndSettle();
+
+        // 首屏前卡保持稳定，不发生跳闪
+        expect(find.text('往月今日的首屏回忆卡片'), findsOneWidget);
+        expect(find.text('晚到定位命中的远行回忆'), findsNothing);
+      },
+    );
+  });
 }

@@ -13,6 +13,8 @@ Quote _makeQuote({
   String content = '这是一条用于测试往日回忆筛选逻辑的标准长度示例笔记内容。',
   List<String> tagIds = const [],
   String? location,
+  double? latitude,
+  double? longitude,
   String? poiName,
   String? weather,
   int favoriteCount = 0,
@@ -25,6 +27,8 @@ Quote _makeQuote({
     date: date.toIso8601String(),
     tagIds: tagIds,
     location: location,
+    latitude: latitude,
+    longitude: longitude,
     poiName: poiName,
     weather: weather,
     favoriteCount: favoriteCount,
@@ -244,47 +248,138 @@ void main() {
     );
 
     test(
-      'caps sameLocation basePriority at 50 when note age < 14 days even on large DB',
+      'suppresses sameLocation when user was recently present (<14 days) in that district, but promotes after >=14 days absence',
       () {
         final selector = HomeMemorySelector(
           nowProvider: () => now,
           random: Random(4),
         );
 
-        final notes = <Quote>[
+        final baseNotes = <Quote>[
           for (var i = 0; i < 25; i++)
             _makeQuote(
               id: 'other-$i',
               date: now.subtract(Duration(days: 30 + i)),
-              location: '示例省,示例市,常驻区',
+              location: 'State X,City X,District A',
             ),
-          _makeQuote(
-            id: 'recent-loc',
-            date: now.subtract(const Duration(days: 13)),
-            location: '示例省,示例市,远行区',
-          ),
           _makeQuote(
             id: 'old-loc',
             date: now.subtract(const Duration(days: 14)),
-            location: '示例省,示例市,远行区',
+            location: 'State X,City X,Harbor District',
           ),
         ];
 
-        final candidates = selector.selectCandidates(
-          notes: notes,
+        // 存在 13 天前同区记录 -> 视为尚未离开，整体抑制故地重游
+        final withRecentPresence = <Quote>[
+          ...baseNotes,
+          _makeQuote(
+            id: 'recent-loc',
+            date: now.subtract(const Duration(days: 13)),
+            location: 'State X,City X,Harbor District',
+          ),
+        ];
+
+        final suppressed = selector.selectCandidates(
+          notes: withRecentPresence,
           now: now,
-          currentLocation: '示例省,示例市,远行区',
+          currentLocation: 'State X,City X,Harbor District',
           filterSettings: const SmartPushSettings(
             pushMode: PushMode.custom,
             enabledPastNoteTypes: {PastNoteType.sameLocation},
           ),
         );
+        expect(
+          suppressed.where((c) => c.reason == HomeMemoryReason.sameLocation),
+          isEmpty,
+        );
 
-        final byId = {for (final c in candidates) c.quote.id!: c};
+        // 离开满 14 天且属于稀少地点 -> 正常触发故地重游并晋升 75
+        final eligible = selector.selectCandidates(
+          notes: baseNotes,
+          now: now,
+          currentLocation: 'State X,City X,Harbor District',
+          filterSettings: const SmartPushSettings(
+            pushMode: PushMode.custom,
+            enabledPastNoteTypes: {PastNoteType.sameLocation},
+          ),
+        );
+        final byId = {for (final c in eligible) c.quote.id!: c};
+        expect(byId['old-loc']!.reason, HomeMemoryReason.sameLocation);
         expect(byId['old-loc']!.basePriority, 75);
         expect(byId['old-loc']!.beatsDailyQuote, isTrue);
-        expect(byId['recent-loc']!.basePriority, 50);
-        expect(byId['recent-loc']!.beatsDailyQuote, isFalse);
+      },
+    );
+
+    test(
+      'does not trigger sameLocation in habitual home district or habitual GPS base, while triggering for rarely-visited absent location',
+      () {
+        final selector = HomeMemorySelector(
+          nowProvider: () => now,
+          random: Random(11),
+        );
+
+        final notes = <Quote>[
+          // 18 条常驻家/日常区笔记（即使都超过 20 天前，占比仍高达 90%）
+          for (var i = 0; i < 18; i++)
+            _makeQuote(
+              id: 'home-$i',
+              date: now.subtract(Duration(days: 20 + i)),
+              location: 'State X,City X,District A',
+              latitude: 31.1000,
+              longitude: 121.1000,
+              poiName: 'Home Base',
+            ),
+          // 2 条稀少且久未造访的地点笔记（Harbor Park，45 天前）
+          _makeQuote(
+            id: 'harbor-1',
+            date: now.subtract(const Duration(days: 45)),
+            location: 'State X,City X,Harbor District',
+            latitude: 31.3500,
+            longitude: 121.4500,
+            poiName: 'Harbor Park',
+          ),
+          _makeQuote(
+            id: 'harbor-2',
+            date: now.subtract(const Duration(days: 80)),
+            location: 'State X,City X,Harbor District',
+            latitude: 31.3501,
+            longitude: 121.4501,
+            poiName: 'Harbor Park',
+          ),
+        ];
+
+        // 在常驻区 + 常驻 GPS 坐标下，不应触发任何 sameLocation「故地重游」
+        final atHome = selector.selectCandidates(
+          notes: notes,
+          now: now,
+          currentLocation: 'State X,City X,District A',
+          currentLatitude: 31.1000,
+          currentLongitude: 121.1000,
+          currentPoiName: 'Home Base',
+        );
+        expect(
+          atHome.where((c) => c.reason == HomeMemoryReason.sameLocation),
+          isEmpty,
+        );
+
+        // 回到久未造访的 Harbor Park，正常触发 sameLocation「故地重游」
+        final atHarbor = selector.selectCandidates(
+          notes: notes,
+          now: now,
+          currentLocation: 'State X,City X,Harbor District',
+          currentLatitude: 31.3500,
+          currentLongitude: 121.4500,
+          currentPoiName: 'Harbor Park',
+        );
+        final harborRevisits = atHarbor
+            .where((c) => c.reason == HomeMemoryReason.sameLocation)
+            .toList();
+        expect(harborRevisits, isNotEmpty);
+        expect(
+          harborRevisits.map((c) => c.quote.id),
+          anyOf(contains('harbor-1'), contains('harbor-2')),
+        );
+        expect(harborRevisits.first.beatsDailyQuote, isTrue);
       },
     );
 

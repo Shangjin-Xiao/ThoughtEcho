@@ -298,7 +298,7 @@ void main() {
     });
 
     test(
-      'swaps activeMemory in place when already on memory slot and user has not manually cycled',
+      'keeps displayed front memory card stable on late environment updates without flickering, while refreshing pool for next cycle',
       () async {
         final store = buildStoreWithRareLocation();
         final controller = buildController(store);
@@ -309,12 +309,32 @@ void main() {
         expect(controller.activeSlotId, HomeCardSlotId.memory);
         expect(controller.activeMemory?.quote.id, 'week-1');
 
+        final observedFrontIds = <String?>[];
+        void listener() {
+          observedFrontIds.add(controller.activeMemory?.quote.id);
+        }
+
+        controller.addListener(listener);
+        addTearDown(() => controller.removeListener(listener));
+
+        // 模拟冷启动后 GPS -> 逆地理编码 -> 天气接连晚到
         await controller.onEnvironmentUpdated(
           currentLocation: '示例省,示例市,远行区',
         );
+        await controller.onEnvironmentUpdated(
+          currentLocation: '示例省,示例市,远行区',
+          currentWeather: 'rain',
+        );
 
+        // 前卡已展示给用户，绝不原地覆盖闪烁
         expect(controller.pendingLocationCue, isNull);
         expect(controller.activeSlotId, HomeCardSlotId.memory);
+        expect(controller.activeMemory?.quote.id, 'week-1');
+        expect(observedFrontIds, isEmpty);
+
+        // 手动切下一张时，平滑展示新进入候选池的高优故地重游回忆
+        final cycled = await controller.cycleNextMemory();
+        expect(cycled, isTrue);
         expect(controller.activeMemory?.quote.id, 'rare-loc-1');
         expect(
           controller.activeMemory?.quote.deltaContent,

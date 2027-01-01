@@ -139,6 +139,10 @@ class MemoryRecommendationEngine {
   static const int smallDbMinNotesForLocationPromotion = 20;
   static const int minNoteAgeDaysForLocationPromotion = 14;
   static const int cappedLocationPriority = 50;
+  static const double habitualDistrictShareThreshold = 0.35;
+  static const double habitualPreciseGeoShareThreshold = 0.30;
+  static const int minLocationNotesForHabitualCheck = 5;
+  static const int revisitAbsenceWindowDays = 14;
   static const int yearAgoPriority = 100;
   static const int preciseGeoPriority = 78;
   static const int monthAgoPriority = 70;
@@ -415,10 +419,71 @@ class MemoryRecommendationEngine {
     final sevenDaysCutoff = now.subtract(const Duration(days: 7));
     final longTailCutoff = now.subtract(const Duration(days: 180));
 
+    // 统计全部历史笔记的地点分布与近期驻留情况（不受标签筛选遮蔽），
+    // 防止在常驻地或近期刚写过笔记的地点每日误触「故地重游」。
+    var totalLocationTaggedHistorical = 0;
+    var districtHistoricalCount = 0;
+    var hasRecentDistrictPresence = false;
+    var totalGeoTaggedHistorical = 0;
+    var preciseGeoHistoricalCount = 0;
+    var hasRecentPreciseGeoPresence = false;
+
     for (final item in activeDated) {
       final note = item.note;
       final d = item.date;
       if (!isHistorical(d)) continue;
+
+      var matchedPrecise = false;
+      var matchedDistrict = false;
+      if (hasLocationCriteria) {
+        final ageDays = now.difference(d).inDays;
+        final notePoi = note.poiName?.trim().toLowerCase();
+        final hasNotePoi = notePoi != null && notePoi.isNotEmpty;
+        final hasNoteGps = note.latitude != null &&
+            note.longitude != null &&
+            note.latitude!.isFinite &&
+            note.longitude!.isFinite;
+
+        if (hasNotePoi || hasNoteGps) {
+          totalGeoTaggedHistorical++;
+          if (targetPoiLower != null &&
+              hasNotePoi &&
+              notePoi == targetPoiLower) {
+            matchedPrecise = true;
+          }
+          if (!matchedPrecise && hasLiveGps && hasNoteGps) {
+            final distMeters = haversineDistanceMeters(
+              currentLatitude,
+              currentLongitude,
+              note.latitude!,
+              note.longitude!,
+            );
+            if (distMeters <= preciseGeoRadiusMeters) {
+              matchedPrecise = true;
+            }
+          }
+          if (matchedPrecise) {
+            preciseGeoHistoricalCount++;
+            if (ageDays < revisitAbsenceWindowDays) {
+              hasRecentPreciseGeoPresence = true;
+            }
+          }
+        }
+
+        final noteLocation = note.location?.trim();
+        if (noteLocation != null && noteLocation.isNotEmpty) {
+          totalLocationTaggedHistorical++;
+          if (targetDistrict != null &&
+              spc.extractNormalizedDistrict(noteLocation) == targetDistrict) {
+            matchedDistrict = true;
+            districtHistoricalCount++;
+            if (ageDays < revisitAbsenceWindowDays) {
+              hasRecentDistrictPresence = true;
+            }
+          }
+        }
+      }
+
       if (!matchesTagFilter(note)) continue;
 
       if (enabledTypes.contains(PastNoteType.yearAgoToday) &&
@@ -445,37 +510,9 @@ class MemoryRecommendationEngine {
       }
 
       if (hasLocationCriteria) {
-        var matchedPrecise = false;
-        if (targetPoiLower != null) {
-          final notePoi = note.poiName?.trim().toLowerCase();
-          if (notePoi != null &&
-              notePoi.isNotEmpty &&
-              notePoi == targetPoiLower) {
-            matchedPrecise = true;
-          }
-        }
-        if (!matchedPrecise &&
-            hasLiveGps &&
-            note.latitude != null &&
-            note.longitude != null &&
-            note.latitude!.isFinite &&
-            note.longitude!.isFinite) {
-          final distMeters = haversineDistanceMeters(
-            currentLatitude,
-            currentLongitude,
-            note.latitude!,
-            note.longitude!,
-          );
-          if (distMeters <= preciseGeoRadiusMeters) {
-            matchedPrecise = true;
-          }
-        }
         if (matchedPrecise) {
           preciseGeoHits.add(item);
-        } else if (targetDistrict != null &&
-            note.location != null &&
-            note.location!.isNotEmpty &&
-            spc.extractNormalizedDistrict(note.location!) == targetDistrict) {
+        } else if (matchedDistrict) {
           districtHits.add(item);
         }
       }
@@ -565,21 +602,30 @@ class MemoryRecommendationEngine {
       );
     }
 
-    // 2. 精确故地重游（GPS <= 500m 或同 POI；满 14 天直接晋升 78，未满 14 天封顶 50）
-    for (final item in _subsample(
-      preciseGeoHits,
-      maxChannelCandidates,
-      todayOrd,
-      surfaceSalt + 5,
-    )) {
-      final ageDays = now.difference(item.date).inDays;
-      final canPromote = ageDays >= minNoteAgeDaysForLocationPromotion;
-      addHit(
-        item,
-        HomeMemoryReason.sameLocation,
-        canPromote ? preciseGeoPriority : cappedLocationPriority,
-        isPreciseGeo: true,
-      );
+    // 2. 精确故地重游（GPS <= 500m 或同 POI）
+    // 常驻点（带坐标/POI 历史笔记占比 >= 30%）或近 14 天内曾在此驻留均不视为故地重游。
+    final isHabitualPreciseSpot =
+        totalGeoTaggedHistorical >= minLocationNotesForHabitualCheck &&
+            (preciseGeoHistoricalCount / totalGeoTaggedHistorical) >=
+                habitualPreciseGeoShareThreshold;
+    final canEmitPreciseRevisit =
+        !isHabitualPreciseSpot && !hasRecentPreciseGeoPresence;
+    if (canEmitPreciseRevisit) {
+      for (final item in _subsample(
+        preciseGeoHits,
+        maxChannelCandidates,
+        todayOrd,
+        surfaceSalt + 5,
+      )) {
+        final ageDays = now.difference(item.date).inDays;
+        final canPromote = ageDays >= minNoteAgeDaysForLocationPromotion;
+        addHit(
+          item,
+          HomeMemoryReason.sameLocation,
+          canPromote ? preciseGeoPriority : cappedLocationPriority,
+          isPreciseGeo: true,
+        );
+      }
     }
 
     // 3. 往月今日
@@ -587,11 +633,18 @@ class MemoryRecommendationEngine {
       addHit(item, HomeMemoryReason.monthAgoToday, monthAgoPriority);
     }
 
-    // 4. 行政区级故地重游（统一双端小库 >= 20 & 年龄 >= 14 天保护）
-    if (districtHits.isNotEmpty) {
+    // 4. 行政区级故地重游（常驻区占比 >= 35% 或近 14 天曾在该区记录时直接抑制，
+    //    并统一双端小库 >= 20 & 年龄 >= 14 天保护）
+    final isHabitualDistrict =
+        totalLocationTaggedHistorical >= minLocationNotesForHabitualCheck &&
+            (districtHistoricalCount / totalLocationTaggedHistorical) >=
+                habitualDistrictShareThreshold;
+    final canEmitDistrictRevisit =
+        !isHabitualDistrict && !hasRecentDistrictPresence;
+    if (canEmitDistrictRevisit && districtHits.isNotEmpty) {
       final rawLocPriority = spc.calcLocationPriority(
-        districtHits.length + preciseGeoHits.length,
-        totalCount,
+        max(districtHistoricalCount, districtHits.length),
+        max(totalLocationTaggedHistorical, 1),
       );
       final canDbPromote = totalCount >= smallDbMinNotesForLocationPromotion;
       for (final item in _subsample(

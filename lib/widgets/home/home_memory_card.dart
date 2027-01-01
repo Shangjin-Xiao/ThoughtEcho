@@ -47,6 +47,53 @@ class HomeMemoryCard extends StatefulWidget {
   /// 是否为卡片组最前面的那张；背景露边卡片不响应悬停与点击。
   final bool isActive;
 
+  /// 中篇回忆相对正文基准（`bodyLarge`）的缩放倍率。
+  static const double _mediumBodyScale = 1.15;
+
+  /// 按笔记字数与显式行数从 `textTheme` 派生由大到小的自适应正文样式阶梯。
+  ///
+  /// - 极短摘录（<= 35 字且 <= 2 行、无媒体）：优先 `headlineSmall`，逐级回退至 `bodyLarge`
+  /// - 短笔记（<= 75 字且 <= 4 行）：优先 `titleLarge`，逐级回退至 `bodyLarge`
+  /// - 中等篇幅（<= 140 字且 <= 6 行）：优先 `bodyLarge * 1.15`，回退至 `bodyLarge`
+  /// - 长笔记：直接使用 `bodyLarge`
+  ///
+  /// 所有样式均从主题 `TextTheme` 派生，保留字体族、字重与 `TextScaler` 无障碍缩放。
+  static List<TextStyle> adaptiveBodyStyles(
+    TextTheme textTheme, {
+    required Color color,
+    required String plainText,
+    required bool hasMedia,
+  }) {
+    final trimmed = plainText.trim();
+    final charCount = trimmed.runes.length;
+    final explicitLines = trimmed.isEmpty ? 0 : trimmed.split('\n').length;
+
+    final baseBody = (textTheme.bodyLarge ?? const TextStyle()).copyWith(
+      color: color,
+    );
+    final baseBodyFontSize = baseBody.fontSize;
+    final mediumBody = baseBodyFontSize != null
+        ? baseBody.copyWith(fontSize: baseBodyFontSize * _mediumBodyScale)
+        : (textTheme.titleMedium ?? baseBody).copyWith(color: color);
+    final compactBody = (textTheme.titleLarge ?? mediumBody).copyWith(
+      color: color,
+    );
+    final editorialBody = (textTheme.headlineSmall ?? compactBody).copyWith(
+      color: color,
+    );
+
+    if (charCount <= 35 && explicitLines <= 2 && !hasMedia) {
+      return <TextStyle>[editorialBody, compactBody, mediumBody, baseBody];
+    }
+    if (charCount <= 75 && explicitLines <= 4) {
+      return <TextStyle>[compactBody, mediumBody, baseBody];
+    }
+    if (charCount <= 140 && explicitLines <= 6) {
+      return <TextStyle>[mediumBody, baseBody];
+    }
+    return <TextStyle>[baseBody];
+  }
+
   /// 卡片的整体内边距，与 `SlidingCard` 保持同一套按屏高分档的取值。
   static double responsivePadding(double screenHeight) {
     if (screenHeight < 550) return 12.0;
@@ -337,9 +384,6 @@ class _MemoryBodyAndFooter extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final textStyle = (theme.textTheme.bodyLarge ?? const TextStyle()).copyWith(
-      color: colorScheme.onSurface,
-    );
     final textScaler = MediaQuery.textScalerOf(context);
     final textDirection = Directionality.of(context);
     final locale = Localizations.maybeLocaleOf(context);
@@ -357,45 +401,72 @@ class _MemoryBodyAndFooter extends StatelessWidget {
         final media = isRich
             ? DeltaMediaCache.of(quote.deltaContent)
             : DeltaMediaSummary.empty;
-
-        final lineHeight = _lineHeightOf(
-          textStyle,
-          textScaler,
-          textDirection,
-          locale,
+        final plainText = isRich
+            ? QuoteTextExtractor.extractPlainText(quote).trim()
+            : quote.content.trim();
+        final candidateStyles = HomeMemoryCard.adaptiveBodyStyles(
+          theme.textTheme,
+          color: colorScheme.onSurface,
+          plainText: plainText,
+          hasMedia: media.hasMedia,
         );
 
-        // 空间放不下「至少三行字 + 缩略图」时舍弃缩略图，正文优先。
         final thumbSize = math.min(_maxThumbSize, bodyHeight * 0.3);
-        final showMedia = media.hasMedia &&
-            width.isFinite &&
-            bodyHeight >= lineHeight * 3 + thumbSize + _mediaGap &&
-            thumbSize >= 36;
-        final textHeight = showMedia
-            ? math.max(0.0, bodyHeight - thumbSize - _mediaGap)
-            : bodyHeight;
+        late double lineHeight;
+        late bool showMedia;
+        late _Excerpt excerpt;
+        var isBaseBodyTier = true;
 
-        final excerpt = _buildExcerpt(
-          context: context,
-          isRich: isRich,
-          style: textStyle,
-          width: width,
-          height: textHeight,
-          lineHeight: lineHeight,
-          textScaler: textScaler,
-          textDirection: textDirection,
-          locale: locale,
-        );
-
-        Widget textBlock = PaperRuleBackground(
-          borderRadius: BorderRadius.zero,
-          isolateRepaint: false,
-          child: SizedBox(
+        // 从最匹配的展示字阶开始尝试；若受小屏或大号无障碍字阶限制发生截断，
+        // 自动逐级回落至 bodyLarge，保证短笔记不溢出、长笔记平滑衔接底栏淡出。
+        for (var i = 0; i < candidateStyles.length; i++) {
+          final style = candidateStyles[i];
+          final candidateLineHeight = _lineHeightOf(
+            style,
+            textScaler,
+            textDirection,
+            locale,
+          );
+          // 空间放不下「至少三行字 + 缩略图」时舍弃缩略图，正文优先。
+          final candidateShowMedia = media.hasMedia &&
+              width.isFinite &&
+              bodyHeight >= candidateLineHeight * 3 + thumbSize + _mediaGap &&
+              thumbSize >= 36;
+          final textHeight = candidateShowMedia
+              ? math.max(0.0, bodyHeight - thumbSize - _mediaGap)
+              : bodyHeight;
+          final candidateExcerpt = _buildExcerpt(
+            context: context,
+            isRich: isRich,
+            style: style,
             width: width,
-            height: excerpt.height,
-            child: excerpt.child,
-          ),
+            height: textHeight,
+            lineHeight: candidateLineHeight,
+            textScaler: textScaler,
+            textDirection: textDirection,
+            locale: locale,
+          );
+          lineHeight = candidateLineHeight;
+          showMedia = candidateShowMedia;
+          excerpt = candidateExcerpt;
+          isBaseBodyTier = i == candidateStyles.length - 1;
+          if (!candidateExcerpt.truncated || isBaseBodyTier) {
+            break;
+          }
+        }
+
+        Widget textBlock = SizedBox(
+          width: width,
+          height: excerpt.height,
+          child: excerpt.child,
         );
+        if (isBaseBodyTier) {
+          textBlock = PaperRuleBackground(
+            borderRadius: BorderRadius.zero,
+            isolateRepaint: false,
+            child: textBlock,
+          );
+        }
 
         if (excerpt.truncated && excerpt.height > 0) {
           final fadeFraction =

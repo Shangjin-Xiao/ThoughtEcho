@@ -318,7 +318,19 @@ class HomeCardDeckController extends ChangeNotifier {
       return;
     }
 
-    _candidates = List<HomeMemoryCandidate>.from(ranked);
+    final nextPool = List<HomeMemoryCandidate>.from(ranked);
+    final currentActive = _activeMemory;
+    if (currentActive != null) {
+      final activeId = currentActive.quote.id;
+      if (activeId != null && activeId.isNotEmpty) {
+        final existingIdx = nextPool.indexWhere((c) => c.quote.id == activeId);
+        if (existingIdx != -1) {
+          nextPool.removeAt(existingIdx);
+        }
+      }
+      nextPool.insert(0, currentActive);
+    }
+    _candidates = nextPool;
 
     if (!_isMemoryCardEnabled()) {
       return;
@@ -400,7 +412,9 @@ class HomeCardDeckController extends ChangeNotifier {
         return;
       }
 
-      if (!_userManuallyCycledMemory) {
+      // 前卡一旦已呈现给用户，后台定位/天气晚到绝不原地覆写前卡，彻底消除冷启动连闪；
+      // 仅在尚未展示任何回忆卡时补全，否则新候选保留在候选池供下次手动切换平滑展示。
+      if (_activeMemory == null && !_userManuallyCycledMemory) {
         _activeMemory = hydrated;
         _pendingLocationCue = null;
         _recomputeVisibleSlots();
