@@ -1679,4 +1679,472 @@ void main() {
     // 设备地址为空时初始化会有一次设备反查；点选确认不得再发起第二次
     expect(reverseCalls, 1);
   });
+
+  testWidgets('分页失败不触发滚动请求风暴，底部展示重试并在点击后恢复加载', (WidgetTester tester) async {
+    final fakeLoc = _FakeLocationService(
+      position: _mockPosition(latitude: 30.0000, longitude: 120.0000),
+      formattedLocation: '示例国,示例省,示例市,示例区',
+    );
+    final page1 = List.generate(
+      20,
+      (i) => PlaceInfo(
+        name: 'MockPOI-$i',
+        latitude: 30.0000 + (i * 0.0005),
+        longitude: 120.0000 + (i * 0.0005),
+        address: '示例街道 $i 号',
+        distanceMeters: 100 + i * 20,
+      ),
+    );
+    final page2 = [
+      const PlaceInfo(
+        name: 'MockPOI-Page2-0',
+        latitude: 30.0200,
+        longitude: 120.0200,
+        address: '示例二期街道 1 号',
+        distanceMeters: 900,
+      ),
+    ];
+
+    var failPage2 = true;
+    final fakeSearch = _FakePlaceSearchService(
+      onGetNearbyPlaces: (offset, limit) async {
+        if (offset == 0) return page1;
+        if (failPage2) {
+          throw Exception('Page 2 network error');
+        }
+        return page2;
+      },
+    );
+
+    await tester.pumpWidget(_wrapPicker(
+      child: NearbyLocationPicker(
+        locationService: fakeLoc,
+        placeSearchService: fakeSearch,
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(fakeSearch.callCount, 1);
+    expect(fakeSearch.requestedOffsets, [0]);
+
+    // 首次滑到底部触发第 2 页加载并失败
+    await tester.drag(find.byType(ListView), const Offset(0, -2000));
+    await tester.pumpAndSettle();
+
+    expect(fakeSearch.callCount, 2);
+    expect(fakeSearch.requestedOffsets, [0, 20]);
+
+    // 继续滚动到底部使底部重试横条可见，同时验证多次向下滑动不会触发请求风暴
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('nearby_picker_load_more_error')),
+      200,
+      scrollable: find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(
+      find.byKey(const ValueKey('nearby_picker_load_more_error')),
+      findsOneWidget,
+    );
+
+    for (var i = 0; i < 4; i++) {
+      await tester.drag(find.byType(ListView), const Offset(0, -800));
+      await tester.pumpAndSettle();
+    }
+    expect(fakeSearch.callCount, 2);
+    expect(fakeSearch.requestedOffsets, [0, 20]);
+
+    // 恢复网络并点击底部重试按钮
+    failPage2 = false;
+    final retryFinder = find.descendant(
+      of: find.byKey(const ValueKey('nearby_picker_load_more_error')),
+      matching: find.text('重试'),
+    );
+    await tester.ensureVisible(retryFinder);
+    await tester.tap(retryFinder);
+    await tester.pumpAndSettle();
+
+    expect(fakeSearch.callCount, 3);
+    expect(fakeSearch.requestedOffsets, [0, 20, 20]);
+    expect(
+      find.byKey(const ValueKey('nearby_picker_load_more_error')),
+      findsNothing,
+    );
+
+    await tester.scrollUntilVisible(
+      find.text('MockPOI-Page2-0'),
+      100,
+      scrollable: find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(find.text('MockPOI-Page2-0'), findsOneWidget);
+  });
+
+  testWidgets('刷新与分页并发竞态隔离：旧代次响应被丢弃，列表排序与 nextOffset 以最新代次为准',
+      (WidgetTester tester) async {
+    final fakeLoc = _FakeLocationService(
+      position: _mockPosition(latitude: 30.0000, longitude: 120.0000),
+      formattedLocation: '示例国,示例省,示例市,示例区',
+    );
+    final initPage = List.generate(
+      20,
+      (i) => PlaceInfo(
+        name: 'MockPOI-Init-$i',
+        latitude: 30.0000 + (i * 0.0005),
+        longitude: 120.0000 + (i * 0.0005),
+        distanceMeters: 500 + i * 10,
+      ),
+    );
+    // 刷新结果故意包含乱序距离与首屏同名同坐标条目，验证刷新路径排序与去重顺序
+    final freshPage = <PlaceInfo>[
+      const PlaceInfo(
+        name: 'MockPOI-Init-0',
+        latitude: 30.0000,
+        longitude: 120.0000,
+        distanceMeters: 200,
+      ),
+      const PlaceInfo(
+        name: 'MockPOI-Fresh-Near',
+        latitude: 30.0010,
+        longitude: 120.0010,
+        distanceMeters: 120,
+      ),
+      ...List.generate(
+        18,
+        (i) => PlaceInfo(
+          name: 'MockPOI-Fresh-$i',
+          latitude: 30.0100 + (i * 0.0005),
+          longitude: 120.0100 + (i * 0.0005),
+          distanceMeters: 300 + i * 15,
+        ),
+      ),
+    ];
+
+    final stalePage2Completer = Completer<List<PlaceInfo>>();
+    final refreshCompleter = Completer<List<PlaceInfo>>();
+    final stalePage2AfterRefreshCompleter = Completer<List<PlaceInfo>>();
+
+    var callIndex = 0;
+    final fakeSearch = _FakePlaceSearchService(
+      onGetNearbyPlaces: (offset, limit) {
+        callIndex++;
+        if (callIndex == 1) {
+          return Future.value(initPage);
+        }
+        if (callIndex == 2) {
+          // 第一次分页请求（将在刷新开始后晚到）
+          return stalePage2Completer.future;
+        }
+        if (callIndex == 3) {
+          // 刷新请求
+          return refreshCompleter.future;
+        }
+        if (callIndex == 4) {
+          // 刷新完成后的新一轮分页请求
+          return stalePage2AfterRefreshCompleter.future;
+        }
+        return Future.value(const []);
+      },
+    );
+
+    await tester.pumpWidget(_wrapPicker(
+      child: NearbyLocationPicker(
+        locationService: fakeLoc,
+        placeSearchService: fakeSearch,
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(fakeSearch.requestedOffsets, [0]);
+
+    // 1. 滑动到底部发起在途分页请求（offset=20）
+    await tester.drag(find.byType(ListView), const Offset(0, -2000));
+    await tester.pump();
+    expect(fakeSearch.callCount, 2);
+    expect(fakeSearch.requestedOffsets, [0, 20]);
+
+    // 2. 分页尚未返回时触发刷新（offset=0）
+    final dynamic state = tester.state(find.byType(NearbyLocationPicker));
+    unawaited(state.debugRefreshNearbyPlacesForTest() as Future<void>);
+    await tester.pump();
+    expect(fakeSearch.callCount, 3);
+    expect(fakeSearch.requestedOffsets, [0, 20, 0]);
+
+    // 3. 旧分页响应先返回：必须被 _placesEpoch 丢弃，且不得提前解锁滚动加载
+    stalePage2Completer.complete(const [
+      PlaceInfo(
+        name: 'MockPOI-Stale-Page2',
+        latitude: 30.0001,
+        longitude: 120.0001,
+        distanceMeters: 50,
+      ),
+    ]);
+    await tester.pump();
+    expect(find.text('MockPOI-Stale-Page2'), findsNothing);
+    expect(find.byType(AppInlineLoadingIndicator), findsOneWidget);
+
+    // 4. 新刷新响应返回：列表内容、排序与去重以最新代次为准
+    refreshCompleter.complete(freshPage);
+    await tester.pumpAndSettle();
+
+    expect(find.text('MockPOI-Stale-Page2'), findsNothing);
+    expect(find.text('MockPOI-Fresh-Near'), findsOneWidget);
+    expect(find.text('MockPOI-Init-0'), findsOneWidget);
+    final nearDy = tester.getTopLeft(find.text('MockPOI-Fresh-Near')).dy;
+    final init0Dy = tester.getTopLeft(find.text('MockPOI-Init-0')).dy;
+    expect(nearDy, lessThan(init0Dy), reason: '刷新后列表应按距离升序排列');
+
+    // 5. 再次滑到底部：验证 nextOffset 严格按最新刷新结果计数（20），发起第 4 次请求
+    await tester.drag(find.byType(ListView), const Offset(0, -2500));
+    await tester.pump();
+    expect(fakeSearch.callCount, 4);
+    expect(fakeSearch.requestedOffsets, [0, 20, 0, 20]);
+
+    // 清理未完成的 Completer 并在反向交错（刷新先回、旧分页后回）中验证不污染
+    final secondRefreshCompleter = Completer<List<PlaceInfo>>();
+    fakeSearch.onGetNearbyPlaces = (offset, limit) {
+      return secondRefreshCompleter.future;
+    };
+    unawaited(state.debugRefreshNearbyPlacesForTest() as Future<void>);
+    await tester.pump();
+
+    secondRefreshCompleter.complete(const [
+      PlaceInfo(
+        name: 'MockPOI-Latest-Only',
+        latitude: 30.0020,
+        longitude: 120.0020,
+        distanceMeters: 150,
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('MockPOI-Latest-Only'), findsOneWidget);
+
+    // 第 4 次旧分页在最新刷新完成后才返回，必须被丢弃
+    stalePage2AfterRefreshCompleter.complete(const [
+      PlaceInfo(
+        name: 'MockPOI-Late-Ghost',
+        latitude: 30.0025,
+        longitude: 120.0025,
+        distanceMeters: 60,
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('MockPOI-Latest-Only'), findsOneWidget);
+    expect(find.text('MockPOI-Late-Ghost'), findsNothing);
+  });
+
+  testWidgets('定位缺失时搜索早退不永久卡死在搜索中态，定位恢复后可正常搜索', (WidgetTester tester) async {
+    final fakeLoc = _MutableLocationService();
+    final fakeSearch = _FakePlaceSearchService(
+      searchResults: const [
+        PlaceInfo(
+          name: 'MockPOI-SearchHit',
+          latitude: 30.0030,
+          longitude: 120.0030,
+          address: '示例搜索街道 8 号',
+          distanceMeters: 220,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(_wrapPicker(
+      child: NearbyLocationPicker(
+        locationService: fakeLoc,
+        placeSearchService: fakeSearch,
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // 定位失败且无初始坐标，进入失败界面
+    expect(find.text('重试'), findsOneWidget);
+
+    // 在定位未就绪状态下触发搜索输入与防抖、以及直接提交搜索，均不得卡死在搜索中态
+    final dynamic state = tester.state(find.byType(NearbyLocationPicker));
+    state.debugOnSearchChangedForTest('MockKeyword');
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(state.debugIsSearchingForTest, isFalse);
+    expect(state.debugIsSearchErrorForTest, isTrue);
+    expect(fakeSearch.searchCallCount, 0);
+    expect(find.text('正在搜索地点...'), findsNothing);
+
+    await (state.debugExecuteSearchForTest('MockKeyword') as Future<void>);
+    await tester.pump();
+    expect(state.debugIsSearchingForTest, isFalse);
+    expect(state.debugIsSearchErrorForTest, isTrue);
+    expect(fakeSearch.searchCallCount, 0);
+
+    // 清空关键词可正常复位为空闲态
+    state.debugOnSearchChangedForTest('');
+    await tester.pump();
+    expect(state.debugIsSearchingForTest, isFalse);
+    expect(state.debugIsSearchErrorForTest, isFalse);
+
+    // 定位恢复后点击重试，进入就绪态并正常完成搜索
+    fakeLoc.position = _mockPosition(latitude: 30.0000, longitude: 120.0000);
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'MockKeyword');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+
+    expect(fakeSearch.searchCallCount, 1);
+    expect(find.text('MockPOI-SearchHit'), findsOneWidget);
+  });
+
+  testWidgets('选中态互斥与初始 POI 匹配不变量：自动匹配、切回系统定位与点选候选路径一致',
+      (WidgetTester tester) async {
+    final fakeLoc = _FakeLocationService(
+      position: _mockPosition(latitude: 30.0000, longitude: 120.0000),
+      formattedLocation: '示例国,示例省,示例市,示例区',
+    );
+    const matchedInitialPlace = PlaceInfo(
+      name: 'MockPOI-Initial',
+      latitude: 30.0010,
+      longitude: 120.0010,
+      address: '示例初始街道 1 号',
+      distanceMeters: 150,
+    );
+    const otherPlace = PlaceInfo(
+      name: 'MockPOI-Other',
+      latitude: 30.0020,
+      longitude: 120.0020,
+      address: '示例候选街道 2 号',
+      distanceMeters: 300,
+      storageLocation: '示例国,示例省,示例市,示例新区',
+    );
+    final fakeSearch = _FakePlaceSearchService(
+      places: const [matchedInitialPlace, otherPlace],
+    );
+
+    // 场景 A：初始 POI 自动匹配候选列表项，系统定位项与其它候选保持未选中，直接确认保留初始信息
+    LocationPickerResult? resultA;
+    await _pumpPickerWithNavigation(
+      tester,
+      picker: NearbyLocationPicker(
+        initialLatitude: 30.0010,
+        initialLongitude: 120.0010,
+        initialLocation: '示例国,示例省,示例市,示例区',
+        initialPoiName: 'MockPOI-Initial',
+        locationService: fakeLoc,
+        placeSearchService: fakeSearch,
+      ),
+      onResult: (res) => resultA = res,
+    );
+
+    final systemTile = tester.widget<ListTile>(
+      find.byKey(const ValueKey('nearby_picker_system_location_tile')),
+    );
+    final initialTile = tester.widget<ListTile>(
+      find.ancestor(
+        of: find.text('MockPOI-Initial'),
+        matching: find.byType(ListTile),
+      ),
+    );
+    final otherTile = tester.widget<ListTile>(
+      find.ancestor(
+        of: find.text('MockPOI-Other'),
+        matching: find.byType(ListTile),
+      ),
+    );
+    expect(systemTile.selected, isFalse);
+    expect(initialTile.selected, isTrue);
+    expect(otherTile.selected, isFalse);
+
+    await tester
+        .tap(find.byKey(const ValueKey('nearby_picker_confirm_button')));
+    await tester.pumpAndSettle();
+
+    expect(resultA, isNotNull);
+    expect(resultA!.poiName, 'MockPOI-Initial');
+    expect(resultA!.location, '示例国,示例省,示例市,示例区');
+    expect(resultA!.latitude, 30.0010);
+    expect(resultA!.longitude, 120.0010);
+
+    // 场景 B：点选另一候选 POI，互斥切换并返回候选信息
+    LocationPickerResult? resultB;
+    await _pumpPickerWithNavigation(
+      tester,
+      picker: NearbyLocationPicker(
+        initialLatitude: 30.0010,
+        initialLongitude: 120.0010,
+        initialLocation: '示例国,示例省,示例市,示例区',
+        initialPoiName: 'MockPOI-Initial',
+        locationService: fakeLoc,
+        placeSearchService: fakeSearch,
+      ),
+      onResult: (res) => resultB = res,
+    );
+
+    await tester.tap(find.text('MockPOI-Other'));
+    await tester.pumpAndSettle();
+
+    expect(resultB, isNotNull);
+    expect(resultB!.poiName, 'MockPOI-Other');
+    expect(resultB!.location, '示例国,示例省,示例市,示例新区');
+    expect(resultB!.latitude, 30.0020);
+    expect(resultB!.longitude, 120.0020);
+
+    // 场景 C：点击第一项切回系统定位，返回设备坐标且不残留初始 POI
+    LocationPickerResult? resultC;
+    await _pumpPickerWithNavigation(
+      tester,
+      picker: NearbyLocationPicker(
+        initialLatitude: 30.0010,
+        initialLongitude: 120.0010,
+        initialLocation: '示例国,示例省,示例市,示例区',
+        initialPoiName: 'MockPOI-Initial',
+        locationService: fakeLoc,
+        placeSearchService: fakeSearch,
+      ),
+      onResult: (res) => resultC = res,
+    );
+
+    await tester
+        .tap(find.byKey(const ValueKey('nearby_picker_system_location_tile')));
+    await tester.pumpAndSettle();
+
+    expect(resultC, isNotNull);
+    expect(resultC!.poiName, isNull);
+    expect(resultC!.location, '示例国,示例省,示例市,示例区');
+    expect(resultC!.latitude, 30.0000);
+    expect(resultC!.longitude, 120.0000);
+  });
+}
+
+class _MutableLocationService extends ChangeNotifier
+    implements LocationService {
+  Position? position;
+  String formattedLocation = '示例国,示例省,示例市,示例区';
+
+  @override
+  Position? get currentPosition => position;
+
+  @override
+  String? get currentPoiName => null;
+
+  @override
+  Future<Position?> getCurrentLocation({
+    bool highAccuracy = false,
+    bool skipPermissionRequest = false,
+  }) async {
+    return position;
+  }
+
+  @override
+  String getFormattedLocation() => formattedLocation;
+
+  @override
+  Future<Map<String, String>?> reverseGeocodePoint(
+    double latitude,
+    double longitude,
+  ) async =>
+      null;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
