@@ -220,6 +220,7 @@ class _NoteFullEditorPageState extends State<NoteFullEditorPage> {
       GlobalKey<quill.EditorState>();
 
   bool _isOpeningLocationPicker = false;
+  bool _isPoppingAfterSave = false;
 
   void _updateState(VoidCallback fn) {
     if (!mounted) return;
@@ -259,7 +260,7 @@ class _NoteFullEditorPageState extends State<NoteFullEditorPage> {
     // 如果是编辑模式，异步获取完整笔记数据
     if (widget.initialQuote != null && widget.initialQuote!.id != null) {
       _editorState
-        ..setFullQuoteLoading(true)
+        ..beginFullQuoteHydration()
         ..setFullInitialQuote(widget.initialQuote); // 先使用传入的数据
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _fetchFullQuote();

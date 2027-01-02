@@ -5,12 +5,16 @@ part of '../note_full_editor_page.dart';
 extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
   /// 异步获取完整笔记数据（去重保存 Future，供快速保存与 AI 入口等待补全）
   Future<void> _fetchFullQuote() {
+    if (_editorState.isFullQuoteHydrated) {
+      return Future<void>.value();
+    }
     final existing = _editorState.fullQuoteFetchFuture;
     if (existing != null) return existing;
     if (!mounted || widget.initialQuote?.id == null) {
       return Future<void>.value();
     }
 
+    _editorState.beginFullQuoteHydration();
     final future = _runFetchFullQuote();
     _editorState.fullQuoteFetchFuture = future;
     return future;
@@ -22,25 +26,28 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
     try {
       final db = Provider.of<DatabaseService>(context, listen: false);
       final fullQuote = await db.getQuoteById(widget.initialQuote!.id!);
-      if (fullQuote != null && mounted) {
-        _updateState(() {
-          _editorState.isFullQuoteHydrated = true;
-          _editorState.fullInitialQuote = fullQuote;
-          // 如果列表页传入的是精简版 Quote，这里的补全不应被算作用户修改。
-          _metadataState.hydrateAiAnalysisIfUnchanged(fullQuote.aiAnalysis);
-        });
+      if (!mounted) return;
+      if (fullQuote != null) {
+        _editorState.completeFullQuoteHydration(fullQuote);
+        // 如果列表页传入的是精简版 Quote，这里的补全不应被算作用户修改。
+        final previousAiAnalysis = _metadataState.currentAiAnalysis;
+        _metadataState.hydrateAiAnalysisIfUnchanged(fullQuote.aiAnalysis);
+        if (_metadataState.currentAiAnalysis != previousAiAnalysis) {
+          _updateState(() {});
+        }
         logDebug('已获取完整笔记数据，ID: ${fullQuote.id}');
+      } else {
+        _editorState.failFullQuoteHydration();
       }
     } catch (e) {
       logDebug('获取完整笔记数据失败: $e');
+      _editorState.failFullQuoteHydration();
     } finally {
       if (!_editorState.isFullQuoteHydrated) {
         _editorState.fullQuoteFetchFuture = null;
-      }
-      if (mounted) {
-        _updateState(() {
-          _editorState.isLoadingFullQuote = false;
-        });
+        if (_editorState.isLoadingFullQuote) {
+          _editorState.failFullQuoteHydration();
+        }
       }
     }
   }
@@ -107,15 +114,15 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
         // P2: Fallback 到从纯文本生成富文本
         logDebug('无富文本内容，尝试从纯文本生成富文本表示...');
         await _initializeFromPlainTextFallback(plainContent);
+        _editorState.markDocumentLoaded();
       } else {
         logDebug('使用纯文本初始化编辑器');
-        _editorState.richTextLoadFailed = false;
         _initializeAsPlainText();
+        _editorState.markDocumentLoaded();
       }
     } catch (e) {
       logDebug('文档初始化失败: $e，尝试使用纯文本fallback');
-      _editorState.richTextLoadFailed =
-          widget.initialQuote?.deltaContent != null;
+      final degradedRichText = widget.initialQuote?.deltaContent != null;
       try {
         final plainContent = widget.initialQuote?.content ??
             _editorState.fullInitialQuote?.content;
@@ -128,8 +135,15 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
         logDebug('纯文本fallback也失败: $fallbackError，初始化为空');
         _initializeAsPlainText();
       }
+      if (degradedRichText) {
+        _editorState.markDocumentLoadDegraded();
+      } else {
+        _editorState.markDocumentLoaded();
+      }
     } finally {
-      _editorState.draftLoaded = true;
+      if (!_editorState.isDocumentInitialized) {
+        _editorState.markDocumentLoaded();
+      }
     }
   }
 
@@ -256,10 +270,10 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
         case RichTextInitStrategy.plainTextFallback:
           // 临界状态
           logDebug('内存不足，回退到纯文本模式');
-          _editorState.richTextLoadFailed = true;
           final plainContent = widget.initialQuote?.content ??
               _editorState.fullInitialQuote?.content;
           _initializeAsPlainText(plainContent);
+          _editorState.markDocumentLoadDegraded();
           return;
         case RichTextInitStrategy.chunked:
           // 10M字符以上
@@ -278,11 +292,11 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
       }
     } catch (e) {
       logDebug('富文本初始化失败: $e，回退到纯文本');
-      _editorState.richTextLoadFailed = true;
       if (!mounted) return;
       final plainContent = widget.initialQuote?.content ??
           _editorState.fullInitialQuote?.content;
       _initializeAsPlainText(plainContent);
+      _editorState.markDocumentLoadDegraded();
     }
   }
 
@@ -315,7 +329,7 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
             savedDocumentDelta: loadedDelta,
             markCleanIfUnchanged: true,
           );
-          _editorState.richTextLoadFailed = false;
+          _editorState.markDocumentLoaded();
         });
         logDebug('富文本内容直接初始化完成');
       }
@@ -358,7 +372,7 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
             savedDocumentDelta: loadedDelta,
             markCleanIfUnchanged: true,
           );
-          _editorState.richTextLoadFailed = false;
+          _editorState.markDocumentLoaded();
         });
         logDebug('富文本内容后台初始化完成');
       }
@@ -430,7 +444,7 @@ extension _NoteEditorDocumentInit on _NoteFullEditorPageState {
             savedDocumentDelta: loadedDelta,
             markCleanIfUnchanged: true,
           );
-          _editorState.richTextLoadFailed = false;
+          _editorState.markDocumentLoaded();
         });
         logDebug('超大富文本内容分段加载完成');
       }

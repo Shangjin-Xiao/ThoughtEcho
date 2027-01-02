@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_quill/flutter_quill.dart';
 import 'package:provider/provider.dart';
@@ -67,6 +68,45 @@ class _SlowSaveDatabaseService extends ChangeNotifier
   Future<void> addQuote(Quote quote) async {
     addQuoteCallCount += 1;
     await _saveCompleter.future;
+  }
+
+  @override
+  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ConfigurableSaveDatabaseService extends ChangeNotifier
+    implements DatabaseService {
+  _ConfigurableSaveDatabaseService({
+    this.fullQuote,
+    this.updateResult = QuoteUpdateResult.updated,
+  });
+
+  final Quote? fullQuote;
+  QuoteUpdateResult updateResult;
+  bool throwOnSave = false;
+  int addQuoteCallCount = 0;
+  int updateQuoteCallCount = 0;
+
+  @override
+  Future<Quote?> getQuoteById(String id, {bool includeDeleted = false}) async {
+    return fullQuote;
+  }
+
+  @override
+  Future<void> addQuote(Quote quote) async {
+    addQuoteCallCount += 1;
+    if (throwOnSave) {
+      throw Exception('Simulated DB write error');
+    }
+  }
+
+  @override
+  Future<QuoteUpdateResult> updateQuote(Quote quote) async {
+    updateQuoteCallCount += 1;
+    if (throwOnSave) {
+      throw Exception('Simulated DB update error');
+    }
+    return updateResult;
   }
 
   @override
@@ -1473,5 +1513,166 @@ void main() {
     );
     expect(finalDraft, isNotNull);
     expect(finalDraft!['plainText'], 'Draft alpha beta');
+  });
+
+  testWidgets(
+      'draft auto-save resumes after updateQuote conflict and DB exception failures',
+      (tester) async {
+    final existingQuote = Quote(
+      id: 'quote-save-fail-1',
+      content: 'Initial body',
+      date: '2026-03-29T00:00:00.000Z',
+      editSource: 'fullscreen',
+    );
+    final db = _ConfigurableSaveDatabaseService(
+      fullQuote: existingQuote,
+      updateResult: QuoteUpdateResult.notFound,
+    );
+
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<DatabaseService>.value(value: db),
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _TestSettingsService(),
+        ),
+        ChangeNotifierProvider<FeatureGuideService>(
+          create: (_) => _TestFeatureGuideService(),
+        ),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: const [
+          ...AppLocalizations.localizationsDelegates,
+          FlutterQuillLocalizations.delegate,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: NoteFullEditorPage(
+          initialContent: existingQuote.content,
+          initialQuote: existingQuote,
+          skipDefaultMetadataAutofill: true,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    final controller =
+        tester.widget<QuillEditor>(find.byType(QuillEditor)).controller;
+    controller.replaceText(
+      existingQuote.content.length,
+      0,
+      ' edit 1',
+      TextSelection.collapsed(offset: existingQuote.content.length + 7),
+    );
+    await tester.pump();
+
+    // Save fails with QuoteUpdateResult.notFound
+    await tester.tap(find.byIcon(Icons.save));
+    await tester.pumpAndSettle();
+    expect(db.updateQuoteCallCount, 1);
+
+    // Continued editing must still trigger 2s debounced draft persistence
+    controller.replaceText(
+      controller.document.length - 1,
+      0,
+      ' after conflict',
+      TextSelection.collapsed(offset: controller.document.length + 14),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+
+    final draftAfterConflict = await _runDbAfterFlush(
+      tester,
+      () => draftService.getLatestDraft(),
+    );
+    expect(draftAfterConflict, isNotNull);
+    expect(
+      draftAfterConflict!['plainText'],
+      'Initial body edit 1 after conflict',
+    );
+
+    // Next save fails with DB exception
+    db.throwOnSave = true;
+    await tester.tap(find.byIcon(Icons.save));
+    await tester.pumpAndSettle();
+    expect(db.updateQuoteCallCount, 2);
+
+    controller.replaceText(
+      controller.document.length - 1,
+      0,
+      ' after error',
+      TextSelection.collapsed(offset: controller.document.length + 11),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+
+    final draftAfterError = await _runDbAfterFlush(
+      tester,
+      () => draftService.getLatestDraft(),
+    );
+    expect(draftAfterError, isNotNull);
+    expect(
+      draftAfterError!['plainText'],
+      'Initial body edit 1 after conflict after error',
+    );
+  });
+
+  testWidgets(
+      'draft auto-save resumes after Ctrl+S (popOnSuccess: false) and persists subsequent edits',
+      (tester) async {
+    final db = _ConfigurableSaveDatabaseService();
+
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<DatabaseService>.value(value: db),
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _TestSettingsService(),
+        ),
+        ChangeNotifierProvider<FeatureGuideService>(
+          create: (_) => _TestFeatureGuideService(),
+        ),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: const [
+          ...AppLocalizations.localizationsDelegates,
+          FlutterQuillLocalizations.delegate,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: const NoteFullEditorPage(
+          initialContent: 'First saved paragraph',
+          skipDefaultMetadataAutofill: true,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // Save via Ctrl+S (popOnSuccess: false)
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyS);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyS);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await _flushDraftIo(tester);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(db.addQuoteCallCount, 1);
+
+    // Continue typing after Ctrl+S: 2s debounce must persist new draft
+    final controller =
+        tester.widget<QuillEditor>(find.byType(QuillEditor)).controller;
+    controller.replaceText(
+      controller.document.length - 1,
+      0,
+      ' + follow-up edit',
+      TextSelection.collapsed(offset: controller.document.length + 16),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+
+    final draftAfterCtrlS = await _runDbAfterFlush(
+      tester,
+      () => draftService.getLatestDraft(),
+    );
+    expect(draftAfterCtrlS, isNotNull);
+    expect(
+      draftAfterCtrlS!['plainText'],
+      'First saved paragraph + follow-up edit',
+    );
   });
 }

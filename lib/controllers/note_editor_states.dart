@@ -9,6 +9,28 @@ import 'package:flutter_quill/quill_delta.dart';
 import 'package:thoughtecho/models/quote_model.dart';
 import 'package:thoughtecho/services/location_service.dart';
 
+/// Explicit hydration lifecycle for fetching the full existing [Quote].
+enum NoteEditorHydrationState {
+  notRequired,
+  loading,
+  hydrated,
+  failed,
+}
+
+/// Explicit document initialization outcome for the rich-text editor.
+enum NoteEditorDocumentLoadState {
+  loading,
+  loaded,
+  degradedPlainText,
+}
+
+/// Explicit two-stage persistence lifecycle for saving a note.
+enum NoteEditorSaveStage {
+  idle,
+  persisting,
+  completing,
+}
+
 /// Immutable snapshot of the editor document captured when a save begins.
 class NoteEditorDocumentSnapshot {
   const NoteEditorDocumentSnapshot({
@@ -52,11 +74,12 @@ class NoteEditorState extends ChangeNotifier {
   bool _restoredFromDraft;
   bool _hasPersistedDraft;
   _DraftRevisionFingerprint? _lastPersistedDraftFingerprint;
-  bool _draftLoaded = false;
-  bool _isLoadingFullQuote = false;
-  bool _richTextLoadFailed = false;
+  NoteEditorDocumentLoadState _documentLoadState =
+      NoteEditorDocumentLoadState.loading;
+  NoteEditorHydrationState _hydrationState =
+      NoteEditorHydrationState.notRequired;
+  int _draftAutoSaveSuspensionCount = 0;
   Quote? _fullInitialQuote;
-  bool isFullQuoteHydrated = false;
   Future<void>? fullQuoteFetchFuture;
   Timer? _draftSaveTimer;
   VoidCallback? _draftChangeListener;
@@ -94,12 +117,20 @@ class NoteEditorState extends ChangeNotifier {
   bool get restoredFromDraft => _restoredFromDraft;
   bool get hasPersistedDraft => _hasPersistedDraft;
   bool get hasPendingDraftSave => _draftSaveTimer?.isActive ?? false;
-  bool get draftLoaded => _draftLoaded;
-  set draftLoaded(bool value) => setDraftLoaded(value);
-  bool get isLoadingFullQuote => _isLoadingFullQuote;
-  set isLoadingFullQuote(bool value) => setFullQuoteLoading(value);
-  bool get richTextLoadFailed => _richTextLoadFailed;
-  set richTextLoadFailed(bool value) => setRichTextLoadFailed(value);
+  NoteEditorDocumentLoadState get documentLoadState => _documentLoadState;
+  bool get isDocumentInitialized =>
+      _documentLoadState != NoteEditorDocumentLoadState.loading;
+  bool get draftLoaded => isDocumentInitialized;
+  bool get isDraftAutoSaveSuspended => _draftAutoSaveSuspensionCount > 0;
+  bool get canAutoSaveDraft =>
+      isDocumentInitialized && !isDraftAutoSaveSuspended && !_disposed;
+  NoteEditorHydrationState get hydrationState => _hydrationState;
+  bool get isLoadingFullQuote =>
+      _hydrationState == NoteEditorHydrationState.loading;
+  bool get isFullQuoteHydrated =>
+      _hydrationState == NoteEditorHydrationState.hydrated;
+  bool get richTextLoadFailed =>
+      _documentLoadState == NoteEditorDocumentLoadState.degradedPlainText;
   Quote? get fullInitialQuote => _fullInitialQuote;
   set fullInitialQuote(Quote? value) => setFullInitialQuote(value);
   int get sessionGeneration => _sessionGeneration;
@@ -376,14 +407,52 @@ class NoteEditorState extends ChangeNotifier {
     _draftChangeListener = listener;
   }
 
-  void setDraftLoaded(bool value) {
+  void markDocumentLoaded() {
+    if (_disposed ||
+        _documentLoadState != NoteEditorDocumentLoadState.loading) {
+      return;
+    }
+    _documentLoadState = NoteEditorDocumentLoadState.loaded;
+    notifyListeners();
+  }
+
+  void markDocumentLoadDegraded() {
+    if (_disposed ||
+        _documentLoadState == NoteEditorDocumentLoadState.degradedPlainText) {
+      return;
+    }
+    _documentLoadState = NoteEditorDocumentLoadState.degradedPlainText;
+    notifyListeners();
+  }
+
+  void suspendDraftAutoSave() {
     if (_disposed) return;
-    _draftLoaded = value;
+    _draftAutoSaveSuspensionCount++;
+    _draftSaveTimer?.cancel();
+    _draftSaveTimer = null;
+  }
+
+  void resumeDraftAutoSave() {
+    if (_disposed) return;
+    if (_draftAutoSaveSuspensionCount > 0) {
+      _draftAutoSaveSuspensionCount--;
+    }
+  }
+
+  Future<T> runWithDraftAutoSaveSuspended<T>(
+    Future<T> Function() action,
+  ) async {
+    suspendDraftAutoSave();
+    try {
+      return await action();
+    } finally {
+      resumeDraftAutoSave();
+    }
   }
 
   void scheduleDraftSave(Duration delay, Future<void> Function() save) {
     _draftSaveTimer?.cancel();
-    if (!_draftLoaded || _disposed) return;
+    if (!canAutoSaveDraft) return;
     _draftSaveTimer = Timer(delay, save);
   }
 
@@ -400,21 +469,37 @@ class NoteEditorState extends ChangeNotifier {
     _sessionGeneration++;
   }
 
-  void setFullQuoteLoading(bool value) {
-    if (_disposed || _isLoadingFullQuote == value) return;
-    _isLoadingFullQuote = value;
+  void beginFullQuoteHydration() {
+    if (_disposed || _hydrationState == NoteEditorHydrationState.loading) {
+      return;
+    }
+    _hydrationState = NoteEditorHydrationState.loading;
+    notifyListeners();
+  }
+
+  void completeFullQuoteHydration(Quote fullQuote) {
+    if (_disposed) return;
+    _fullInitialQuote = fullQuote;
+    if (_hydrationState == NoteEditorHydrationState.hydrated) {
+      return;
+    }
+    _hydrationState = NoteEditorHydrationState.hydrated;
+    notifyListeners();
+  }
+
+  void failFullQuoteHydration() {
+    if (_disposed) return;
+    fullQuoteFetchFuture = null;
+    if (_hydrationState == NoteEditorHydrationState.failed) {
+      return;
+    }
+    _hydrationState = NoteEditorHydrationState.failed;
     notifyListeners();
   }
 
   void setFullInitialQuote(Quote? quote) {
     if (_disposed) return;
     _fullInitialQuote = quote;
-  }
-
-  void setRichTextLoadFailed(bool value) {
-    if (_disposed || _richTextLoadFailed == value) return;
-    _richTextLoadFailed = value;
-    notifyListeners();
   }
 
   @override
@@ -768,10 +853,16 @@ class NoteEditorMetadataState extends ChangeNotifier {
 
 /// Owns session media tracking and save-progress state.
 class NoteEditorMediaState extends ChangeNotifier {
+  static const Duration defaultCompletionDisplayDuration = Duration(
+    milliseconds: 320,
+  );
+
   final Set<String> _sessionImportedMedia = <String>{};
   bool _didSaveSuccessfully = false;
-  bool _isSaving = false;
-  bool _isPersisting = false;
+  NoteEditorSaveStage _saveStage = NoteEditorSaveStage.idle;
+  int _saveGeneration = 0;
+  Timer? _completionResetTimer;
+  bool _disposed = false;
   double _saveProgress = 0;
   String? _saveStatus;
 
@@ -780,66 +871,107 @@ class NoteEditorMediaState extends ChangeNotifier {
   Set<String> get sessionImportedMedia =>
       Set<String>.unmodifiable(_sessionImportedMedia);
   bool get didSaveSuccessfully => _didSaveSuccessfully;
-  bool get isSaving => _isSaving;
-  set isSaving(bool value) => setSaving(value);
-  bool get isPersisting => _isPersisting;
+  NoteEditorSaveStage get saveStage => _saveStage;
+  int get saveGeneration => _saveGeneration;
+  bool get isDisposed => _disposed;
+  bool get isSaving => _saveStage != NoteEditorSaveStage.idle;
+  bool get isPersisting => _saveStage == NoteEditorSaveStage.persisting;
+  bool get isCompletingSave => _saveStage == NoteEditorSaveStage.completing;
   double get saveProgress => _saveProgress;
   set saveProgress(double value) => updateSaveProgress(value);
   String? get saveStatus => _saveStatus;
   set saveStatus(String? value) => setSaveStatus(value);
 
+  void _cancelCompletionResetTimer() {
+    _completionResetTimer?.cancel();
+    _completionResetTimer = null;
+  }
+
   void recordImportedMedia(String path) {
+    if (_disposed) return;
     if (_sessionImportedMedia.add(path)) notifyListeners();
   }
 
-  void beginSave({String? status}) {
-    _isSaving = true;
-    _isPersisting = true;
+  int beginSave({String? status}) {
+    if (_disposed) return _saveGeneration;
+    _cancelCompletionResetTimer();
+    _saveGeneration++;
+    _saveStage = NoteEditorSaveStage.persisting;
     _saveProgress = 0;
     _saveStatus = status;
     notifyListeners();
+    return _saveGeneration;
   }
 
-  void endPersistence() {
-    _isPersisting = false;
-  }
-
-  void setSaving(bool value) {
-    if (_isSaving == value) return;
-    _isSaving = value;
-    if (!value) {
-      _isPersisting = false;
+  void completeSave({
+    String? status,
+    Duration resetDelay = defaultCompletionDisplayDuration,
+    int? expectedGeneration,
+  }) {
+    if (_disposed) return;
+    if (expectedGeneration != null && expectedGeneration != _saveGeneration) {
+      return;
     }
+    _cancelCompletionResetTimer();
+    final generation = _saveGeneration;
+    _saveStage = NoteEditorSaveStage.completing;
+    _saveProgress = 1.0;
+    if (status != null) _saveStatus = status;
     notifyListeners();
+
+    _completionResetTimer = Timer(resetDelay, () {
+      _completionResetTimer = null;
+      if (_disposed || _saveGeneration != generation) return;
+      if (_saveStage != NoteEditorSaveStage.completing) return;
+      _saveStage = NoteEditorSaveStage.idle;
+      notifyListeners();
+    });
   }
 
   void setSaveStatus(String? value) {
-    if (_saveStatus == value) return;
+    if (_disposed || _saveStatus == value) return;
     _saveStatus = value;
     notifyListeners();
   }
 
-  void updateSaveProgress(double progress, {String? status}) {
+  void updateSaveProgress(
+    double progress, {
+    String? status,
+    int? expectedGeneration,
+  }) {
+    if (_disposed) return;
+    if (expectedGeneration != null && expectedGeneration != _saveGeneration) {
+      return;
+    }
     _saveProgress = progress.clamp(0, 1).toDouble();
     if (status != null) _saveStatus = status;
     notifyListeners();
   }
 
-  void resetSaveAfterFailure() {
-    _isSaving = false;
-    _isPersisting = false;
+  void resetSaveAfterFailure({int? expectedGeneration}) {
+    if (_disposed) return;
+    if (expectedGeneration != null && expectedGeneration != _saveGeneration) {
+      return;
+    }
+    _cancelCompletionResetTimer();
+    _saveStage = NoteEditorSaveStage.idle;
     _saveProgress = 0;
     notifyListeners();
   }
 
-  void finishSave() {
-    _isSaving = false;
-    _isPersisting = false;
+  void finishSave({int? expectedGeneration}) {
+    if (_disposed) return;
+    if (expectedGeneration != null && expectedGeneration != _saveGeneration) {
+      return;
+    }
+    _cancelCompletionResetTimer();
+    _saveStage = NoteEditorSaveStage.idle;
     _saveProgress = 1;
     notifyListeners();
   }
 
   void markSavedSuccessfully([Iterable<String>? savedMediaPaths]) {
+    if (_disposed) return;
     _didSaveSuccessfully = true;
     if (savedMediaPaths == null) {
       _sessionImportedMedia.clear();
@@ -848,6 +980,14 @@ class NoteEditorMediaState extends ChangeNotifier {
       _sessionImportedMedia.removeAll(pathsToRemove);
     }
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _cancelCompletionResetTimer();
+    _saveGeneration++;
+    super.dispose();
   }
 }
 
