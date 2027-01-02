@@ -6,7 +6,6 @@ ThoughtEcho Thoughter AI 100条拟真真实生活场景基准评测引擎
 """
 
 import os
-import sys
 import json
 import time
 import re
