@@ -64,43 +64,148 @@ class NearbyLocationPicker extends StatefulWidget {
 /// 兼容别名
 typedef MapLocationPickerPage = NearbyLocationPicker;
 
+/// 定位阶段状态机：就绪态由类型系统保证持有非空经纬度。
+sealed class _LocationStage {
+  const _LocationStage();
+}
+
+final class _LocationLoading extends _LocationStage {
+  const _LocationLoading();
+}
+
+final class _LocationFailed extends _LocationStage {
+  const _LocationFailed();
+}
+
+final class _LocationReady extends _LocationStage {
+  const _LocationReady({
+    required this.latitude,
+    required this.longitude,
+    this.locationString,
+    this.poiName,
+  });
+
+  final double latitude;
+  final double longitude;
+  final String? locationString;
+  final String? poiName;
+}
+
+/// 周边列表分页子状态：将正常空闲、加载中与分页失败显式隔离。
+sealed class _NearbyPaginationState {
+  const _NearbyPaginationState();
+}
+
+final class _NearbyPaginationIdle extends _NearbyPaginationState {
+  const _NearbyPaginationIdle({required this.hasMore});
+
+  final bool hasMore;
+}
+
+final class _NearbyPaginationLoadingMore extends _NearbyPaginationState {
+  const _NearbyPaginationLoadingMore();
+}
+
+final class _NearbyPaginationFailed extends _NearbyPaginationState {
+  const _NearbyPaginationFailed();
+}
+
+/// 周边候选地点列表状态机：首屏加载/首屏错误与已加载分页互不干扰。
+sealed class _NearbyListState {
+  const _NearbyListState();
+}
+
+final class _NearbyInitialLoading extends _NearbyListState {
+  const _NearbyInitialLoading();
+}
+
+final class _NearbyInitialError extends _NearbyListState {
+  const _NearbyInitialError();
+}
+
+final class _NearbyLoaded extends _NearbyListState {
+  const _NearbyLoaded({
+    required this.places,
+    required this.nextOffset,
+    required this.pagination,
+  });
+
+  final List<PlaceInfo> places;
+  final int nextOffset;
+  final _NearbyPaginationState pagination;
+}
+
+/// 关键词搜索阶段状态机。
+sealed class _SearchState {
+  const _SearchState();
+}
+
+final class _SearchIdle extends _SearchState {
+  const _SearchIdle();
+}
+
+final class _SearchLoading extends _SearchState {
+  const _SearchLoading();
+}
+
+final class _SearchError extends _SearchState {
+  const _SearchError();
+}
+
+final class _SearchLoaded extends _SearchState {
+  const _SearchLoaded(this.results);
+
+  final List<PlaceInfo> results;
+}
+
+/// 选中态不变量：系统当前定位、候选 POI 与初始传入 POI 三者严格互斥。
+sealed class _PickerSelection {
+  const _PickerSelection();
+}
+
+final class _SystemLocationSelection extends _PickerSelection {
+  const _SystemLocationSelection();
+}
+
+final class _CandidatePlaceSelection extends _PickerSelection {
+  const _CandidatePlaceSelection(this.place);
+
+  final PlaceInfo place;
+}
+
+final class _InitialPoiSelection extends _PickerSelection {
+  const _InitialPoiSelection({
+    required this.poiName,
+    this.latitude,
+    this.longitude,
+  });
+
+  final String poiName;
+  final double? latitude;
+  final double? longitude;
+}
+
 class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
   LocationService? _locationService;
   late final PlaceSearchService _placeSearch;
   final ScrollController _scrollController = ScrollController();
 
-  double? _deviceLatitude;
-  double? _deviceLongitude;
-  String? _deviceLocationString;
-  String? _devicePoiName;
-
-  bool _isLocating = true;
-  bool _locatingFailed = false;
+  _LocationStage _locationStage = const _LocationLoading();
 
   bool _isConfirming = false;
   int _confirmEpoch = 0;
 
-  final List<PlaceInfo> _places = [];
-  bool _isLoadingPlaces = false;
-  bool _isLoadingMore = false;
-  bool _hasMore = true;
-  bool _placesError = false;
+  _NearbyListState _nearbyListState = const _NearbyInitialLoading();
+  int _placesEpoch = 0;
 
   final TextEditingController _searchController = TextEditingController();
   Timer? _searchDebounceTimer;
   int _searchEpoch = 0;
-  final List<PlaceInfo> _searchResults = [];
-  bool _isSearching = false;
-  bool _searchError = false;
+  _SearchState _searchState = const _SearchIdle();
 
-  int _currentOffset = 0;
   static const int _pageSize = 20;
 
-  late bool _systemSelected;
-  PlaceInfo? _selectedPlace;
-  String? _customSelectedPoiName;
-  double? _customSelectedLatitude;
-  double? _customSelectedLongitude;
+  late _PickerSelection _selection;
   Animation<double>? _routeAnimation;
 
   static bool _coordsMatch(
@@ -115,19 +220,46 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
     return (aLat - bLat).abs() < 0.0001 && (aLng - bLng).abs() < 0.0001;
   }
 
+  /// 仅供测试：在已有分页请求在途时主动触发刷新，验证代次竞态隔离。
+  @visibleForTesting
+  Future<void> debugRefreshNearbyPlacesForTest() =>
+      _fetchNearbyPlaces(isLoadMore: false);
+
+  /// 仅供测试：在定位未就绪场景下触发搜索输入变化，验证不会永久卡死在搜索中态。
+  @visibleForTesting
+  void debugOnSearchChangedForTest(String query) {
+    _searchController.text = query;
+    _onSearchChanged(query);
+  }
+
+  /// 仅供测试：在定位未就绪场景下触发搜索提交，验证早退复位行为。
+  @visibleForTesting
+  Future<void> debugExecuteSearchForTest(String query) => _executeSearch(query);
+
+  /// 仅供测试：检查当前是否处于搜索加载中状态。
+  @visibleForTesting
+  bool get debugIsSearchingForTest => _searchState is _SearchLoading;
+
+  /// 仅供测试：检查当前是否处于搜索错误状态。
+  @visibleForTesting
+  bool get debugIsSearchErrorForTest => _searchState is _SearchError;
+
   @override
   void initState() {
     super.initState();
     _placeSearch = widget.placeSearchService ?? NominatimPlaceSearchService();
     _scrollController.addListener(_onScroll);
 
-    final hasInitialPoi = widget.initialPoiName != null &&
-        widget.initialPoiName!.trim().isNotEmpty;
-    _systemSelected = !hasInitialPoi;
-    _customSelectedPoiName =
-        hasInitialPoi ? widget.initialPoiName!.trim() : null;
-    _customSelectedLatitude = widget.initialLatitude;
-    _customSelectedLongitude = widget.initialLongitude;
+    final trimmedInitialPoi = widget.initialPoiName?.trim();
+    final hasInitialPoi =
+        trimmedInitialPoi != null && trimmedInitialPoi.isNotEmpty;
+    _selection = hasInitialPoi
+        ? _InitialPoiSelection(
+            poiName: trimmedInitialPoi,
+            latitude: widget.initialLatitude,
+            longitude: widget.initialLongitude,
+          )
+        : const _SystemLocationSelection();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _initServicesAndLoad();
@@ -162,6 +294,8 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
   void dispose() {
     _searchDebounceTimer?.cancel();
     _searchController.dispose();
+    _placesEpoch++;
+    _searchEpoch++;
     _confirmEpoch++;
     _routeAnimation?.removeStatusListener(_onRouteAnimationStatusChanged);
     _scrollController.removeListener(_onScroll);
@@ -182,9 +316,9 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
   }
 
   Future<void> _locateDeviceAndFetchPlaces() async {
+    _placesEpoch++;
     setState(() {
-      _isLocating = true;
-      _locatingFailed = false;
+      _locationStage = const _LocationLoading();
     });
 
     try {
@@ -198,20 +332,26 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
       if (!mounted) return;
 
       if (pos != null) {
-        _deviceLatitude = pos.latitude;
-        _deviceLongitude = pos.longitude;
-        _devicePoiName = locService.currentPoiName;
         final fmt = locService.getFormattedLocation();
-        _deviceLocationString = fmt.isNotEmpty ? fmt : null;
-        _onDeviceLocationAcquired();
+        _onDeviceLocationAcquired(
+          _LocationReady(
+            latitude: pos.latitude,
+            longitude: pos.longitude,
+            locationString: fmt.isNotEmpty ? fmt : null,
+            poiName: locService.currentPoiName,
+          ),
+        );
       } else if (locService.currentPosition != null) {
         final cached = locService.currentPosition!;
-        _deviceLatitude = cached.latitude;
-        _deviceLongitude = cached.longitude;
-        _devicePoiName = locService.currentPoiName;
         final fmt = locService.getFormattedLocation();
-        _deviceLocationString = fmt.isNotEmpty ? fmt : null;
-        _onDeviceLocationAcquired();
+        _onDeviceLocationAcquired(
+          _LocationReady(
+            latitude: cached.latitude,
+            longitude: cached.longitude,
+            locationString: fmt.isNotEmpty ? fmt : null,
+            poiName: locService.currentPoiName,
+          ),
+        );
       } else {
         _handleLocatingFallback();
       }
@@ -225,58 +365,66 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
 
   void _handleLocatingFallback() {
     if (widget.initialLatitude != null && widget.initialLongitude != null) {
-      _deviceLatitude = widget.initialLatitude;
-      _deviceLongitude = widget.initialLongitude;
-      _deviceLocationString = widget.initialLocation;
-      if (_systemSelected) {
-        _devicePoiName = widget.initialPoiName;
-      }
-      _onDeviceLocationAcquired();
-    } else {
-      _isLocating = false;
-      _locatingFailed = true;
-      setState(() {});
-    }
-  }
-
-  void _onDeviceLocationAcquired() {
-    if (_customSelectedPoiName != null &&
-        _devicePoiName != null &&
-        _customSelectedPoiName == _devicePoiName) {
-      final coordsMatch = _coordsMatch(
-        _customSelectedLatitude,
-        _customSelectedLongitude,
-        _deviceLatitude,
-        _deviceLongitude,
+      _onDeviceLocationAcquired(
+        _LocationReady(
+          latitude: widget.initialLatitude!,
+          longitude: widget.initialLongitude!,
+          locationString: widget.initialLocation,
+          poiName: _selection is _SystemLocationSelection
+              ? widget.initialPoiName
+              : null,
+        ),
       );
-      if (coordsMatch) {
-        _systemSelected = true;
-        _customSelectedPoiName = null;
-      }
+    } else {
+      setState(() {
+        _locationStage = const _LocationFailed();
+      });
     }
-    _isLocating = false;
-    setState(() {});
-    _resolveAddressAndFetchPlaces();
   }
 
-  Future<void> _resolveAddressAndFetchPlaces() async {
-    if (_deviceLatitude == null || _deviceLongitude == null) return;
+  void _onDeviceLocationAcquired(_LocationReady ready) {
+    var nextSelection = _selection;
+    if (nextSelection
+        case _InitialPoiSelection(
+          :final poiName,
+          :final latitude,
+          :final longitude,
+        )
+        when ready.poiName != null &&
+            poiName == ready.poiName &&
+            _coordsMatch(
+                latitude, longitude, ready.latitude, ready.longitude)) {
+      nextSelection = const _SystemLocationSelection();
+    }
+    setState(() {
+      _selection = nextSelection;
+      _locationStage = ready;
+    });
+    _resolveAddressAndFetchPlaces(ready);
+  }
 
+  Future<void> _resolveAddressAndFetchPlaces(_LocationReady ready) async {
     // 若地址尚未就绪，尝试反查
-    if (_deviceLocationString == null || _deviceLocationString!.isEmpty) {
+    if (ready.locationString == null || ready.locationString!.isEmpty) {
       try {
         final rev = await _locationService?.reverseGeocodePoint(
-          _deviceLatitude!,
-          _deviceLongitude!,
+          ready.latitude,
+          ready.longitude,
         );
-        if (mounted && rev != null) {
+        if (mounted && rev != null && identical(_locationStage, ready)) {
+          final resolvedPoiName =
+              (ready.poiName == null || ready.poiName!.isEmpty) &&
+                      rev['poi_name'] != null &&
+                      rev['poi_name']!.trim().isNotEmpty
+                  ? rev['poi_name']!.trim()
+                  : ready.poiName;
           setState(() {
-            _deviceLocationString = LocationService.buildStorageLocation(rev);
-            if ((_devicePoiName == null || _devicePoiName!.isEmpty) &&
-                rev['poi_name'] != null &&
-                rev['poi_name']!.trim().isNotEmpty) {
-              _devicePoiName = rev['poi_name']!.trim();
-            }
+            _locationStage = _LocationReady(
+              latitude: ready.latitude,
+              longitude: ready.longitude,
+              locationString: LocationService.buildStorageLocation(rev),
+              poiName: resolvedPoiName,
+            );
           });
         }
       } catch (e) {
@@ -294,17 +442,22 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
     if (trimmed.isEmpty) {
       _searchEpoch++;
       setState(() {
-        _isSearching = false;
-        _searchResults.clear();
-        _searchError = false;
+        _searchState = const _SearchIdle();
+      });
+      return;
+    }
+
+    if (_locationStage is! _LocationReady) {
+      _searchEpoch++;
+      setState(() {
+        _searchState = const _SearchError();
       });
       return;
     }
 
     _searchEpoch++;
     setState(() {
-      _isSearching = true;
-      _searchError = false;
+      _searchState = const _SearchLoading();
     });
 
     _searchDebounceTimer = Timer(const Duration(milliseconds: 400), () {
@@ -314,30 +467,46 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
 
   Future<void> _executeSearch(String query) async {
     if (!mounted) return;
-    if (_deviceLatitude == null || _deviceLongitude == null) return;
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      _searchDebounceTimer?.cancel();
+      _searchEpoch++;
+      setState(() {
+        _searchState = const _SearchIdle();
+      });
+      return;
+    }
+
+    final location = _locationStage;
+    if (location is! _LocationReady) {
+      _searchDebounceTimer?.cancel();
+      _searchEpoch++;
+      setState(() {
+        _searchState = const _SearchError();
+      });
+      return;
+    }
+
     final epoch = ++_searchEpoch;
     setState(() {
-      _isSearching = true;
-      _searchError = false;
+      _searchState = const _SearchLoading();
     });
 
     try {
       final localeCode = Localizations.localeOf(context).languageCode;
       final results = await _placeSearch.searchNearby(
-        _deviceLatitude!,
-        _deviceLongitude!,
-        query: query,
+        location.latitude,
+        location.longitude,
+        query: trimmed,
         localeCode: localeCode,
       );
       if (!mounted ||
           epoch != _searchEpoch ||
-          _searchController.text.trim() != query) {
+          _searchController.text.trim() != trimmed) {
         return;
       }
       setState(() {
-        _searchResults.clear();
-        _searchResults.addAll(results);
-        _isSearching = false;
+        _searchState = _SearchLoaded(List.unmodifiable(results));
       });
     } catch (e, stack) {
       logError(
@@ -348,12 +517,11 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
       );
       if (!mounted ||
           epoch != _searchEpoch ||
-          _searchController.text.trim() != query) {
+          _searchController.text.trim() != trimmed) {
         return;
       }
       setState(() {
-        _isSearching = false;
-        _searchError = true;
+        _searchState = const _SearchError();
       });
     }
   }
@@ -363,26 +531,53 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
     final maxScroll = _scrollController.position.maxScrollExtent;
     final currentScroll = _scrollController.position.pixels;
     if (maxScroll - currentScroll <= 150) {
-      if (!_isLoadingPlaces && !_isLoadingMore && _hasMore && !_placesError) {
+      if (_nearbyListState
+          case _NearbyLoaded(
+            pagination: _NearbyPaginationIdle(hasMore: true),
+          )) {
         _fetchNearbyPlaces(isLoadMore: true);
       }
     }
   }
 
-  Future<void> _fetchNearbyPlaces({required bool isLoadMore}) async {
+  Future<void> _fetchNearbyPlaces({
+    required bool isLoadMore,
+    bool isRetry = false,
+  }) async {
     if (!mounted) return;
-    if (_deviceLatitude == null || _deviceLongitude == null) return;
+    final location = _locationStage;
+    if (location is! _LocationReady) return;
+
+    final int epoch;
+    final int requestOffset;
+    final List<PlaceInfo> basePlaces;
+
     if (isLoadMore) {
-      if (_isLoadingMore || !_hasMore) return;
+      final current = _nearbyListState;
+      if (current is! _NearbyLoaded) return;
+      final canLoadMore = switch (current.pagination) {
+        _NearbyPaginationIdle(:final hasMore) => hasMore,
+        _NearbyPaginationFailed() => isRetry,
+        _NearbyPaginationLoadingMore() => false,
+      };
+      if (!canLoadMore) return;
+
+      epoch = ++_placesEpoch;
+      requestOffset = current.nextOffset;
+      basePlaces = current.places;
       setState(() {
-        _isLoadingMore = true;
+        _nearbyListState = _NearbyLoaded(
+          places: current.places,
+          nextOffset: current.nextOffset,
+          pagination: const _NearbyPaginationLoadingMore(),
+        );
       });
     } else {
+      epoch = ++_placesEpoch;
+      requestOffset = 0;
+      basePlaces = const [];
       setState(() {
-        _isLoadingPlaces = true;
-        _placesError = false;
-        _currentOffset = 0;
-        _hasMore = true;
+        _nearbyListState = const _NearbyInitialLoading();
       });
     }
 
@@ -390,14 +585,14 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
       final localeCode = Localizations.localeOf(context).languageCode;
 
       final results = await _placeSearch.getNearbyPlaces(
-        _deviceLatitude!,
-        _deviceLongitude!,
+        location.latitude,
+        location.longitude,
         localeCode: localeCode,
         limit: _pageSize,
-        offset: _currentOffset,
+        offset: requestOffset,
       );
 
-      if (!mounted) return;
+      if (!mounted || epoch != _placesEpoch) return;
 
       // 严格保证在 5 公里半径之内
       final validPlaces =
@@ -405,7 +600,8 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
 
       String placeKey(PlaceInfo p) =>
           '${p.name}|${p.latitude.toStringAsFixed(4)}|${p.longitude.toStringAsFixed(4)}';
-      final existingKeys = _places.map(placeKey).toSet();
+      final existingKeys =
+          isLoadMore ? basePlaces.map(placeKey).toSet() : <String>{};
       final List<PlaceInfo> newUnique = [];
       for (final p in validPlaces) {
         if (existingKeys.add(placeKey(p))) {
@@ -413,37 +609,43 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
         }
       }
 
+      // 服务端按类别轮询返回（attraction/park/museum/…），页与页之间不是全局
+      // 按距离排的。这里对已累积的候选做一次全局按距离升序，保证无搜索时的
+      // 列表所见即远近；距离缺失的沉底。
+      final mergedPlaces = <PlaceInfo>[
+        if (isLoadMore) ...basePlaces,
+        ...newUnique,
+      ]..sort(
+          (a, b) => (a.distanceMeters ?? double.infinity).compareTo(
+            b.distanceMeters ?? double.infinity,
+          ),
+        );
+
       // 如果当前选中的是之前传入的 POI，在候选列表中定位对应条目（同时匹配名称与坐标容差，防止同名不同分店误选）
-      if (_customSelectedPoiName != null && _selectedPlace == null) {
-        for (final p in _places.followedBy(newUnique)) {
-          final matchesCoords = _coordsMatch(p.latitude, p.longitude,
-              _customSelectedLatitude, _customSelectedLongitude);
-          if (p.name == _customSelectedPoiName && matchesCoords) {
-            _selectedPlace = p;
+      var nextSelection = _selection;
+      if (nextSelection
+          case _InitialPoiSelection(
+            :final poiName,
+            :final latitude,
+            :final longitude,
+          )) {
+        for (final p in mergedPlaces) {
+          final matchesCoords =
+              _coordsMatch(p.latitude, p.longitude, latitude, longitude);
+          if (p.name == poiName && matchesCoords) {
+            nextSelection = _CandidatePlaceSelection(p);
             break;
           }
         }
       }
 
       setState(() {
-        if (!isLoadMore) {
-          _places.clear();
-        }
-        _places.addAll(newUnique);
-        // 服务端按类别轮询返回（attraction/park/museum/…），页与页之间不是全局
-        // 按距离排的。这里对已累积的候选做一次全局按距离升序，保证无搜索时的
-        // 列表所见即远近；距离缺失的沉底。
-        _places.sort(
-          (a, b) => (a.distanceMeters ?? double.infinity).compareTo(
-            b.distanceMeters ?? double.infinity,
-          ),
+        _selection = nextSelection;
+        _nearbyListState = _NearbyLoaded(
+          places: List.unmodifiable(mergedPlaces),
+          nextOffset: requestOffset + results.length,
+          pagination: _NearbyPaginationIdle(hasMore: results.isNotEmpty),
         );
-        _currentOffset += results.length;
-        if (results.isEmpty) {
-          _hasMore = false;
-        }
-        _isLoadingPlaces = false;
-        _isLoadingMore = false;
       });
     } catch (e, stack) {
       logError(
@@ -452,137 +654,116 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
         stackTrace: stack,
         source: 'NearbyLocationPicker',
       );
-      if (!mounted) return;
+      if (!mounted || epoch != _placesEpoch) return;
       setState(() {
-        if (!isLoadMore) {
-          _placesError = true;
+        if (isLoadMore) {
+          _nearbyListState = _NearbyLoaded(
+            places: basePlaces,
+            nextOffset: requestOffset,
+            pagination: const _NearbyPaginationFailed(),
+          );
+        } else {
+          _nearbyListState = const _NearbyInitialError();
         }
-        _isLoadingPlaces = false;
-        _isLoadingMore = false;
       });
     }
   }
 
-  Future<void> _confirmSelection({PlaceInfo? place}) async {
+  Future<void> _confirmSelection() async {
     if (_isConfirming) return;
+    final location = _locationStage;
+    if (location is! _LocationReady) return;
+    final selection = _selection;
     final epoch = ++_confirmEpoch;
     setState(() {
       _isConfirming = true;
     });
 
     try {
-      final bool matchesInitial;
-      if (place == null) {
-        // 未点选候选列表项（例如直接点击右上角确认）：
-        // 只要未改变选中的 POI 名称，即可保留传入的初始值（包含无坐标场景）
-        matchesInitial = _customSelectedPoiName != null &&
-            _customSelectedPoiName == widget.initialPoiName;
-      } else {
-        // 用户点选了候选列表项（或已选中的候选地点）：
-        // 仅在名称一致且坐标在容差范围内一致时，才视为确认初始 POI；
-        // 若初始经纬度为空或坐标不匹配，候选点必须作为新选地点处理，重新解析行政区。
-        matchesInitial = _customSelectedPoiName != null &&
-            _customSelectedPoiName == widget.initialPoiName &&
-            place.name == widget.initialPoiName &&
-            _coordsMatch(place.latitude, place.longitude,
-                widget.initialLatitude, widget.initialLongitude);
+      final LocationPickerResult result;
+      switch (selection) {
+        case _SystemLocationSelection():
+          // 选中当前设备位置（所见即所得：保留系统定位/反查获取的最详细街道或 POI）
+          result = LocationPickerResult(
+            latitude: location.latitude,
+            longitude: location.longitude,
+            location: location.locationString,
+            poiName: location.poiName,
+          );
+        case _InitialPoiSelection(
+            :final poiName,
+            :final latitude,
+            :final longitude,
+          ):
+          // 未点选候选列表项（例如直接点击右上角确认）：
+          // 保留传入的初始 POI 与坐标（包含初始坐标部分或全部为空的场景）。
+          result = LocationPickerResult(
+            latitude: widget.initialLatitude ?? latitude ?? location.latitude,
+            longitude:
+                widget.initialLongitude ?? longitude ?? location.longitude,
+            location: widget.initialLocation,
+            poiName: widget.initialPoiName ?? poiName,
+          );
+        case _CandidatePlaceSelection(:final place):
+          // 用户点选了候选列表项（或已自动匹配为初始 POI 的候选地点）：
+          // 仅在名称一致且坐标在容差范围内一致时，才视为确认初始 POI；
+          // 若初始经纬度为空或坐标不匹配，候选点必须作为新选地点处理，重新解析行政区。
+          final matchesInitial = widget.initialPoiName != null &&
+              place.name == widget.initialPoiName &&
+              _coordsMatch(
+                place.latitude,
+                place.longitude,
+                widget.initialLatitude,
+                widget.initialLongitude,
+              );
+          if (matchesInitial) {
+            result = LocationPickerResult(
+              latitude: widget.initialLatitude ?? location.latitude,
+              longitude: widget.initialLongitude ?? location.longitude,
+              location: widget.initialLocation,
+              poiName: widget.initialPoiName,
+            );
+          } else {
+            // 行政区必须为合规的四级结构串（国家,省份,城市,区县），不能直接保存街道门牌展示串。
+            // 若与设备定位同坐标且设备行政区可用，复用设备行政区串；否则优先复用
+            // 搜索响应自带的四级串（和列表副行同一份地址，不用再等一次在线反查，
+            // 也不会存成另一条街）；两者都没有时尝试反查或设为 null，杜绝写入非标准格式。
+            String? adminLocation;
+            final deviceAdmin = _coordsMatch(
+              place.latitude,
+              place.longitude,
+              location.latitude,
+              location.longitude,
+            )
+                ? location.locationString
+                : null;
+            if (deviceAdmin != null && deviceAdmin.isNotEmpty) {
+              adminLocation = deviceAdmin;
+            } else if (place.storageLocation != null &&
+                place.storageLocation!.trim().isNotEmpty) {
+              adminLocation = place.storageLocation;
+            } else if (_locationService != null) {
+              try {
+                final rev = await _locationService!
+                    .reverseGeocodePoint(place.latitude, place.longitude);
+                adminLocation = LocationService.buildStorageLocation(rev);
+              } catch (_) {
+                adminLocation = null;
+              }
+            }
+            result = LocationPickerResult(
+              latitude: place.latitude,
+              longitude: place.longitude,
+              location: adminLocation,
+              poiName: place.name,
+            );
+          }
       }
 
-      if (matchesInitial) {
-        // 意图保留初始 POI（经纬度在容差内与名称均一致，或无明确点选列表项时点击确认）
-        if (!mounted || epoch != _confirmEpoch || !_isCurrentRouteActive) {
-          return;
-        }
-        Navigator.of(context).pop(
-          LocationPickerResult(
-            latitude: widget.initialLatitude ??
-                _customSelectedLatitude ??
-                _deviceLatitude!,
-            longitude: widget.initialLongitude ??
-                _customSelectedLongitude ??
-                _deviceLongitude!,
-            location: widget.initialLocation,
-            poiName: widget.initialPoiName,
-          ),
-        );
-      } else if (place != null) {
-        // 用户从列表中点选了候选 POI：
-        // 行政区必须为合规的四级结构串（国家,省份,城市,区县），不能直接保存街道门牌展示串。
-        // 若与设备定位同坐标且设备行政区可用，复用设备行政区串；否则优先复用
-        // 搜索响应自带的四级串（和列表副行同一份地址，不用再等一次在线反查，
-        // 也不会存成另一条街）；两者都没有时设为 null（保存退回坐标/地名），
-        // 杜绝写入非标准格式。
-        String? adminLocation;
-        final deviceAdmin = _coordsMatch(place.latitude, place.longitude,
-                _deviceLatitude, _deviceLongitude)
-            ? _deviceLocationString
-            : null;
-        if (deviceAdmin != null && deviceAdmin.isNotEmpty) {
-          adminLocation = deviceAdmin;
-        } else if (place.storageLocation != null &&
-            place.storageLocation!.trim().isNotEmpty) {
-          adminLocation = place.storageLocation;
-        } else if (_locationService != null) {
-          try {
-            final rev = await _locationService!
-                .reverseGeocodePoint(place.latitude, place.longitude);
-            adminLocation = LocationService.buildStorageLocation(rev);
-          } catch (_) {
-            adminLocation = null;
-          }
-        }
-        if (!mounted || epoch != _confirmEpoch || !_isCurrentRouteActive) {
-          return;
-        }
-        Navigator.of(context).pop(
-          LocationPickerResult(
-            latitude: place.latitude,
-            longitude: place.longitude,
-            location: adminLocation,
-            poiName: place.name,
-          ),
-        );
-      } else if (_systemSelected) {
-        // 选中当前设备位置（所见即所得：保留系统定位/反查获取的最详细街道或 POI）
-        if (!mounted || epoch != _confirmEpoch || !_isCurrentRouteActive) {
-          return;
-        }
-        Navigator.of(context).pop(
-          LocationPickerResult(
-            latitude: _deviceLatitude!,
-            longitude: _deviceLongitude!,
-            location: _deviceLocationString,
-            poiName: _devicePoiName,
-          ),
-        );
-      } else if (_customSelectedPoiName != null &&
-          _customSelectedLatitude != null &&
-          _customSelectedLongitude != null) {
-        // 保留原本选中的候选 POI
-        if (!mounted || epoch != _confirmEpoch || !_isCurrentRouteActive) {
-          return;
-        }
-        Navigator.of(context).pop(
-          LocationPickerResult(
-            latitude: _customSelectedLatitude!,
-            longitude: _customSelectedLongitude!,
-            location: widget.initialLocation,
-            poiName: _customSelectedPoiName,
-          ),
-        );
-      } else {
-        if (!mounted || epoch != _confirmEpoch || !_isCurrentRouteActive) {
-          return;
-        }
-        Navigator.of(context).pop(
-          LocationPickerResult(
-            latitude: _deviceLatitude!,
-            longitude: _deviceLongitude!,
-            location: _deviceLocationString,
-            poiName: _devicePoiName,
-          ),
-        );
+      if (!mounted || epoch != _confirmEpoch || !_isCurrentRouteActive) {
+        return;
       }
+      Navigator.of(context).pop(result);
     } finally {
       if (mounted && epoch == _confirmEpoch) {
         setState(() {
@@ -596,6 +777,7 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l10n = AppLocalizations.of(context);
+    final isLocationReady = _locationStage is _LocationReady;
 
     return PopScope(
       canPop: true,
@@ -624,13 +806,9 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
                     )
                   : const Icon(Icons.check),
               tooltip: l10n.mapPickerConfirm,
-              onPressed: (_isConfirming ||
-                      _deviceLatitude == null ||
-                      _deviceLongitude == null)
+              onPressed: (_isConfirming || !isLocationReady)
                   ? null
-                  : () => _confirmSelection(
-                        place: _systemSelected ? null : _selectedPlace,
-                      ),
+                  : _confirmSelection,
             ),
           ],
         ),
@@ -640,65 +818,60 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
   }
 
   Widget _buildBody(ThemeData theme, AppLocalizations l10n) {
-    final Widget content;
-    if (_isLocating) {
-      content = Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const AppInlineLoadingIndicator(),
-            const SizedBox(height: 16),
-            Text(
-              l10n.gettingLocationHint,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
-      );
-    } else if (_locatingFailed &&
-        (_deviceLatitude == null || _deviceLongitude == null)) {
-      content = Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
+    final Widget content = switch (_locationStage) {
+      _LocationLoading() => Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(
-                Icons.location_off_outlined,
-                size: 48,
-                color: theme.colorScheme.error,
-              ),
+              const AppInlineLoadingIndicator(),
               const SizedBox(height: 16),
               Text(
-                l10n.locationServiceUnavailable,
-                style: theme.textTheme.titleMedium,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: _locateDeviceAndFetchPlaces,
-                icon: const Icon(Icons.refresh),
-                label: Text(l10n.retry),
+                l10n.gettingLocationHint,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
             ],
           ),
         ),
-      );
-    } else {
-      final isSearchingMode = _searchController.text.trim().isNotEmpty;
-      content = Column(
-        children: [
-          _buildSearchBar(theme, l10n),
-          Expanded(
-            child: isSearchingMode
-                ? _buildSearchResultsList(theme, l10n)
-                : _buildNearbyPlacesList(theme, l10n),
+      _LocationFailed() => Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  Icons.location_off_outlined,
+                  size: 48,
+                  color: theme.colorScheme.error,
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  l10n.locationServiceUnavailable,
+                  style: theme.textTheme.titleMedium,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: _locateDeviceAndFetchPlaces,
+                  icon: const Icon(Icons.refresh),
+                  label: Text(l10n.retry),
+                ),
+              ],
+            ),
           ),
-        ],
-      );
-    }
+        ),
+      final _LocationReady location => Column(
+          children: [
+            _buildSearchBar(theme, l10n),
+            Expanded(
+              child: _searchController.text.trim().isNotEmpty
+                  ? _buildSearchResultsList(theme, l10n)
+                  : _buildNearbyPlacesList(theme, l10n, location),
+            ),
+          ],
+        ),
+    };
 
     return AbsorbPointer(
       key: const ValueKey('nearby_picker_body_absorb_pointer'),
@@ -769,150 +942,185 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
   }
 
   Widget _buildSearchResultsList(ThemeData theme, AppLocalizations l10n) {
-    if (_isSearching) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+    return switch (_searchState) {
+      _SearchIdle() => const SizedBox.shrink(),
+      _SearchLoading() => Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const AppInlineLoadingIndicator(),
+              const SizedBox(height: 16),
+              Text(
+                l10n.mapPickerSearching,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      _SearchError() => Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  Icons.cloud_off_outlined,
+                  size: 40,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  l10n.onlinePlaceSearchUnavailable,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 12),
+                TextButton(
+                  onPressed: () =>
+                      _executeSearch(_searchController.text.trim()),
+                  child: Text(l10n.retry),
+                ),
+              ],
+            ),
+          ),
+        ),
+      _SearchLoaded(:final results) when results.isEmpty => Center(
+          child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const AppEmptyAnimation(width: 150),
+                const SizedBox(height: 16),
+                Text(
+                  l10n.mapPickerNoResults,
+                  style: theme.textTheme.titleMedium,
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+        ),
+      _SearchLoaded(:final results) => ListView.builder(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          itemCount: results.length,
+          itemBuilder: (context, index) {
+            final place = results[index];
+            return _buildPlaceTile(theme, l10n, place);
+          },
+        ),
+    };
+  }
+
+  Widget _buildNearbyPlacesList(
+    ThemeData theme,
+    AppLocalizations l10n,
+    _LocationReady location,
+  ) {
+    return switch (_nearbyListState) {
+      _NearbyInitialLoading() => ListView(
+          controller: _scrollController,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.symmetric(vertical: 8),
           children: [
-            const AppInlineLoadingIndicator(),
-            const SizedBox(height: 16),
-            Text(
-              l10n.mapPickerSearching,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+            _buildSystemLocationTile(theme, l10n, location),
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Center(
+                child: AppInlineLoadingIndicator(),
               ),
             ),
           ],
         ),
-      );
-    }
-
-    if (_searchError) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                Icons.cloud_off_outlined,
-                size: 40,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                l10n.onlinePlaceSearchUnavailable,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 12),
-              TextButton(
-                onPressed: () => _executeSearch(_searchController.text.trim()),
-                child: Text(l10n.retry),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    if (_searchResults.isEmpty) {
-      return Center(
-        child: SingleChildScrollView(
+      _NearbyInitialError() => ListView(
+          controller: _scrollController,
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const AppEmptyAnimation(width: 150),
-              const SizedBox(height: 16),
-              Text(
-                l10n.mapPickerNoResults,
-                style: theme.textTheme.titleMedium,
-                textAlign: TextAlign.center,
-              ),
-            ],
-          ),
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          children: [
+            _buildSystemLocationTile(theme, l10n, location),
+            _buildErrorBanner(
+              theme,
+              l10n,
+              onRetry: () => _fetchNearbyPlaces(isLoadMore: false),
+            ),
+          ],
         ),
-      );
-    }
-
-    return ListView.builder(
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      itemCount: _searchResults.length,
-      itemBuilder: (context, index) {
-        final place = _searchResults[index];
-        return _buildPlaceTile(theme, l10n, place);
-      },
-    );
-  }
-
-  Widget _buildNearbyPlacesList(ThemeData theme, AppLocalizations l10n) {
-    return ListView.builder(
-      controller: _scrollController,
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      itemCount: 1 +
-          (_placesError ? 1 : 0) +
-          _places.length +
-          (_isLoadingPlaces || _isLoadingMore ? 1 : 0),
-      itemBuilder: (context, index) {
-        // 第 0 项：设备当前系统定位，永远可用
-        if (index == 0) {
-          return _buildSystemLocationTile(theme, l10n);
-        }
-
-        var offsetIndex = index - 1;
-
-        // 在线服务错误提示条目（附轻量重试按钮）
-        if (_placesError) {
-          if (offsetIndex == 0) {
-            return _buildErrorBanner(theme, l10n);
-          }
-          offsetIndex--;
-        }
-
-        // 候选 POI 列表
-        if (offsetIndex < _places.length) {
-          final place = _places[offsetIndex];
-          return _buildPlaceTile(theme, l10n, place);
-        }
-
-        // 底部加载更多指示器
-        return const Padding(
-          padding: EdgeInsets.all(16),
-          child: Center(
-            child: AppInlineLoadingIndicator(),
-          ),
-        );
-      },
-    );
+      _NearbyLoaded(:final places, :final pagination) => ListView.builder(
+          controller: _scrollController,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          itemCount: 1 +
+              places.length +
+              switch (pagination) {
+                _NearbyPaginationIdle() => 0,
+                _NearbyPaginationLoadingMore() => 1,
+                _NearbyPaginationFailed() => 1,
+              },
+          itemBuilder: (context, index) {
+            // 第 0 项：设备当前系统定位，永远可用
+            if (index == 0) {
+              return _buildSystemLocationTile(theme, l10n, location);
+            }
+            final placeIndex = index - 1;
+            if (placeIndex < places.length) {
+              return _buildPlaceTile(theme, l10n, places[placeIndex]);
+            }
+            return switch (pagination) {
+              _NearbyPaginationLoadingMore() => const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Center(
+                    child: AppInlineLoadingIndicator(),
+                  ),
+                ),
+              _NearbyPaginationFailed() => _buildErrorBanner(
+                  theme,
+                  l10n,
+                  key: const ValueKey('nearby_picker_load_more_error'),
+                  onRetry: () => _fetchNearbyPlaces(
+                    isLoadMore: true,
+                    isRetry: true,
+                  ),
+                ),
+              _NearbyPaginationIdle() => const SizedBox.shrink(),
+            };
+          },
+        ),
+    };
   }
 
   /// 第一项：设备当前系统定位
-  Widget _buildSystemLocationTile(ThemeData theme, AppLocalizations l10n) {
+  Widget _buildSystemLocationTile(
+    ThemeData theme,
+    AppLocalizations l10n,
+    _LocationReady location,
+  ) {
+    final isSystemSelected = _selection is _SystemLocationSelection;
     final String title;
-    if (_devicePoiName != null && _devicePoiName!.isNotEmpty) {
+    if (location.poiName != null && location.poiName!.isNotEmpty) {
       title = LocationService.formatPoiForDisplay(
-        _devicePoiName,
-        _deviceLocationString,
+        location.poiName,
+        location.locationString,
       );
-    } else if (_deviceLocationString != null &&
-        _deviceLocationString!.isNotEmpty) {
-      title = LocationService.formatLocationForDisplay(_deviceLocationString);
+    } else if (location.locationString != null &&
+        location.locationString!.isNotEmpty) {
+      title = LocationService.formatLocationForDisplay(location.locationString);
     } else {
       title = LocationService.formatCoordinates(
-        _deviceLatitude!,
-        _deviceLongitude!,
+        location.latitude,
+        location.longitude,
         precision: 4,
       );
     }
 
     final String? subtitle;
-    if (_deviceLocationString != null && _deviceLocationString!.isNotEmpty) {
+    if (location.locationString != null &&
+        location.locationString!.isNotEmpty) {
       subtitle = null;
     } else {
       subtitle = l10n.offlineCoordinates;
@@ -922,7 +1130,7 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
       key: const ValueKey('nearby_picker_system_location_tile'),
       leading: Icon(
         Icons.my_location,
-        color: _systemSelected
+        color: isSystemSelected
             ? theme.colorScheme.primary
             : theme.colorScheme.onSurfaceVariant,
       ),
@@ -938,26 +1146,30 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
               overflow: TextOverflow.ellipsis,
             )
           : null,
-      trailing: _systemSelected
+      trailing: isSystemSelected
           ? Icon(Icons.check, color: theme.colorScheme.primary)
           : null,
-      selected: _systemSelected,
+      selected: isSystemSelected,
       onTap: _isConfirming
           ? null
           : () {
               setState(() {
-                _systemSelected = true;
-                _selectedPlace = null;
-                _customSelectedPoiName = null;
+                _selection = const _SystemLocationSelection();
               });
-              _confirmSelection(place: null);
+              _confirmSelection();
             },
     );
   }
 
-  /// 在线地点服务故障提示（轻量重试按钮）
-  Widget _buildErrorBanner(ThemeData theme, AppLocalizations l10n) {
+  /// 在线地点服务故障提示（首屏与分页失败共用轻量重试横条）
+  Widget _buildErrorBanner(
+    ThemeData theme,
+    AppLocalizations l10n, {
+    required VoidCallback onRetry,
+    Key? key,
+  }) {
     return Container(
+      key: key,
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
@@ -982,9 +1194,7 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
             ),
           ),
           TextButton(
-            onPressed: _isConfirming
-                ? null
-                : () => _fetchNearbyPlaces(isLoadMore: false),
+            onPressed: _isConfirming ? null : onRetry,
             child: Text(l10n.retry),
           ),
         ],
@@ -998,7 +1208,11 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
     AppLocalizations l10n,
     PlaceInfo place,
   ) {
-    final selected = !_systemSelected && _selectedPlace == place;
+    final selected = switch (_selection) {
+      _CandidatePlaceSelection(place: final selectedPlace) =>
+        selectedPlace == place,
+      _SystemLocationSelection() || _InitialPoiSelection() => false,
+    };
     final distance = _formatDistance(l10n, place.distanceMeters);
 
     return ListTile(
@@ -1041,13 +1255,9 @@ class _NearbyLocationPickerState extends State<NearbyLocationPicker> {
           ? null
           : () {
               setState(() {
-                _systemSelected = false;
-                _selectedPlace = place;
-                _customSelectedPoiName = place.name;
-                _customSelectedLatitude = place.latitude;
-                _customSelectedLongitude = place.longitude;
+                _selection = _CandidatePlaceSelection(place);
               });
-              _confirmSelection(place: place);
+              _confirmSelection();
             },
     );
   }
