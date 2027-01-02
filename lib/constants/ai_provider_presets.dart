@@ -90,6 +90,8 @@ class AIProviderPreset {
         return l10n.aiProviderVolcengine;
       case 'gemini':
         return l10n.aiProviderGemini;
+      case 'aiapi_network':
+        return l10n.aiProviderAiapiNetwork;
       case 'ollama_local':
         return l10n.aiProviderOllama;
       case 'lmstudio':
@@ -121,6 +123,8 @@ class AIProviderPreset {
         return l10n.presetDescVolcengine;
       case 'gemini':
         return l10n.presetDescGemini;
+      case 'aiapi_network':
+        return l10n.presetDescAiapiNetwork;
       case 'ollama_local':
         return l10n.presetDescOllamaLocal;
       case 'lmstudio':
@@ -242,6 +246,14 @@ class AIProviderPresets {
       ],
       consoleUrl: 'https://aistudio.google.com/apikey',
       modelsDevProviderId: 'google',
+    ),
+    AIProviderPreset(
+      id: 'aiapi_network',
+      apiUrl: 'https://api.aiapi.network/v1',
+      kind: AIPresetKind.cloud,
+      defaultModel: 'gpt-6.1-terra',
+      suggestedModels: ['gpt-6.1-terra', 'glm-5.3-flash', 'glm-5.4'],
+      consoleUrl: 'https://aiapi.network/keys',
     ),
     AIProviderPreset(
       id: 'ollama_local',

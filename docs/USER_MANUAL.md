@@ -82,6 +82,7 @@ Ollama 官方提供了云端接口服务，支持直接调用多种主流开源�
 | 阿里云百炼     | 通义千问系列的 OpenAI 兼容接口            |
 | 火山方舟       | 豆包系列，模型名填推理接入点 ID           |
 | Google Gemini  | Gemini 官方的 OpenAI 兼容接口，有免费额度 |
+| AI API (aiapi.network) | 托管接口，提供多家实验室的模型，预付费使用 |
 | Ollama（本地） | 连接本机 Ollama，不联网、不需要密钥       |
 | LM Studio      | 连接本机 LM Studio，不联网、不需要密钥    |
 | 自定义         | 任何 OpenAI 兼容接口，地址和模型手填      |
@@ -1063,6 +1064,7 @@ templates are built in:
 | Alibaba Bailian | OpenAI-compatible endpoint for the Qwen family          |
 | Volcengine Ark  | Doubao models; use the endpoint ID as model name        |
 | Google Gemini   | Gemini's OpenAI-compatible endpoint, has a free tier    |
+| AI API (aiapi.network) | Hosted API for models from several labs, prepaid |
 | Ollama (local)  | Local Ollama, offline, no key needed                    |
 | LM Studio       | Local LM Studio, offline, no key needed                 |
 | Custom          | Any OpenAI-compatible endpoint, filled in by hand       |

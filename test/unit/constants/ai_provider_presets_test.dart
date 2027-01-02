@@ -38,6 +38,20 @@ void main() {
       expect(preset.suggestedModels.toSet(), hasLength(4));
     });
 
+    test('AI API uses its own endpoint, key page and suggested models', () {
+      final preset = AIProviderPresets.byId('aiapi_network')!;
+
+      expect(preset.apiUrl, 'https://api.aiapi.network/v1');
+      expect(preset.consoleUrl, 'https://aiapi.network/keys');
+      expect(preset.modelsDevProviderId, isNull);
+      expect(preset.suggestedModels.first, preset.defaultModel);
+      expect(
+        AIProviderPresets.matchApiUrl('https://api.aiapi.network/v1')?.id,
+        'aiapi_network',
+      );
+      expect(AIProviderPresets.bySlugOrId('aiapi_network')?.id, preset.id);
+    });
+
     test('every cloud preset requires a key and links to its console', () {
       for (final preset in AIProviderPresets.ofKind(AIPresetKind.cloud)) {
         expect(preset.requiresApiKey, isTrue, reason: preset.id);
