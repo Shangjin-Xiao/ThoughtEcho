@@ -28,7 +28,7 @@ void main() {
       expect(saves, 0);
 
       state
-        ..setDraftLoaded(true)
+        ..markDocumentLoaded()
         ..scheduleDraftSave(
           const Duration(milliseconds: 20),
           () async => saves++,
@@ -146,7 +146,7 @@ void main() {
         initialDeltaContent: null,
         draftStorageKey: 'key',
         restoredFromDraft: false,
-      )..setDraftLoaded(true);
+      )..markDocumentLoaded();
 
       var saved = false;
       state.scheduleDraftSave(
@@ -228,7 +228,8 @@ void main() {
       state.dispose();
     });
 
-    test('setters update flags and notify listeners when changed', () {
+    test('lifecycle transitions update enums and notify listeners when changed',
+        () {
       final state = NoteEditorState(
         initialPlainText: '',
         initialDeltaContent: null,
@@ -239,23 +240,142 @@ void main() {
       var notifyCount = 0;
       state.addListener(() => notifyCount++);
 
-      state.isLoadingFullQuote = true;
+      expect(state.hydrationState, NoteEditorHydrationState.notRequired);
+      expect(state.isLoadingFullQuote, isFalse);
+      expect(state.isFullQuoteHydrated, isFalse);
+      expect(state.documentLoadState, NoteEditorDocumentLoadState.loading);
+      expect(state.isDocumentInitialized, isFalse);
+      expect(state.draftLoaded, isFalse);
+      expect(state.richTextLoadFailed, isFalse);
+
+      state.beginFullQuoteHydration();
+      expect(state.hydrationState, NoteEditorHydrationState.loading);
       expect(state.isLoadingFullQuote, isTrue);
+      expect(state.isFullQuoteHydrated, isFalse);
       expect(notifyCount, 1);
 
-      state.isLoadingFullQuote = true;
+      state.beginFullQuoteHydration();
       expect(notifyCount, 1);
-
-      state.richTextLoadFailed = true;
-      expect(state.richTextLoadFailed, isTrue);
-      expect(notifyCount, 2);
-
-      state.richTextLoadFailed = true;
-      expect(notifyCount, 2);
 
       final quote = Quote(content: 'test', date: '2026-01-01');
-      state.fullInitialQuote = quote;
+      state.completeFullQuoteHydration(quote);
+      expect(state.hydrationState, NoteEditorHydrationState.hydrated);
+      expect(state.isLoadingFullQuote, isFalse);
+      expect(state.isFullQuoteHydrated, isTrue);
       expect(state.fullInitialQuote, equals(quote));
+      expect(notifyCount, 2);
+
+      state.completeFullQuoteHydration(quote);
+      expect(notifyCount, 2);
+
+      state.markDocumentLoadDegraded();
+      expect(
+        state.documentLoadState,
+        NoteEditorDocumentLoadState.degradedPlainText,
+      );
+      expect(state.isDocumentInitialized, isTrue);
+      expect(state.draftLoaded, isTrue);
+      expect(state.richTextLoadFailed, isTrue);
+      expect(notifyCount, 3);
+
+      state.markDocumentLoadDegraded();
+      expect(notifyCount, 3);
+
+      state.dispose();
+    });
+
+    test('hydration failure notifies listeners and allows retry', () {
+      final state = NoteEditorState(
+        initialPlainText: '',
+        initialDeltaContent: null,
+        draftStorageKey: 'key_hydration_fail',
+        restoredFromDraft: false,
+      );
+
+      var notifyCount = 0;
+      state.addListener(() => notifyCount++);
+
+      state.beginFullQuoteHydration();
+      expect(state.hydrationState, NoteEditorHydrationState.loading);
+      expect(state.isLoadingFullQuote, isTrue);
+      expect(state.isFullQuoteHydrated, isFalse);
+      expect(notifyCount, 1);
+
+      state.fullQuoteFetchFuture = Future<void>.value();
+      state.failFullQuoteHydration();
+      expect(state.hydrationState, NoteEditorHydrationState.failed);
+      expect(state.isLoadingFullQuote, isFalse);
+      expect(state.isFullQuoteHydrated, isFalse);
+      expect(state.fullQuoteFetchFuture, isNull);
+      expect(notifyCount, 2);
+
+      // Idempotent failure does not re-notify
+      state.failFullQuoteHydration();
+      expect(notifyCount, 2);
+
+      // Retry transitions failed -> loading -> hydrated
+      state.beginFullQuoteHydration();
+      expect(state.hydrationState, NoteEditorHydrationState.loading);
+      expect(notifyCount, 3);
+
+      final quote = Quote(id: 'q1', content: 'full', date: '2026-01-01');
+      state.completeFullQuoteHydration(quote);
+      expect(state.hydrationState, NoteEditorHydrationState.hydrated);
+      expect(state.isFullQuoteHydrated, isTrue);
+      expect(state.isLoadingFullQuote, isFalse);
+      expect(notifyCount, 4);
+
+      state.dispose();
+    });
+
+    test(
+        'draft auto-save suspension gates scheduling without mutating document initialization',
+        () async {
+      final state = NoteEditorState(
+        initialPlainText: '',
+        initialDeltaContent: null,
+        draftStorageKey: 'key_suspend',
+        restoredFromDraft: false,
+      );
+
+      expect(state.isDocumentInitialized, isFalse);
+      expect(state.canAutoSaveDraft, isFalse);
+
+      state.markDocumentLoaded();
+      expect(state.isDocumentInitialized, isTrue);
+      expect(state.draftLoaded, isTrue);
+      expect(state.canAutoSaveDraft, isTrue);
+
+      var saves = 0;
+      await expectLater(
+        state.runWithDraftAutoSaveSuspended<void>(() async {
+          expect(state.isDocumentInitialized, isTrue);
+          expect(state.draftLoaded, isTrue);
+          expect(state.isDraftAutoSaveSuspended, isTrue);
+          expect(state.canAutoSaveDraft, isFalse);
+
+          state.scheduleDraftSave(
+            const Duration(milliseconds: 5),
+            () async => saves++,
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+          expect(saves, 0);
+          throw StateError('simulated save error');
+        }),
+        throwsStateError,
+      );
+
+      // Suspension must automatically recover even when action throws
+      expect(state.isDocumentInitialized, isTrue);
+      expect(state.isDraftAutoSaveSuspended, isFalse);
+      expect(state.canAutoSaveDraft, isTrue);
+
+      state.scheduleDraftSave(
+        const Duration(milliseconds: 5),
+        () async => saves++,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(saves, 1);
 
       state.dispose();
     });
@@ -306,11 +426,18 @@ void main() {
       expect(() => state.markDirty(), returnsNormally);
       expect(() => state.markClean(), returnsNormally);
       expect(() => state.markDraftSaved(), returnsNormally);
-      expect(() => state.setDraftLoaded(true), returnsNormally);
-      expect(() => state.setFullQuoteLoading(true), returnsNormally);
+      expect(() => state.markDocumentLoaded(), returnsNormally);
+      expect(() => state.markDocumentLoadDegraded(), returnsNormally);
+      expect(() => state.suspendDraftAutoSave(), returnsNormally);
+      expect(() => state.resumeDraftAutoSave(), returnsNormally);
+      expect(() => state.beginFullQuoteHydration(), returnsNormally);
+      expect(
+        () => state.completeFullQuoteHydration(Quote(content: 'c', date: 'd')),
+        returnsNormally,
+      );
+      expect(() => state.failFullQuoteHydration(), returnsNormally);
       expect(() => state.setFullInitialQuote(Quote(content: 'c', date: 'd')),
           returnsNormally);
-      expect(() => state.setRichTextLoadFailed(true), returnsNormally);
       expect(() => state.cancelDraftSave(), returnsNormally);
       expect(() => state.incrementSessionGeneration(), returnsNormally);
 
@@ -1136,10 +1263,15 @@ void main() {
       var notifications = 0;
       state.addListener(() => notifications++);
 
-      state.isSaving = true;
-      expect(notifications, 1);
+      expect(state.saveStage, NoteEditorSaveStage.idle);
+      expect(state.isSaving, isFalse);
+      expect(state.isPersisting, isFalse);
 
-      state.isSaving = true;
+      final gen = state.beginSave(status: 'preparing');
+      expect(gen, 1);
+      expect(state.saveStage, NoteEditorSaveStage.persisting);
+      expect(state.isSaving, isTrue);
+      expect(state.isPersisting, isTrue);
       expect(notifications, 1);
 
       state.saveStatus = 'saving...';
@@ -1148,15 +1280,136 @@ void main() {
 
       state.updateSaveProgress(-0.5);
       expect(state.saveProgress, 0.0);
+      expect(notifications, 3);
 
       state.resetSaveAfterFailure();
+      expect(state.saveStage, NoteEditorSaveStage.idle);
       expect(state.isSaving, isFalse);
+      expect(state.isPersisting, isFalse);
       expect(state.saveProgress, 0.0);
+      expect(notifications, 4);
 
       state.finishSave();
+      expect(state.saveStage, NoteEditorSaveStage.idle);
       expect(state.isSaving, isFalse);
       expect(state.isPersisting, isFalse);
       expect(state.saveProgress, 1.0);
+
+      state.dispose();
+    });
+
+    test(
+        'two-stage save transitions idle -> persisting -> completing -> idle and notifies on completing',
+        () async {
+      final state = NoteEditorMediaState();
+      final observedStages = <NoteEditorSaveStage>[];
+      state.addListener(() => observedStages.add(state.saveStage));
+
+      final gen = state.beginSave(status: 'preparing');
+      expect(state.saveStage, NoteEditorSaveStage.persisting);
+      expect(state.isPersisting, isTrue);
+      expect(state.isSaving, isTrue);
+
+      state.completeSave(
+        status: 'done',
+        resetDelay: const Duration(milliseconds: 25),
+        expectedGeneration: gen,
+      );
+      expect(state.saveStage, NoteEditorSaveStage.completing);
+      expect(state.isPersisting, isFalse);
+      expect(state.isSaving, isTrue);
+      expect(state.isCompletingSave, isTrue);
+      expect(state.saveProgress, 1.0);
+      expect(state.saveStatus, 'done');
+
+      await Future<void>.delayed(const Duration(milliseconds: 45));
+      expect(state.saveStage, NoteEditorSaveStage.idle);
+      expect(state.isSaving, isFalse);
+      expect(state.isPersisting, isFalse);
+      expect(
+        observedStages,
+        equals([
+          NoteEditorSaveStage.persisting,
+          NoteEditorSaveStage.completing,
+          NoteEditorSaveStage.idle,
+        ]),
+      );
+
+      state.dispose();
+    });
+
+    test(
+        'starting a new save during completing cancels prior timer and guards stale generation callbacks',
+        () async {
+      final state = NoteEditorMediaState();
+
+      final gen1 = state.beginSave(status: 'save 1');
+      state.completeSave(
+        status: 'done 1',
+        resetDelay: const Duration(milliseconds: 30),
+        expectedGeneration: gen1,
+      );
+      expect(state.saveStage, NoteEditorSaveStage.completing);
+
+      // Start second save before gen1's completion timer fires
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      final gen2 = state.beginSave(status: 'save 2');
+      expect(gen2, greaterThan(gen1));
+      expect(state.saveStage, NoteEditorSaveStage.persisting);
+
+      // Stale callbacks from gen1 must be ignored
+      state.updateSaveProgress(0.5, expectedGeneration: gen1);
+      expect(state.saveProgress, 0.0);
+      state.resetSaveAfterFailure(expectedGeneration: gen1);
+      expect(state.saveStage, NoteEditorSaveStage.persisting);
+
+      // Wait past gen1's original 30ms window: gen2 must remain persisting
+      await Future<void>.delayed(const Duration(milliseconds: 35));
+      expect(state.saveStage, NoteEditorSaveStage.persisting);
+      expect(state.isPersisting, isTrue);
+      expect(state.isSaving, isTrue);
+
+      state.completeSave(
+        status: 'done 2',
+        resetDelay: const Duration(milliseconds: 20),
+        expectedGeneration: gen2,
+      );
+      expect(state.saveStage, NoteEditorSaveStage.completing);
+      await Future<void>.delayed(const Duration(milliseconds: 35));
+      expect(state.saveStage, NoteEditorSaveStage.idle);
+
+      state.dispose();
+    });
+
+    test(
+        'dispose cancels pending completion timer and ignores subsequent calls',
+        () async {
+      final state = NoteEditorMediaState();
+      var notifications = 0;
+      state.addListener(() => notifications++);
+
+      final gen = state.beginSave(status: 'saving');
+      state.completeSave(
+        status: 'done',
+        resetDelay: const Duration(milliseconds: 20),
+        expectedGeneration: gen,
+      );
+      final countBeforeDispose = notifications;
+
+      state.dispose();
+      expect(state.isDisposed, isTrue);
+
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(notifications, countBeforeDispose);
+
+      expect(() => state.beginSave(status: 'ignored'), returnsNormally);
+      expect(() => state.completeSave(status: 'ignored'), returnsNormally);
+      expect(() => state.updateSaveProgress(0.5), returnsNormally);
+      expect(() => state.resetSaveAfterFailure(), returnsNormally);
+      expect(() => state.finishSave(), returnsNormally);
+      expect(() => state.recordImportedMedia('/tmp/x.png'), returnsNormally);
+      expect(() => state.markSavedSuccessfully(), returnsNormally);
+      expect(notifications, countBeforeDispose);
     });
 
     test(

@@ -119,7 +119,7 @@ extension _NoteEditorBuild on _NoteFullEditorPageState {
                   onPressed: () => _showAIOptions(context),
                 ),
                 ListenableBuilder(
-                  listenable: _mediaState,
+                  listenable: Listenable.merge([_editorState, _mediaState]),
                   builder: (context, _) {
                     return IconButton(
                       icon: _editorState.isLoadingFullQuote

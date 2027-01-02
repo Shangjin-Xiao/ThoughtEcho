@@ -93,7 +93,7 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
   }
 
   void _onDraftChanged() {
-    if (!mounted || _editorState.isDisposed || !_editorState.draftLoaded) {
+    if (!mounted || !_editorState.canAutoSaveDraft) {
       return;
     }
 
@@ -129,8 +129,7 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
 
   bool _isDraftSaveValid(int snapshotGen) {
     if (!mounted) return false;
-    if (_editorState.isDisposed) return false;
-    if (!_editorState.draftLoaded) return false;
+    if (!_editorState.canAutoSaveDraft) return false;
     if (_editorState.sessionGeneration != snapshotGen) return false;
     return true;
   }
@@ -286,12 +285,6 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
     }
   }
 
-  void _resetSaveUiAfterFailure() {
-    if (!mounted) return;
-
-    _mediaState.resetSaveAfterFailure();
-  }
-
   /// 检查是否有用户实际输入的内容（非自动填充的内容）
   bool _hasActualUserContent(
     String currentPlainText, {
@@ -370,274 +363,264 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
 
   Future<bool> _saveContent({bool popOnSuccess = true}) async {
     // Set the guard before the first await so every save entry point, including
-    // the app-bar action, is protected from rapid repeated taps.
-    if (_mediaState.isSaving) return false;
+    // the app-bar action, is protected from rapid repeated taps during persistence.
+    if (_mediaState.isPersisting) return false;
 
     _editorState.cancelDraftSave();
-    _editorState.draftLoaded = false;
+    _editorState.suspendDraftAutoSave();
 
     final db = Provider.of<DatabaseService>(context, listen: false);
-
     final l10n = AppLocalizations.of(context);
     bool saveSucceeded = false;
-    logDebug('开始保存笔记内容...');
-    if (mounted) {
-      _mediaState.beginSave(status: l10n.preparingProcess);
-    }
-
-    if (widget.initialQuote?.id != null) {
-      final hydrated = await _awaitFullQuoteHydration();
-      if (!mounted) {
-        _resetSaveUiAfterFailure();
-        return false;
-      }
-      if (!hydrated) {
-        logDebug('完整笔记数据尚未就绪，中止保存以防覆盖数据库已有字段');
-        AppSnackBar.warning(context, l10n.loadingDataPleaseWait);
-        _editorState.draftLoaded = true;
-        _resetSaveUiAfterFailure();
-        _onDraftChanged();
-        return false;
-      }
-    }
-
-    try {
-      await pauseAllMediaPlayers();
-    } catch (e) {
-      debugPrint('[NoteFullEditorPage] pauseAllMediaPlayers failed: $e');
-    }
-
-    // 处理临时媒体文件，带进度
-    // 为了在保存失败时回滚，记录本次从临时目录移动到永久目录的文件
+    int? saveGeneration;
     final List<String> movedToPermanentForThisSave = [];
-    try {
-      await _processTemporaryMediaFiles(
-        onProgress: (p, status) {
-          if (mounted) {
-            _mediaState.updateSaveProgress(p, status: status);
-          }
-        },
-        onFileMoved: (permanentPath) {
-          // 仅记录位于应用永久媒体目录下的路径
-          if (permanentPath.isNotEmpty) {
-            movedToPermanentForThisSave.add(permanentPath);
-          }
-        },
-      );
-    } catch (e) {
-      if (mounted) {
-        final l10n = AppLocalizations.of(context);
-        AppSnackBar.warning(context, l10n.mediaProcessFailed(e.toString()));
-      }
-    }
-
-    // 获取纯文本内容与提交时的原子快照
-    late final NoteEditorDocumentSnapshot submittedDocSnapshot;
-    String plainTextContent = '';
-    String deltaJson = '';
-    final baseQuote = _editorState.fullInitialQuote ?? widget.initialQuote;
-
-    if (_editorState.richTextLoadFailed && baseQuote?.deltaContent != null) {
-      logDebug('富文本未能无损加载，阻止保存覆盖原始deltaContent');
-      await _rollbackMovedPermanentMediaFiles(movedToPermanentForThisSave);
-      if (mounted) {
-        AppSnackBar.error(context, l10n.richTextSaveUnavailable);
-      }
-      _editorState.draftLoaded = true;
-      _resetSaveUiAfterFailure();
-      return false;
-    }
 
     try {
-      submittedDocSnapshot = _editorState.captureDocumentSnapshot();
-      plainTextContent = submittedDocSnapshot.plainText;
-      logDebug('获取到纯文本内容: ${plainTextContent.length} 字符');
-
-      // 使用内存安全的方法获取富文本内容
-      deltaJson = await _getDocumentContentSafely(submittedDocSnapshot);
-
-      logDebug('富文本JSON长度: ${deltaJson.length}');
-      logDebug(
-        '富文本JSON内容示例: ${deltaJson.substring(0, min(100, deltaJson.length))}...',
-      );
-    } on DeltaContentSerializationException catch (e) {
-      logDebug('获取文档内容失败: $e');
-      await _rollbackMovedPermanentMediaFiles(movedToPermanentForThisSave);
+      logDebug('开始保存笔记内容...');
       if (mounted) {
-        AppSnackBar.error(context, l10n.richTextSaveUnavailable);
-      }
-      _editorState.draftLoaded = true;
-      _resetSaveUiAfterFailure();
-      return false;
-    } catch (e) {
-      logDebug('获取文档内容失败: $e');
-      await _rollbackMovedPermanentMediaFiles(movedToPermanentForThisSave);
-      if (mounted) {
-        AppSnackBar.warning(context, l10n.documentLoadFailed);
-      }
-      _editorState.draftLoaded = true;
-      _resetSaveUiAfterFailure();
-      return false;
-    }
-
-    final submittedImportedMedia = _mediaState.sessionImportedMedia.toSet();
-    final submittedMetadataSnapshot = _metadataState.captureSnapshotToken();
-    final now = DateTime.now().toIso8601String();
-
-    // 获取当前时间段
-    final String currentDayPeriodKey =
-        TimeUtils.getCurrentDayPeriodKey(); // 使用 Key
-
-    // 构建笔记对象
-    // 优先使用 _editorState.fullInitialQuote 中的数据，以保留未加载的字段（如aiAnalysis等）
-    final draftNewNoteId = widget.draftNewNoteId;
-    final effectiveDraftNewNoteId =
-        (draftNewNoteId != null && draftNewNoteId.isNotEmpty)
-            ? draftNewNoteId
-            : null;
-    final quote = Quote(
-      id: baseQuote?.id ?? effectiveDraftNewNoteId ?? const Uuid().v4(),
-      content: plainTextContent,
-      date: baseQuote?.date ?? now,
-      aiAnalysis: _metadataState.currentAiAnalysis ?? baseQuote?.aiAnalysis,
-      source: _formatSource(_metadataState.authorController.text,
-          _metadataState.workController.text),
-      sourceAuthor: _metadataState.authorController.text,
-      sourceWork: _metadataState.workController.text,
-      tagIds: _metadataState.selectedTagIds,
-      sentiment: baseQuote?.sentiment,
-      keywords: baseQuote?.keywords,
-      summary: baseQuote?.summary,
-      categoryId: baseQuote?.categoryId,
-      colorHex: _metadataState.selectedColorHex,
-      location: _metadataState.showLocation
-          ? (_metadataState.location ??
-              (_metadataState.latitude != null
-                  ? LocationService.kAddressPending
-                  : null))
-          : null,
-      poiName: _metadataState.showLocation ? _metadataState.poiName : null,
-      latitude: _metadataState.showLocation ? _metadataState.latitude : null,
-      longitude: _metadataState.showLocation ? _metadataState.longitude : null,
-      weather: _metadataState.showWeather ? _metadataState.weather : null,
-      temperature:
-          _metadataState.showWeather ? _metadataState.temperature : null,
-      deltaContent: deltaJson,
-      editSource: 'fullscreen',
-      dayPeriod: baseQuote?.dayPeriod ?? currentDayPeriodKey, // 保存 Key
-      // last_modified 参与 LWW 同步比较，必须为 UTC，与数据库层格式一致
-      lastModified: DateTime.now().toUtc().toIso8601String(),
-      favoriteCount: baseQuote?.favoriteCount ?? 0, // 保留喜爱计数
-      extAttributes: baseQuote?.extAttributes,
-    );
-
-    try {
-      logDebug('保存笔记: ID=${quote.id}, 是否为更新模式=${baseQuote?.id != null}');
-      logDebug(
-        '笔记内容长度: ${quote.content.length}, 富文本长度: ${quote.deltaContent?.length ?? 0}',
-      );
-
-      if (mounted) {
-        _mediaState.updateSaveProgress(
-          _mediaState.saveProgress < 0.9 ? 0.9 : _mediaState.saveProgress,
-          status: l10n.writingDatabase,
-        );
+        saveGeneration = _mediaState.beginSave(status: l10n.preparingProcess);
       }
 
-      if (baseQuote?.id != null) {
-        // 只有当baseQuote存在且有ID时，才更新现有笔记
-        logDebug('更新现有笔记，ID: ${quote.id}');
-        final updateResult = await db.updateQuote(quote);
-        if (updateResult != QuoteUpdateResult.updated) {
-          await _rollbackMovedPermanentMediaFiles(movedToPermanentForThisSave);
-          _editorState.draftLoaded = true;
-          if (mounted) {
-            AppSnackBar.warning(
-              context,
-              _updateFailureMessage(l10n, updateResult),
-            );
-          }
+      if (widget.initialQuote?.id != null) {
+        final hydrated = await _awaitFullQuoteHydration();
+        if (!mounted) {
           return false;
         }
-        _editorState.setFullInitialQuote(quote);
-        _editorState.cancelDraftSave();
-        await _clearDraft();
-        _mediaState.markSavedSuccessfully(submittedImportedMedia);
-        _editorState.markNotePersisted(
-          submittedDocSnapshot,
-          savedNoteId: quote.id,
-        );
-        _metadataState.commitSnapshotToken(submittedMetadataSnapshot);
-        if (!popOnSuccess && mounted && !_editorState.isDisposed) {
-          _editorState.draftLoaded = true;
-          if (_hasUnsavedChanges()) {
-            _onDraftChanged();
-          }
-        }
-        saveSucceeded = true;
-        widget.onSaved?.call(quote);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(AppLocalizations.of(context).noteSaved),
-              duration: AppConstants.snackBarDurationImportant,
-            ),
-          );
-          if (popOnSuccess) {
-            Navigator.of(context).pop(true);
-          }
-        }
-      } else {
-        logDebug('添加新笔记');
-        await db.addQuote(quote);
-        _editorState.setFullInitialQuote(quote);
-        _editorState.cancelDraftSave();
-        await _clearDraft();
-        _mediaState.markSavedSuccessfully(submittedImportedMedia);
-        _editorState.markNotePersisted(
-          submittedDocSnapshot,
-          savedNoteId: quote.id,
-        );
-        _metadataState.commitSnapshotToken(submittedMetadataSnapshot);
-        if (!popOnSuccess && mounted && !_editorState.isDisposed) {
-          _editorState.draftLoaded = true;
-          if (_hasUnsavedChanges()) {
-            _onDraftChanged();
-          }
-        }
-        saveSucceeded = true;
-        widget.onSaved?.call(quote);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(AppLocalizations.of(context).noteSaved),
-              duration: AppConstants.snackBarDurationImportant,
-            ),
-          );
-          if (popOnSuccess) {
-            Navigator.of(context).pop(true);
-          }
+        if (!hydrated) {
+          logDebug('完整笔记数据尚未就绪，中止保存以防覆盖数据库已有字段');
+          AppSnackBar.warning(context, l10n.loadingDataPleaseWait);
+          return false;
         }
       }
-    } catch (e) {
-      await _rollbackMovedPermanentMediaFiles(movedToPermanentForThisSave);
-      _editorState.draftLoaded = true;
-      if (mounted) {
-        final l10n = AppLocalizations.of(context);
-        AppSnackBar.error(context, l10n.saveFailed(e.toString()));
+
+      try {
+        await pauseAllMediaPlayers();
+      } catch (e) {
+        debugPrint('[NoteFullEditorPage] pauseAllMediaPlayers failed: $e');
+      }
+
+      // 处理临时媒体文件，带进度
+      // 为了在保存失败时回滚，记录本次从临时目录移动到永久目录的文件
+      try {
+        await _processTemporaryMediaFiles(
+          onProgress: (p, status) {
+            if (mounted) {
+              _mediaState.updateSaveProgress(
+                p,
+                status: status,
+                expectedGeneration: saveGeneration,
+              );
+            }
+          },
+          onFileMoved: (permanentPath) {
+            // 仅记录位于应用永久媒体目录下的路径
+            if (permanentPath.isNotEmpty) {
+              movedToPermanentForThisSave.add(permanentPath);
+            }
+          },
+        );
+      } catch (e) {
+        if (mounted) {
+          final l10n = AppLocalizations.of(context);
+          AppSnackBar.warning(context, l10n.mediaProcessFailed(e.toString()));
+        }
+      }
+
+      // 获取纯文本内容与提交时的原子快照
+      late final NoteEditorDocumentSnapshot submittedDocSnapshot;
+      String plainTextContent = '';
+      String deltaJson = '';
+      final baseQuote = _editorState.fullInitialQuote ?? widget.initialQuote;
+
+      if (_editorState.richTextLoadFailed && baseQuote?.deltaContent != null) {
+        logDebug('富文本未能无损加载，阻止保存覆盖原始deltaContent');
+        await _rollbackMovedPermanentMediaFiles(movedToPermanentForThisSave);
+        if (mounted) {
+          AppSnackBar.error(context, l10n.richTextSaveUnavailable);
+        }
+        return false;
+      }
+
+      try {
+        submittedDocSnapshot = _editorState.captureDocumentSnapshot();
+        plainTextContent = submittedDocSnapshot.plainText;
+        logDebug('获取到纯文本内容: ${plainTextContent.length} 字符');
+
+        // 使用内存安全的方法获取富文本内容
+        deltaJson = await _getDocumentContentSafely(submittedDocSnapshot);
+
+        logDebug('富文本JSON长度: ${deltaJson.length}');
+        logDebug(
+          '富文本JSON内容示例: ${deltaJson.substring(0, min(100, deltaJson.length))}...',
+        );
+      } on DeltaContentSerializationException catch (e) {
+        logDebug('获取文档内容失败: $e');
+        await _rollbackMovedPermanentMediaFiles(movedToPermanentForThisSave);
+        if (mounted) {
+          AppSnackBar.error(context, l10n.richTextSaveUnavailable);
+        }
+        return false;
+      } catch (e) {
+        logDebug('获取文档内容失败: $e');
+        await _rollbackMovedPermanentMediaFiles(movedToPermanentForThisSave);
+        if (mounted) {
+          AppSnackBar.warning(context, l10n.documentLoadFailed);
+        }
+        return false;
+      }
+
+      final submittedImportedMedia = _mediaState.sessionImportedMedia.toSet();
+      final submittedMetadataSnapshot = _metadataState.captureSnapshotToken();
+      final now = DateTime.now().toIso8601String();
+
+      // 获取当前时间段
+      final String currentDayPeriodKey =
+          TimeUtils.getCurrentDayPeriodKey(); // 使用 Key
+
+      // 构建笔记对象
+      // 优先使用 _editorState.fullInitialQuote 中的数据，以保留未加载的字段（如aiAnalysis等）
+      final draftNewNoteId = widget.draftNewNoteId;
+      final effectiveDraftNewNoteId =
+          (draftNewNoteId != null && draftNewNoteId.isNotEmpty)
+              ? draftNewNoteId
+              : null;
+      final quote = Quote(
+        id: baseQuote?.id ?? effectiveDraftNewNoteId ?? const Uuid().v4(),
+        content: plainTextContent,
+        date: baseQuote?.date ?? now,
+        aiAnalysis: _metadataState.currentAiAnalysis ?? baseQuote?.aiAnalysis,
+        source: _formatSource(_metadataState.authorController.text,
+            _metadataState.workController.text),
+        sourceAuthor: _metadataState.authorController.text,
+        sourceWork: _metadataState.workController.text,
+        tagIds: _metadataState.selectedTagIds,
+        sentiment: baseQuote?.sentiment,
+        keywords: baseQuote?.keywords,
+        summary: baseQuote?.summary,
+        categoryId: baseQuote?.categoryId,
+        colorHex: _metadataState.selectedColorHex,
+        location: _metadataState.showLocation
+            ? (_metadataState.location ??
+                (_metadataState.latitude != null
+                    ? LocationService.kAddressPending
+                    : null))
+            : null,
+        poiName: _metadataState.showLocation ? _metadataState.poiName : null,
+        latitude: _metadataState.showLocation ? _metadataState.latitude : null,
+        longitude:
+            _metadataState.showLocation ? _metadataState.longitude : null,
+        weather: _metadataState.showWeather ? _metadataState.weather : null,
+        temperature:
+            _metadataState.showWeather ? _metadataState.temperature : null,
+        deltaContent: deltaJson,
+        editSource: 'fullscreen',
+        dayPeriod: baseQuote?.dayPeriod ?? currentDayPeriodKey, // 保存 Key
+        // last_modified 参与 LWW 同步比较，必须为 UTC，与数据库层格式一致
+        lastModified: DateTime.now().toUtc().toIso8601String(),
+        favoriteCount: baseQuote?.favoriteCount ?? 0, // 保留喜爱计数
+        extAttributes: baseQuote?.extAttributes,
+      );
+
+      try {
+        logDebug('保存笔记: ID=${quote.id}, 是否为更新模式=${baseQuote?.id != null}');
+        logDebug(
+          '笔记内容长度: ${quote.content.length}, 富文本长度: ${quote.deltaContent?.length ?? 0}',
+        );
+
+        if (mounted) {
+          _mediaState.updateSaveProgress(
+            _mediaState.saveProgress < 0.9 ? 0.9 : _mediaState.saveProgress,
+            status: l10n.writingDatabase,
+            expectedGeneration: saveGeneration,
+          );
+        }
+
+        if (baseQuote?.id != null) {
+          // 只有当baseQuote存在且有ID时，才更新现有笔记
+          logDebug('更新现有笔记，ID: ${quote.id}');
+          final updateResult = await db.updateQuote(quote);
+          if (updateResult != QuoteUpdateResult.updated) {
+            await _rollbackMovedPermanentMediaFiles(
+              movedToPermanentForThisSave,
+            );
+            if (mounted) {
+              AppSnackBar.warning(
+                context,
+                _updateFailureMessage(l10n, updateResult),
+              );
+            }
+            return false;
+          }
+          _editorState.setFullInitialQuote(quote);
+          _editorState.cancelDraftSave();
+          await _clearDraft();
+          _mediaState.markSavedSuccessfully(submittedImportedMedia);
+          _editorState.markNotePersisted(
+            submittedDocSnapshot,
+            savedNoteId: quote.id,
+          );
+          _metadataState.commitSnapshotToken(submittedMetadataSnapshot);
+          saveSucceeded = true;
+          widget.onSaved?.call(quote);
+          if (mounted) {
+            AppSnackBar.success(
+              context,
+              AppLocalizations.of(context).noteSaved,
+            );
+            if (popOnSuccess) {
+              Navigator.of(context).pop(true);
+            }
+          }
+        } else {
+          logDebug('添加新笔记');
+          await db.addQuote(quote);
+          _editorState.setFullInitialQuote(quote);
+          _editorState.cancelDraftSave();
+          await _clearDraft();
+          _mediaState.markSavedSuccessfully(submittedImportedMedia);
+          _editorState.markNotePersisted(
+            submittedDocSnapshot,
+            savedNoteId: quote.id,
+          );
+          _metadataState.commitSnapshotToken(submittedMetadataSnapshot);
+          saveSucceeded = true;
+          widget.onSaved?.call(quote);
+          if (mounted) {
+            AppSnackBar.success(
+              context,
+              AppLocalizations.of(context).noteSaved,
+            );
+            if (popOnSuccess) {
+              Navigator.of(context).pop(true);
+            }
+          }
+        }
+      } catch (e) {
+        await _rollbackMovedPermanentMediaFiles(movedToPermanentForThisSave);
+        if (mounted) {
+          final l10n = AppLocalizations.of(context);
+          AppSnackBar.error(context, l10n.saveFailed(e.toString()));
+        }
       }
     } finally {
-      _mediaState.endPersistence();
-      if (mounted) {
-        if (saveSucceeded) {
-          _mediaState.updateSaveProgress(1.0, status: l10n.saveComplete);
-          Future.delayed(const Duration(milliseconds: 320), () {
-            if (mounted) {
-              _mediaState.isSaving = false;
-            }
-          });
-        } else {
-          _mediaState.resetSaveAfterFailure();
+      _editorState.resumeDraftAutoSave();
+      if (saveSucceeded) {
+        _mediaState.completeSave(
+          status: l10n.saveComplete,
+          expectedGeneration: saveGeneration,
+        );
+        if (!popOnSuccess &&
+            mounted &&
+            !_editorState.isDisposed &&
+            _hasUnsavedChanges()) {
+          _onDraftChanged();
+        }
+      } else {
+        _mediaState.resetSaveAfterFailure(
+          expectedGeneration: saveGeneration,
+        );
+        if (mounted && !_editorState.isDisposed && _hasUnsavedChanges()) {
+          _onDraftChanged();
         }
       }
     }
