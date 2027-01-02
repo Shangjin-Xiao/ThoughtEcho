@@ -169,9 +169,7 @@ extension _SmartPushSettingsPageMiscSections on _SmartPushSettingsPageState {
     if (time != null) {
       final slots = List<PushTimeSlot>.from(_settings.pushTimeSlots);
       slots[index] = slot.copyWith(hour: time.hour, minute: time.minute);
-      _updateState(() {
-        _settings = _settings.copyWith(pushTimeSlots: slots);
-      });
+      _applySettingsChange(_settings.copyWith(pushTimeSlots: slots));
     }
   }
 
@@ -183,9 +181,7 @@ extension _SmartPushSettingsPageMiscSections on _SmartPushSettingsPageState {
     if (time != null) {
       final slots = List<PushTimeSlot>.from(_settings.pushTimeSlots);
       slots.add(PushTimeSlot(hour: time.hour, minute: time.minute));
-      _updateState(() {
-        _settings = _settings.copyWith(pushTimeSlots: slots);
-      });
+      _applySettingsChange(_settings.copyWith(pushTimeSlots: slots));
     }
   }
 
@@ -225,11 +221,11 @@ extension _SmartPushSettingsPageMiscSections on _SmartPushSettingsPageState {
                 Switch(
                   value: _settings.dailyQuotePushEnabled,
                   onChanged: (value) {
-                    _updateState(() {
-                      _settings = _settings.copyWith(
+                    _applySettingsChange(
+                      _settings.copyWith(
                         dailyQuotePushEnabled: value,
-                      );
-                    });
+                      ),
+                    );
                   },
                 ),
               ],

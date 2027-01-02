@@ -112,9 +112,7 @@ extension _SmartPushSettingsPageCustomSections on _SmartPushSettingsPageState {
               onChanged: (value) {
                 final slots = List<PushTimeSlot>.from(_settings.pushTimeSlots);
                 slots[index] = slot.copyWith(enabled: value);
-                _updateState(() {
-                  _settings = _settings.copyWith(pushTimeSlots: slots);
-                });
+                _applySettingsChange(_settings.copyWith(pushTimeSlots: slots));
               },
             ),
             MenuAnchor(
@@ -152,9 +150,9 @@ extension _SmartPushSettingsPageCustomSections on _SmartPushSettingsPageState {
                         _settings.pushTimeSlots,
                       );
                       slots.removeAt(index);
-                      _updateState(() {
-                        _settings = _settings.copyWith(pushTimeSlots: slots);
-                      });
+                      _applySettingsChange(
+                        _settings.copyWith(pushTimeSlots: slots),
+                      );
                     },
                     child: Text(
                       l10n.delete,
@@ -209,10 +207,8 @@ extension _SmartPushSettingsPageCustomSections on _SmartPushSettingsPageState {
                   label: Text(_getFrequencyLabel(l10n, freq)),
                   selected: isSelected,
                   onSelected: (selected) {
-                    if (selected) {
-                      _updateState(() {
-                        _settings = _settings.copyWith(frequency: freq);
-                      });
+                    if (selected && _settings.frequency != freq) {
+                      _applySettingsChange(_settings.copyWith(frequency: freq));
                     }
                   },
                 );
@@ -236,15 +232,15 @@ extension _SmartPushSettingsPageCustomSections on _SmartPushSettingsPageState {
                         _settings.selectedWeekdays,
                       );
                       if (selected) {
-                        weekdays.add(weekday);
+                        if (!weekdays.add(weekday)) return;
                       } else if (weekdays.length > 1) {
-                        weekdays.remove(weekday);
+                        if (!weekdays.remove(weekday)) return;
+                      } else {
+                        return;
                       }
-                      _updateState(() {
-                        _settings = _settings.copyWith(
-                          selectedWeekdays: weekdays,
-                        );
-                      });
+                      _applySettingsChange(
+                        _settings.copyWith(selectedWeekdays: weekdays),
+                      );
                     },
                   );
                 }),
@@ -342,15 +338,17 @@ extension _SmartPushSettingsPageCustomSections on _SmartPushSettingsPageState {
                                     _settings.enabledPastNoteTypes,
                                   );
                                   if (selected) {
-                                    types.add(type);
+                                    if (!types.add(type)) return;
                                   } else if (types.length > 1) {
-                                    types.remove(type);
+                                    if (!types.remove(type)) return;
+                                  } else {
+                                    return;
                                   }
-                                  _updateState(() {
-                                    _settings = _settings.copyWith(
+                                  _applySettingsChange(
+                                    _settings.copyWith(
                                       enabledPastNoteTypes: types,
-                                    );
-                                  });
+                                    ),
+                                  );
                                 },
                               );
                             }).toList(),
@@ -386,11 +384,11 @@ extension _SmartPushSettingsPageCustomSections on _SmartPushSettingsPageState {
                                   } else {
                                     types.remove(weather);
                                   }
-                                  _updateState(() {
-                                    _settings = _settings.copyWith(
+                                  _applySettingsChange(
+                                    _settings.copyWith(
                                       filterWeatherTypes: types,
-                                    );
-                                  });
+                                    ),
+                                  );
                                 },
                               );
                             }).toList(),
@@ -445,11 +443,11 @@ extension _SmartPushSettingsPageCustomSections on _SmartPushSettingsPageState {
                                   } else {
                                     tagIds.remove(tag.id);
                                   }
-                                  _updateState(() {
-                                    _settings = _settings.copyWith(
+                                  _applySettingsChange(
+                                    _settings.copyWith(
                                       filterTagIds: tagIds,
-                                    );
-                                  });
+                                    ),
+                                  );
                                 },
                               );
                             }).toList(),

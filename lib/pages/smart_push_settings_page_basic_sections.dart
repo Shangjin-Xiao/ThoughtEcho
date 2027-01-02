@@ -73,8 +73,12 @@ extension _SmartPushSettingsPageBasicSections on _SmartPushSettingsPageState {
                     final smartPushService = context.read<SmartPushService>();
 
                     // 1. 请求通知权限
-                    final hasNotificationPermission =
-                        await smartPushService.requestNotificationPermission();
+                    final hasNotificationPermission = widget
+                                .requestNotificationPermissionOverride !=
+                            null
+                        ? await widget.requestNotificationPermissionOverride!()
+                        : await smartPushService
+                            .requestNotificationPermission();
                     if (!hasNotificationPermission) {
                       if (!mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -124,9 +128,7 @@ extension _SmartPushSettingsPageBasicSections on _SmartPushSettingsPageState {
                   }
                 }
 
-                _updateState(() {
-                  _settings = _settings.copyWith(enabled: value);
-                });
+                _applySettingsChange(_settings.copyWith(enabled: value));
               },
             ),
           ],
@@ -185,9 +187,10 @@ extension _SmartPushSettingsPageBasicSections on _SmartPushSettingsPageState {
               onChanged: (value) {
                 final next = values[value.round()];
                 if (next == _settings.pushIntensity) return;
-                _updateState(() {
-                  _settings = _settings.copyWith(pushIntensity: next);
-                });
+                _applySettingsChange(
+                  _settings.copyWith(pushIntensity: next),
+                  debounce: true,
+                );
               },
             ),
             Padding(
@@ -266,12 +269,13 @@ extension _SmartPushSettingsPageBasicSections on _SmartPushSettingsPageState {
               subtitle: l10n.smartPushModeSmartDesc,
               isRecommended: true,
               onTap: () {
-                _updateState(() {
-                  _settings = _settings.copyWith(
+                if (_settings.pushMode == PushMode.smart) return;
+                _applySettingsChange(
+                  _settings.copyWith(
                     pushMode: PushMode.smart,
                     showAdvancedOptions: false,
-                  );
-                });
+                  ),
+                );
               },
             ),
             const SizedBox(height: 8),
@@ -284,9 +288,10 @@ extension _SmartPushSettingsPageBasicSections on _SmartPushSettingsPageState {
               title: l10n.smartPushModeCustom,
               subtitle: l10n.smartPushModeCustomDesc,
               onTap: () {
-                _updateState(() {
-                  _settings = _settings.copyWith(pushMode: PushMode.custom);
-                });
+                if (_settings.pushMode == PushMode.custom) return;
+                _applySettingsChange(
+                  _settings.copyWith(pushMode: PushMode.custom),
+                );
               },
             ),
           ],
@@ -878,14 +883,14 @@ extension _SmartPushSettingsPageBasicSections on _SmartPushSettingsPageState {
       initialTime: TimeOfDay(hour: slot.hour, minute: slot.minute),
     );
     if (time != null) {
-      _updateState(() {
-        _settings = _settings.copyWith(
+      _applySettingsChange(
+        _settings.copyWith(
           dailyQuotePushTime: slot.copyWith(
             hour: time.hour,
             minute: time.minute,
           ),
-        );
-      });
+        ),
+      );
     }
   }
 }
