@@ -10,6 +10,67 @@ import '../services/home_memory_selector.dart';
 import '../services/memory_interaction_ledger.dart';
 import '../utils/aptabase_helper.dart';
 
+/// 回忆槽位的互斥状态模型。
+sealed class MemorySlotState {
+  const MemorySlotState();
+}
+
+/// 尚未初始化或回忆卡片处于关闭空闲态。
+final class MemorySlotIdle extends MemorySlotState {
+  const MemorySlotIdle();
+}
+
+/// 正在执行首页回忆初始加载。
+final class MemorySlotLoading extends MemorySlotState {
+  const MemorySlotLoading();
+}
+
+/// 已就绪并持有当前展示的回忆候选（可携带通知置顶锁定标记）。
+final class MemorySlotReady extends MemorySlotState {
+  const MemorySlotReady(
+    this.candidate, {
+    this.notificationLocked = false,
+  });
+
+  final HomeMemoryCandidate candidate;
+  final bool notificationLocked;
+
+  MemorySlotReady copyWith({
+    HomeMemoryCandidate? candidate,
+    bool? notificationLocked,
+  }) {
+    return MemorySlotReady(
+      candidate ?? this.candidate,
+      notificationLocked: notificationLocked ?? this.notificationLocked,
+    );
+  }
+}
+
+/// 已完成加载或当前回忆已失效且候选池为空，当前无可用回忆。
+final class MemorySlotEmpty extends MemorySlotState {
+  const MemorySlotEmpty();
+}
+
+/// 首页回忆卡首次晋升首位时的轻推预览（Nudge Peek）生命周期阶段。
+enum NudgePeekPhase {
+  /// 尚未在本会话触发过轻推预览。
+  idle,
+
+  /// 已满足触发条件，等待视图层播放或被交互消费。
+  pending,
+
+  /// 本次会话已完成播放或被用户交互打断消费，不再重复触发。
+  consumed,
+}
+
+enum _DeckOperationKind {
+  initialize,
+  environmentUpdate,
+  pinNotification,
+  cycleMemory,
+  databaseSync,
+}
+
 /// 首页顶部可滑动卡片组控制器。
 ///
 /// 负责编排「往日回忆」与「每日一言」（以及未来扩展的更多卡片槽位）的动态优先级、
@@ -26,14 +87,10 @@ class HomeCardDeckController extends ChangeNotifier {
 
   List<HomeCardSlotDescriptor> _visibleSlots = const <HomeCardSlotDescriptor>[];
   HomeCardSlotId? _activeSlotId;
-  HomeMemoryCandidate? _activeMemory;
+  MemorySlotState _memorySlotState = const MemorySlotIdle();
   List<HomeMemoryCandidate> _candidates = <HomeMemoryCandidate>[];
-  bool _isLoadingMemory = false;
-  bool _isNotificationLocked = false;
   HomeMemoryLocationCue? _pendingLocationCue;
-  bool _shouldPlayNudgePeek = false;
-  bool _hasTriggeredNudgePeekThisSession = false;
-  bool _userManuallyCycledMemory = false;
+  NudgePeekPhase _nudgePeekPhase = NudgePeekPhase.idle;
   bool _wasMemoryCardEnabled;
 
   int _lastSyncedMutationEpoch;
@@ -46,12 +103,10 @@ class HomeCardDeckController extends ChangeNotifier {
   String? _lastKnownWeather;
   String? _lastRecordedImpressionId;
 
-  int _stateRevision = 0;
-  int _loadGeneration = 0;
-  int _pinGeneration = 0;
-  int _envUpdateGeneration = 0;
-  int _cycleGeneration = 0;
-  int _syncGeneration = 0;
+  int _operationEpoch = 0;
+  int _commitEpoch = 0;
+  final Map<_DeckOperationKind, int> _activeOperationEpochs =
+      <_DeckOperationKind, int>{};
   bool _disposed = false;
 
   HomeCardDeckController({
@@ -92,29 +147,61 @@ class HomeCardDeckController extends ChangeNotifier {
   }
 
   /// 当前展示的往日回忆候选（已完成完整 `deltaContent` 回填）。
-  HomeMemoryCandidate? get activeMemory => _activeMemory;
+  HomeMemoryCandidate? get activeMemory => switch (_memorySlotState) {
+        MemorySlotReady(:final candidate) => candidate,
+        _ => null,
+      };
 
   /// 候选池中是否存在除当前回忆之外的其他可切换回忆。
   bool get hasMoreMemories {
     if (_candidates.isEmpty) return false;
-    final activeId = _activeMemory?.quote.id;
+    final activeId = activeMemory?.quote.id;
     if (activeId == null) return _candidates.isNotEmpty;
     return _candidates.any((c) => c.quote.id != activeId);
   }
 
   /// 是否正在执行首页回忆初始加载。
-  bool get isLoadingMemory => _isLoadingMemory;
+  bool get isLoadingMemory => _memorySlotState is MemorySlotLoading;
 
   /// 当前回忆是否由点击推送通知置顶锁定。
-  bool get isNotificationLocked => _isNotificationLocked;
+  bool get isNotificationLocked => switch (_memorySlotState) {
+        MemorySlotReady(:final notificationLocked) => notificationLocked,
+        _ => false,
+      };
 
   /// 异步定位到达后发现的高优「故地重游」提示（仅在用户未停留在回忆卡时展示）。
   HomeMemoryLocationCue? get pendingLocationCue => _pendingLocationCue;
 
   /// 是否应在本次会话首次回忆卡晋升至首位时播放轻推预览提示动效。
-  bool get shouldPlayNudgePeek => _shouldPlayNudgePeek;
+  bool get shouldPlayNudgePeek => _nudgePeekPhase == NudgePeekPhase.pending;
+
+  /// 响应每日一言通知直达时，是否应通过翻页动效切换到每日一言槽位。
+  ///
+  /// 通知置顶锁定期间（可能存在临时覆盖槽位）需由 [focusDailyQuoteFromNotification]
+  /// 直接解除锁定并重算可见槽位，不播放跨槽位翻页动效。
+  bool get canAnimateToDailyQuoteFromNotification =>
+      !isNotificationLocked &&
+      _activeSlotId != HomeCardSlotId.dailyQuote &&
+      _visibleSlots.any((slot) => slot.id == HomeCardSlotId.dailyQuote);
 
   static const int _maxInitializeMutationRetries = 1;
+
+  int _beginOperation(_DeckOperationKind kind) {
+    final token = ++_operationEpoch;
+    _activeOperationEpochs[kind] = token;
+    return token;
+  }
+
+  bool _isOperationCurrent(_DeckOperationKind kind, int token) {
+    return !_disposed && _activeOperationEpochs[kind] == token;
+  }
+
+  void _invalidateOperations(Iterable<_DeckOperationKind> kinds) {
+    final barrier = ++_operationEpoch;
+    for (final kind in kinds) {
+      _activeOperationEpochs[kind] = barrier;
+    }
+  }
 
   /// 本地数据库快速冷启动初始化（不阻塞等待 GPS 定位）。
   Future<void> initialize({
@@ -144,9 +231,10 @@ class HomeCardDeckController extends ChangeNotifier {
   }) async {
     if (_disposed) return;
 
-    final generation = ++_loadGeneration;
-    final startRevision = _stateRevision;
-    final startEnvGen = _envUpdateGeneration;
+    final loadToken = _beginOperation(_DeckOperationKind.initialize);
+    final startCommitEpoch = _commitEpoch;
+    final startEnvToken =
+        _activeOperationEpochs[_DeckOperationKind.environmentUpdate];
     final startEpoch = _lastSyncedMutationEpoch;
     _lastKnownLocation = currentLocation;
     _lastKnownLatitude = currentLatitude;
@@ -154,16 +242,21 @@ class HomeCardDeckController extends ChangeNotifier {
     _lastKnownPoiName = currentPoiName;
     _lastKnownWeather = currentWeather;
 
-    if (!_isMemoryCardEnabled() && !_isNotificationLocked) {
+    if (!_isMemoryCardEnabled() && !isNotificationLocked) {
+      if (_memorySlotState is MemorySlotLoading) {
+        _memorySlotState = const MemorySlotIdle();
+      }
       _recomputeVisibleSlots();
       _activeSlotId = _visibleSlots.isNotEmpty ? _visibleSlots.first.id : null;
-      _isLoadingMemory = false;
       _notifyIfAlive();
       return;
     }
 
-    _isLoadingMemory = true;
-    _notifyIfAlive();
+    final enteredLoading = _memorySlotState is! MemorySlotReady;
+    if (enteredLoading) {
+      _memorySlotState = const MemorySlotLoading();
+      _notifyIfAlive();
+    }
 
     final ranked = await _selectRankedMemories(
       currentLocation: currentLocation,
@@ -173,57 +266,70 @@ class HomeCardDeckController extends ChangeNotifier {
       currentWeather: currentWeather,
     );
 
-    if (_disposed || generation != _loadGeneration) return;
+    if (!_isOperationCurrent(_DeckOperationKind.initialize, loadToken)) return;
 
-    if (!_isMemoryCardEnabled() && !_isNotificationLocked) {
+    if (!_isMemoryCardEnabled() && !isNotificationLocked) {
+      if (_memorySlotState is MemorySlotLoading) {
+        _memorySlotState = const MemorySlotIdle();
+      }
       _recomputeVisibleSlots();
       _ensureActiveSlotValid();
-      _isLoadingMemory = false;
       _notifyIfAlive();
       return;
     }
 
+    final envUpdatedDuringLoad =
+        _activeOperationEpochs[_DeckOperationKind.environmentUpdate] !=
+            startEnvToken;
     if (_candidates.isEmpty ||
-        (_stateRevision == startRevision &&
-            _envUpdateGeneration == startEnvGen)) {
+        (_commitEpoch == startCommitEpoch && !envUpdatedDuringLoad)) {
       _candidates = List<HomeMemoryCandidate>.from(ranked);
     }
 
-    // 若加载期间通知深链已置顶锁定回忆、环境更新已接管或用户已完成切换，保留当前状态，仅保存候选池供后续切换。
-    if (_stateRevision != startRevision ||
-        _envUpdateGeneration != startEnvGen ||
-        (_isNotificationLocked && _activeMemory != null)) {
+    // 若加载期间通知深链已置顶锁定回忆、用户已完成显式操作，或并发环境更新已静默落地回忆，
+    // 保留当前状态，仅保存候选池供后续切换。
+    final backfilledDuringLoad =
+        enteredLoading && _memorySlotState is MemorySlotReady;
+    if (_commitEpoch != startCommitEpoch ||
+        isNotificationLocked ||
+        backfilledDuringLoad) {
+      if (_memorySlotState is MemorySlotLoading) {
+        _memorySlotState = const MemorySlotEmpty();
+      }
       _recomputeVisibleSlots();
       _ensureActiveSlotValid();
-      _isLoadingMemory = false;
       _notifyIfAlive();
       return;
     }
 
     final hydrated = await _hydrateFirstAvailableFromCandidates(
       isStale: () =>
-          _disposed ||
-          generation != _loadGeneration ||
-          _envUpdateGeneration != startEnvGen ||
-          _stateRevision != startRevision ||
-          (!_isMemoryCardEnabled() && !_isNotificationLocked),
+          !_isOperationCurrent(_DeckOperationKind.initialize, loadToken) ||
+          _commitEpoch != startCommitEpoch ||
+          isNotificationLocked ||
+          (enteredLoading && _memorySlotState is MemorySlotReady) ||
+          !_isMemoryCardEnabled(),
     );
-    if (_disposed || generation != _loadGeneration) return;
+    if (!_isOperationCurrent(_DeckOperationKind.initialize, loadToken)) return;
 
-    if (!_isMemoryCardEnabled() && !_isNotificationLocked) {
+    if (!_isMemoryCardEnabled() && !isNotificationLocked) {
+      if (_memorySlotState is MemorySlotLoading) {
+        _memorySlotState = const MemorySlotIdle();
+      }
       _recomputeVisibleSlots();
       _ensureActiveSlotValid();
-      _isLoadingMemory = false;
       _notifyIfAlive();
       return;
     }
 
-    if (_envUpdateGeneration != startEnvGen ||
-        _stateRevision != startRevision ||
-        (_isNotificationLocked && _activeMemory != null)) {
+    if (_commitEpoch != startCommitEpoch ||
+        isNotificationLocked ||
+        (enteredLoading && _memorySlotState is MemorySlotReady)) {
+      if (_memorySlotState is MemorySlotLoading) {
+        _memorySlotState = const MemorySlotEmpty();
+      }
       _recomputeVisibleSlots();
       _ensureActiveSlotValid();
-      _isLoadingMemory = false;
       _notifyIfAlive();
       return;
     }
@@ -243,22 +349,20 @@ class HomeCardDeckController extends ChangeNotifier {
       return;
     }
 
-    _activeMemory = hydrated;
-    _userManuallyCycledMemory = false;
+    _memorySlotState =
+        hydrated != null ? MemorySlotReady(hydrated) : const MemorySlotEmpty();
     _recomputeVisibleSlots();
     _activeSlotId = _visibleSlots.isNotEmpty ? _visibleSlots.first.id : null;
     if (_activeSlotId == HomeCardSlotId.memory && hydrated != null) {
       _recordImpressionIfNeeded(hydrated);
     }
 
-    if (!_hasTriggeredNudgePeekThisSession &&
+    if (_nudgePeekPhase == NudgePeekPhase.idle &&
         _visibleSlots.length >= 2 &&
         _visibleSlots.first.id == HomeCardSlotId.memory) {
-      _hasTriggeredNudgePeekThisSession = true;
-      _shouldPlayNudgePeek = true;
+      _nudgePeekPhase = NudgePeekPhase.pending;
     }
 
-    _isLoadingMemory = false;
     _notifyIfAlive();
   }
 
@@ -297,12 +401,12 @@ class HomeCardDeckController extends ChangeNotifier {
     _lastKnownPoiName = effectivePoiName;
     _lastKnownWeather = effectiveWeather;
 
-    if (!_isMemoryCardEnabled() && !_isNotificationLocked) {
+    if (!_isMemoryCardEnabled() && !isNotificationLocked) {
       return;
     }
 
-    final envGen = ++_envUpdateGeneration;
-    final startRevision = _stateRevision;
+    final envToken = _beginOperation(_DeckOperationKind.environmentUpdate);
+    final startCommitEpoch = _commitEpoch;
     final startEpoch = _lastSyncedMutationEpoch;
     final ranked = await _selectRankedMemories(
       currentLocation: effectiveLocation,
@@ -312,14 +416,13 @@ class HomeCardDeckController extends ChangeNotifier {
       currentWeather: effectiveWeather,
     );
 
-    if (_disposed ||
-        envGen != _envUpdateGeneration ||
-        (!_isMemoryCardEnabled() && !_isNotificationLocked)) {
+    if (!_isOperationCurrent(_DeckOperationKind.environmentUpdate, envToken) ||
+        (!_isMemoryCardEnabled() && !isNotificationLocked)) {
       return;
     }
 
     final nextPool = List<HomeMemoryCandidate>.from(ranked);
-    final currentActive = _activeMemory;
+    final currentActive = activeMemory;
     if (currentActive != null) {
       final activeId = currentActive.quote.id;
       if (activeId != null && activeId.isNotEmpty) {
@@ -336,20 +439,22 @@ class HomeCardDeckController extends ChangeNotifier {
       return;
     }
 
+    bool isEnvCommitStale({bool checkMutationEpoch = false}) =>
+        !_isOperationCurrent(_DeckOperationKind.environmentUpdate, envToken) ||
+        isNotificationLocked ||
+        _commitEpoch != startCommitEpoch ||
+        (checkMutationEpoch && _lastSyncedMutationEpoch != startEpoch) ||
+        !_isMemoryCardEnabled();
+
     final topLocationCandidate = _findTopHighPriorityLocationCandidate(ranked);
     if (topLocationCandidate != null &&
-        topLocationCandidate.quote.id != _activeMemory?.quote.id) {
-      if (_isNotificationLocked || _stateRevision != startRevision) {
+        topLocationCandidate.quote.id != activeMemory?.quote.id) {
+      if (isEnvCommitStale()) {
         return;
       }
 
       final hydrated = await _selector.hydrateCandidate(topLocationCandidate);
-      if (_disposed ||
-          envGen != _envUpdateGeneration ||
-          hydrated == null ||
-          _isNotificationLocked ||
-          _stateRevision != startRevision ||
-          !_isMemoryCardEnabled()) {
+      if (hydrated == null || isEnvCommitStale()) {
         return;
       }
 
@@ -370,43 +475,14 @@ class HomeCardDeckController extends ChangeNotifier {
           _pendingLocationCue = nextCue;
           stateChanged = true;
         }
-        // 启动期间定位先到会令初始化被 envGen 取消；此处静默回填回忆槽位且不抢占焦点，
+        // 启动期间定位先到时静默回填回忆槽位且不抢占焦点，
         // 避免用户关闭「故地重游」提示条后首页仅剩每日一言。
-        if (_activeMemory == null &&
-            !_isNotificationLocked &&
-            _stateRevision == startRevision &&
-            _lastSyncedMutationEpoch == startEpoch) {
-          final backgroundHydrated = await _hydrateFirstAvailableFromCandidates(
-            preferredExcludedId: hydrated.quote.id,
-            isStale: () =>
-                _disposed ||
-                envGen != _envUpdateGeneration ||
-                _isNotificationLocked ||
-                _stateRevision != startRevision ||
-                _lastSyncedMutationEpoch != startEpoch ||
-                !_isMemoryCardEnabled(),
-          );
-          if (_disposed ||
-              envGen != _envUpdateGeneration ||
-              _isNotificationLocked ||
-              _stateRevision != startRevision ||
-              _lastSyncedMutationEpoch != startEpoch ||
-              !_isMemoryCardEnabled()) {
-            if (stateChanged) _notifyIfAlive();
-            return;
-          }
-          final slotCandidate = backgroundHydrated ?? hydrated;
-          if (_activeMemory == null) {
-            _activeMemory = slotCandidate;
-            _recomputeVisibleSlots();
-            _ensureActiveSlotValid();
-            if (_activeSlotId == HomeCardSlotId.memory) {
-              _recordImpressionIfNeeded(slotCandidate);
-            }
-            stateChanged = true;
-          }
-        }
-        if (stateChanged) {
+        final backfilled = await _backfillMemorySlotSilently(
+          preferredExcludedId: hydrated.quote.id,
+          fallbackCandidate: hydrated,
+          isStale: () => isEnvCommitStale(checkMutationEpoch: true),
+        );
+        if (backfilled || stateChanged) {
           _notifyIfAlive();
         }
         return;
@@ -419,17 +495,12 @@ class HomeCardDeckController extends ChangeNotifier {
       }
 
       // 前卡一旦已呈现给用户，后台定位/天气晚到绝不原地覆写前卡，彻底消除冷启动连闪；
-      // 仅在尚未展示任何回忆卡时补全，否则新候选保留在候选池供下次手动切换平滑展示。
-      if (_activeMemory == null && !_userManuallyCycledMemory) {
-        _activeMemory = hydrated;
-        _recomputeVisibleSlots();
-        _ensureActiveSlotValid();
-        if (_activeSlotId == HomeCardSlotId.memory) {
-          _recordImpressionIfNeeded(hydrated);
-        }
-        stateChanged = true;
-      }
-      if (stateChanged) {
+      // 仅在尚未展示任何回忆卡（含删/隐清空后）时静默补全，否则新候选保留在候选池供下次切换展示。
+      final backfilled = await _backfillMemorySlotSilently(
+        preferredCandidate: hydrated,
+        isStale: isEnvCommitStale,
+      );
+      if (backfilled || stateChanged) {
         _notifyIfAlive();
       }
       return;
@@ -444,42 +515,62 @@ class HomeCardDeckController extends ChangeNotifier {
       cueCleared = true;
     }
 
-    // 若此前无可用回忆、但本次环境信息带来了新候选，静默补全回忆槽位且不抢占当前视图。
-    if (_activeMemory == null &&
-        _candidates.isNotEmpty &&
-        !_isNotificationLocked &&
-        _stateRevision == startRevision) {
-      final hydrated = await _hydrateFirstAvailableFromCandidates(
-        isStale: () =>
-            _disposed ||
-            envGen != _envUpdateGeneration ||
-            _isNotificationLocked ||
-            _stateRevision != startRevision ||
-            !_isMemoryCardEnabled(),
+    // 若此前无可用回忆且非初始加载中、但本次环境信息带来了新候选，静默补全回忆槽位且不抢占当前视图。
+    if (!isLoadingMemory && _candidates.isNotEmpty) {
+      final backfilled = await _backfillMemorySlotSilently(
+        isStale: isEnvCommitStale,
       );
-      if (_disposed ||
-          envGen != _envUpdateGeneration ||
-          _isNotificationLocked ||
-          _stateRevision != startRevision ||
-          !_isMemoryCardEnabled()) {
-        if (cueCleared) _notifyIfAlive();
-        return;
-      }
-      if (hydrated != null && _activeMemory == null) {
-        _activeMemory = hydrated;
-        _recomputeVisibleSlots();
-        _ensureActiveSlotValid();
-        if (_activeSlotId == HomeCardSlotId.memory) {
-          _recordImpressionIfNeeded(hydrated);
-        }
+      if (backfilled || cueCleared) {
         _notifyIfAlive();
-        return;
       }
+      return;
     }
 
     if (cueCleared) {
       _notifyIfAlive();
     }
+  }
+
+  /// 在当前无展示回忆时静默回填回忆槽位（不抢占焦点、不覆写既有回忆）。
+  ///
+  /// 若传入 [preferredCandidate] 则直接使用；否则从候选池按顺序回填首个可用条目
+  /// （可排除 [preferredExcludedId]，回填失败时可选回退至 [fallbackCandidate]）。
+  Future<bool> _backfillMemorySlotSilently({
+    required bool Function() isStale,
+    HomeMemoryCandidate? preferredCandidate,
+    String? preferredExcludedId,
+    HomeMemoryCandidate? fallbackCandidate,
+  }) async {
+    if (activeMemory != null || isNotificationLocked || isStale()) {
+      return false;
+    }
+
+    final HomeMemoryCandidate? resolved;
+    if (preferredCandidate != null) {
+      resolved = preferredCandidate;
+    } else {
+      final hydrated = await _hydrateFirstAvailableFromCandidates(
+        preferredExcludedId: preferredExcludedId,
+        isStale: isStale,
+      );
+      if (isStale()) return false;
+      resolved = hydrated ?? fallbackCandidate;
+    }
+
+    if (resolved == null ||
+        activeMemory != null ||
+        isNotificationLocked ||
+        isStale()) {
+      return false;
+    }
+
+    _memorySlotState = MemorySlotReady(resolved);
+    _recomputeVisibleSlots();
+    _ensureActiveSlotValid();
+    if (_activeSlotId == HomeCardSlotId.memory) {
+      _recordImpressionIfNeeded(resolved);
+    }
+    return true;
   }
 
   /// 向后循环切换到下一张卡片槽位。
@@ -509,21 +600,22 @@ class HomeCardDeckController extends ChangeNotifier {
 
     final slotChanged = _activeSlotId != id;
     if (userInitiated && slotChanged) {
-      _stateRevision++;
+      _commitEpoch++;
     }
     _activeSlotId = id;
 
     var cueCleared = false;
+    final currentMemory = activeMemory;
     if (id == HomeCardSlotId.memory &&
         _pendingLocationCue != null &&
-        _pendingLocationCue!.candidate.quote.id == _activeMemory?.quote.id) {
+        _pendingLocationCue!.candidate.quote.id == currentMemory?.quote.id) {
       _pendingLocationCue = null;
       cueCleared = true;
     }
 
     if (slotChanged || cueCleared) {
-      if (id == HomeCardSlotId.memory && _activeMemory != null) {
-        _recordImpressionIfNeeded(_activeMemory!);
+      if (id == HomeCardSlotId.memory && currentMemory != null) {
+        _recordImpressionIfNeeded(currentMemory);
       }
       _notifyIfAlive();
     }
@@ -549,14 +641,15 @@ class HomeCardDeckController extends ChangeNotifier {
     final cue = _pendingLocationCue;
     if (cue == null) return;
 
-    _stateRevision++;
-    _envUpdateGeneration++;
-    _cycleGeneration++;
-    _syncGeneration++;
+    _commitEpoch++;
+    _invalidateOperations(const [
+      _DeckOperationKind.environmentUpdate,
+      _DeckOperationKind.cycleMemory,
+      _DeckOperationKind.databaseSync,
+    ]);
 
     _pendingLocationCue = null;
-    _isNotificationLocked = false;
-    _activeMemory = cue.candidate;
+    _memorySlotState = MemorySlotReady(cue.candidate);
     _upsertCandidateAtFrontIfMissing(cue.candidate);
     _recomputeVisibleSlots();
 
@@ -577,7 +670,7 @@ class HomeCardDeckController extends ChangeNotifier {
   void dismissLocationCue() {
     if (_disposed || _pendingLocationCue == null) return;
     final dismissed = _pendingLocationCue!;
-    _envUpdateGeneration++;
+    _invalidateOperations(const [_DeckOperationKind.environmentUpdate]);
     _pendingLocationCue = null;
     _recordLedgerInteraction(
       dismissed.candidate,
@@ -591,22 +684,23 @@ class HomeCardDeckController extends ChangeNotifier {
   /// 若目标笔记不存在、已删除或已隐藏，返回 `false` 且保持现有状态与进行中的初始化不被中断。
   Future<bool> showPinnedNotificationNote(String noteId) async {
     if (_disposed) return false;
-    final pinGen = ++_pinGeneration;
+    final pinToken = _beginOperation(_DeckOperationKind.pinNotification);
 
     final candidate = await _selector.loadPinnedNote(noteId);
-    if (_disposed || pinGen != _pinGeneration) return false;
+    if (!_isOperationCurrent(_DeckOperationKind.pinNotification, pinToken)) {
+      return false;
+    }
     if (candidate == null) return false;
 
-    _stateRevision++;
-    _envUpdateGeneration++;
-    _cycleGeneration++;
-    _syncGeneration++;
+    _commitEpoch++;
+    _invalidateOperations(const [
+      _DeckOperationKind.environmentUpdate,
+      _DeckOperationKind.cycleMemory,
+      _DeckOperationKind.databaseSync,
+    ]);
 
-    _isNotificationLocked = true;
-    _activeMemory = candidate;
+    _memorySlotState = MemorySlotReady(candidate, notificationLocked: true);
     _pendingLocationCue = null;
-    _userManuallyCycledMemory = false;
-    _isLoadingMemory = false;
     _recomputeVisibleSlots();
     _activeSlotId = HomeCardSlotId.memory;
     _notifyIfAlive();
@@ -617,14 +711,17 @@ class HomeCardDeckController extends ChangeNotifier {
   void focusDailyQuoteFromNotification() {
     if (_disposed) return;
 
-    _stateRevision++;
-    _pinGeneration++;
-    _cycleGeneration++;
-    _envUpdateGeneration++;
+    _commitEpoch++;
+    _invalidateOperations(const [
+      _DeckOperationKind.pinNotification,
+      _DeckOperationKind.cycleMemory,
+      _DeckOperationKind.environmentUpdate,
+    ]);
 
     var changed = false;
-    if (_isNotificationLocked) {
-      _isNotificationLocked = false;
+    if (_memorySlotState
+        case MemorySlotReady(:final candidate, notificationLocked: true)) {
+      _memorySlotState = MemorySlotReady(candidate, notificationLocked: false);
       changed = true;
     }
 
@@ -649,16 +746,18 @@ class HomeCardDeckController extends ChangeNotifier {
   Future<bool> cycleNextMemory() async {
     if (_disposed || _candidates.isEmpty) return false;
 
-    final cycleGen = ++_cycleGeneration;
-    final startRevision = _stateRevision;
-    final currentId = _activeMemory?.quote.id;
+    final cycleToken = _beginOperation(_DeckOperationKind.cycleMemory);
+    final startCommitEpoch = _commitEpoch;
+    final currentId = activeMemory?.quote.id;
     final currentIdx = currentId == null ? -1 : _indexOfCandidateId(currentId);
 
     // 若候选池仅包含当前正在展示的唯一笔记，则无法切换到其他回忆。
     if (currentIdx != -1 && _candidates.length == 1) {
-      if (_isNotificationLocked) {
-        _stateRevision++;
-        _isNotificationLocked = false;
+      if (_memorySlotState
+          case MemorySlotReady(:final candidate, notificationLocked: true)) {
+        _commitEpoch++;
+        _memorySlotState =
+            MemorySlotReady(candidate, notificationLocked: false);
         _recomputeVisibleSlots();
         _ensureActiveSlotValid();
         _notifyIfAlive();
@@ -680,9 +779,8 @@ class HomeCardDeckController extends ChangeNotifier {
     HomeMemoryCandidate? nextHydrated;
     for (final candidate in candidateOrder) {
       final result = await _selector.hydrateCandidateWithStatus(candidate);
-      if (_disposed ||
-          cycleGen != _cycleGeneration ||
-          _stateRevision != startRevision) {
+      if (!_isOperationCurrent(_DeckOperationKind.cycleMemory, cycleToken) ||
+          _commitEpoch != startCommitEpoch) {
         return false;
       }
       if (result.candidate != null) {
@@ -710,13 +808,13 @@ class HomeCardDeckController extends ChangeNotifier {
       return false;
     }
 
-    final previousMemory = _activeMemory;
-    _stateRevision++;
-    _envUpdateGeneration++;
-    _syncGeneration++;
-    _isNotificationLocked = false;
-    _userManuallyCycledMemory = true;
-    _activeMemory = nextHydrated;
+    final previousMemory = activeMemory;
+    _commitEpoch++;
+    _invalidateOperations(const [
+      _DeckOperationKind.environmentUpdate,
+      _DeckOperationKind.databaseSync,
+    ]);
+    _memorySlotState = MemorySlotReady(nextHydrated);
     _replaceCandidateInPool(nextHydrated);
 
     if (previousMemory != null &&
@@ -748,23 +846,25 @@ class HomeCardDeckController extends ChangeNotifier {
     _cachedNotesSnapshot = null;
     _cachedNotesEpoch = null;
 
-    final syncGen = ++_syncGeneration;
+    final syncToken = _beginOperation(_DeckOperationKind.databaseSync);
     var changed = false;
 
-    final currentMemory = _activeMemory;
+    final currentMemory = activeMemory;
     if (currentMemory != null) {
       final refreshed = await _selector.hydrateCandidate(currentMemory);
-      if (_disposed ||
-          syncGen != _syncGeneration ||
-          _activeMemory?.quote.id != currentMemory.quote.id ||
-          (!_isMemoryCardEnabled() && !_isNotificationLocked)) {
+      if (!_isOperationCurrent(_DeckOperationKind.databaseSync, syncToken) ||
+          activeMemory?.quote.id != currentMemory.quote.id ||
+          (!_isMemoryCardEnabled() && !isNotificationLocked)) {
         return;
       }
 
       if (refreshed != null) {
         if (!refreshed.quote.hasSameContentAs(currentMemory.quote) ||
             refreshed.locationLabel != currentMemory.locationLabel) {
-          _activeMemory = refreshed;
+          _memorySlotState = MemorySlotReady(
+            refreshed,
+            notificationLocked: isNotificationLocked,
+          );
           _replaceCandidateInPool(refreshed);
           changed = true;
         }
@@ -775,21 +875,22 @@ class HomeCardDeckController extends ChangeNotifier {
           _candidates.removeWhere((c) => c.quote.id == removedId);
           _onMemoryInvalidated?.call(removedId);
         }
-        _isNotificationLocked = false;
+        _memorySlotState = const MemorySlotEmpty();
 
         final replacement = await _hydrateFirstAvailableFromCandidates(
           isStale: () =>
-              _disposed ||
-              syncGen != _syncGeneration ||
+              !_isOperationCurrent(
+                  _DeckOperationKind.databaseSync, syncToken) ||
               !_isMemoryCardEnabled(),
         );
-        if (_disposed ||
-            syncGen != _syncGeneration ||
+        if (!_isOperationCurrent(_DeckOperationKind.databaseSync, syncToken) ||
             !_isMemoryCardEnabled()) {
           return;
         }
 
-        _activeMemory = replacement;
+        _memorySlotState = replacement != null
+            ? MemorySlotReady(replacement)
+            : const MemorySlotEmpty();
         _recomputeVisibleSlots();
         _ensureActiveSlotValid();
         if (_activeSlotId == HomeCardSlotId.memory && replacement != null) {
@@ -797,7 +898,7 @@ class HomeCardDeckController extends ChangeNotifier {
         }
         changed = true;
       }
-    } else if (_isMemoryCardEnabled() && !_isLoadingMemory) {
+    } else if (_isMemoryCardEnabled() && !isLoadingMemory) {
       // 此前无回忆（例如零笔记或恢复备份/回收站前）：在数据库写入后重新探测候选池。
       final ranked = await _selectRankedMemories(
         currentLocation: _lastKnownLocation,
@@ -806,9 +907,8 @@ class HomeCardDeckController extends ChangeNotifier {
         currentPoiName: _lastKnownPoiName,
         currentWeather: _lastKnownWeather,
       );
-      if (_disposed ||
-          syncGen != _syncGeneration ||
-          _activeMemory != null ||
+      if (!_isOperationCurrent(_DeckOperationKind.databaseSync, syncToken) ||
+          activeMemory != null ||
           !_isMemoryCardEnabled()) {
         return;
       }
@@ -816,19 +916,18 @@ class HomeCardDeckController extends ChangeNotifier {
         _candidates = List<HomeMemoryCandidate>.from(ranked);
         final hydrated = await _hydrateFirstAvailableFromCandidates(
           isStale: () =>
-              _disposed ||
-              syncGen != _syncGeneration ||
-              _activeMemory != null ||
+              !_isOperationCurrent(
+                  _DeckOperationKind.databaseSync, syncToken) ||
+              activeMemory != null ||
               !_isMemoryCardEnabled(),
         );
-        if (_disposed ||
-            syncGen != _syncGeneration ||
-            _activeMemory != null ||
+        if (!_isOperationCurrent(_DeckOperationKind.databaseSync, syncToken) ||
+            activeMemory != null ||
             !_isMemoryCardEnabled()) {
           return;
         }
         if (hydrated != null) {
-          _activeMemory = hydrated;
+          _memorySlotState = MemorySlotReady(hydrated);
           _recomputeVisibleSlots();
           _ensureActiveSlotValid();
           if (_activeSlotId == HomeCardSlotId.memory) {
@@ -842,8 +941,7 @@ class HomeCardDeckController extends ChangeNotifier {
     final cue = _pendingLocationCue;
     if (cue != null) {
       final refreshedCue = await _selector.hydrateCandidate(cue.candidate);
-      if (_disposed ||
-          syncGen != _syncGeneration ||
+      if (!_isOperationCurrent(_DeckOperationKind.databaseSync, syncToken) ||
           _pendingLocationCue?.candidate.quote.id != cue.candidate.quote.id) {
         return;
       }
@@ -879,12 +977,16 @@ class HomeCardDeckController extends ChangeNotifier {
     final previousActive = _activeSlotId;
     final previousCue = _pendingLocationCue;
 
-    if (!memoryEnabled && !_isNotificationLocked) {
+    if (!memoryEnabled && !isNotificationLocked) {
       _pendingLocationCue = null;
-      _stateRevision++;
-      _loadGeneration++;
-      _envUpdateGeneration++;
-      _isLoadingMemory = false;
+      _commitEpoch++;
+      _invalidateOperations(const [
+        _DeckOperationKind.initialize,
+        _DeckOperationKind.environmentUpdate,
+      ]);
+      if (_memorySlotState is MemorySlotLoading) {
+        _memorySlotState = const MemorySlotIdle();
+      }
     }
 
     _recomputeVisibleSlots();
@@ -896,7 +998,7 @@ class HomeCardDeckController extends ChangeNotifier {
       _notifyIfAlive();
     }
 
-    if (justEnabledMemory && _activeMemory == null && !_isLoadingMemory) {
+    if (justEnabledMemory && activeMemory == null && !isLoadingMemory) {
       unawaited(
         initialize(
           currentLocation: _lastKnownLocation,
@@ -991,22 +1093,25 @@ class HomeCardDeckController extends ChangeNotifier {
     );
   }
 
-  /// 标记本次会话的轻推预览动效已播放完毕。
+  /// 标记本次会话的轻推预览动效已播放完毕或被用户交互消费。
   void markNudgePeekPlayed() {
-    if (_disposed || !_shouldPlayNudgePeek) return;
-    _shouldPlayNudgePeek = false;
-    _notifyIfAlive();
+    if (_disposed || _nudgePeekPhase == NudgePeekPhase.consumed) return;
+    final wasPending = _nudgePeekPhase == NudgePeekPhase.pending;
+    _nudgePeekPhase = NudgePeekPhase.consumed;
+    if (wasPending) {
+      _notifyIfAlive();
+    }
   }
 
   void _recomputeVisibleSlots() {
     final memoryEnabled = _isMemoryCardEnabled();
     final dailyQuoteEnabled = _isDailyQuoteCardEnabled();
-    final memory = _activeMemory;
+    final memory = activeMemory;
     final hasMemory = memory != null;
 
     final slots = <HomeCardSlotDescriptor>[];
 
-    if (_isNotificationLocked && hasMemory) {
+    if (isNotificationLocked && hasMemory) {
       slots.add(
         HomeCardSlotDescriptor(
           id: HomeCardSlotId.memory,
@@ -1142,12 +1247,8 @@ class HomeCardDeckController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    _stateRevision++;
-    _loadGeneration++;
-    _pinGeneration++;
-    _envUpdateGeneration++;
-    _cycleGeneration++;
-    _syncGeneration++;
+    _commitEpoch++;
+    _invalidateOperations(_DeckOperationKind.values);
     super.dispose();
   }
 }

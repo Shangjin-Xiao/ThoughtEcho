@@ -126,7 +126,6 @@ class HomeCardDeckState extends State<HomeCardDeck>
   int _twoCardOtherSide = 1;
 
   Timer? _nudgeTimer;
-  bool _nudgeHandled = false;
   bool _nudgeRunning = false;
 
   HomeMemoryLocationCue? _lastCue;
@@ -157,9 +156,8 @@ class HomeCardDeckState extends State<HomeCardDeck>
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onControllerChanged);
       widget.controller.addListener(_onControllerChanged);
-      _abortMotion();
+      _abortMotion(markNudgePlayed: false);
       _lastCue = widget.controller.pendingLocationCue;
-      _nudgeHandled = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         _syncPulse();
@@ -247,22 +245,25 @@ class HomeCardDeckState extends State<HomeCardDeck>
     }
   }
 
-  void _abortMotion() {
+  void _abortMotion({bool markNudgePlayed = true}) {
     _motion.stop();
     _motionKind = _MotionKind.none;
     _flip = null;
     _dragging = false;
     _dragOffset.value = 0;
-    _cancelNudge();
+    _cancelNudge(markPlayed: markNudgePlayed);
   }
 
-  void _cancelNudge() {
+  void _cancelNudge({bool markPlayed = true}) {
+    final hadPendingOrRunning = _nudgeTimer != null || _nudgeRunning;
     _nudgeTimer?.cancel();
     _nudgeTimer = null;
     if (_nudgeRunning) {
       _nudgeRunning = false;
       _nudge.stop();
       _nudge.value = 0;
+    }
+    if (markPlayed && hadPendingOrRunning) {
       _controller.markNudgePeekPlayed();
     }
   }
@@ -270,16 +271,17 @@ class HomeCardDeckState extends State<HomeCardDeck>
   bool get _reduceMotion => MediaQuery.disableAnimationsOf(context);
 
   void _maybeScheduleNudge() {
-    if (_nudgeHandled || !_controller.shouldPlayNudgePeek) return;
+    if (!_controller.shouldPlayNudgePeek) return;
+    if (_nudgeTimer != null || _nudgeRunning) return;
     if (_controller.visibleSlots.length < 2) return;
-    _nudgeHandled = true;
     if (_reduceMotion) {
       _controller.markNudgePeekPlayed();
       return;
     }
     _nudgeTimer = Timer(_nudgeDelay, () {
       _nudgeTimer = null;
-      if (!mounted) return;
+      if (!mounted || !_controller.shouldPlayNudgePeek) return;
+      if (_controller.visibleSlots.length < 2) return;
       if (_dragging || _motionKind != _MotionKind.none) {
         _controller.markNudgePeekPlayed();
         return;

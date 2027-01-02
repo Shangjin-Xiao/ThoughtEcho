@@ -631,10 +631,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _noteListViewKey.currentState?.exitSelectionMode();
     }
     _pageController.selectPage(0);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _homeCardDeckKey.currentState?.animateToSlot(HomeCardSlotId.memory);
-    });
   }
 
   void _focusNotificationDailyQuote() {
@@ -642,11 +638,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _noteListViewKey.currentState?.exitSelectionMode();
     }
     _pageController.selectPage(0);
-    final shouldAnimate = !_deckController.isNotificationLocked &&
-        _deckController.activeSlotId != HomeCardSlotId.dailyQuote &&
-        _deckController.visibleSlots
-            .any((slot) => slot.id == HomeCardSlotId.dailyQuote);
-    if (shouldAnimate) {
+    if (_deckController.canAnimateToDailyQuoteFromNotification) {
       _homeCardDeckKey.currentState?.animateToSlot(HomeCardSlotId.dailyQuote);
     }
     _deckController.focusDailyQuoteFromNotification();
