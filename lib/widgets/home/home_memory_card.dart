@@ -47,17 +47,41 @@ class HomeMemoryCard extends StatefulWidget {
   /// 是否为卡片组最前面的那张；背景露边卡片不响应悬停与点击。
   final bool isActive;
 
-  /// 中篇回忆相对正文基准（`bodyLarge`）的缩放倍率。
-  static const double _mediumBodyScale = 1.15;
+  /// 短句（极短摘录）相对 `titleLarge`（同每日一言基准）的缩放倍率。
+  static const double _editorialBodyScale = 1.05;
 
-  /// 按笔记字数与显式行数从 `textTheme` 派生由大到小的自适应正文样式阶梯。
+  /// 中短句相对 `titleLarge` 的缩放倍率（与手机端每日一言 `0.91x` 视觉对齐）。
+  static const double _compactBodyScale = 0.92;
+
+  /// 中篇回忆相对正文基准（`bodyLarge`）的缩放倍率。
+  static const double _mediumBodyScale = 1.12;
+
+  /// 短句字重下限：Material 下由 w400 抬升至 w500 赋予金句分量；
+  /// 衬线风格（纸与墨 / 素笺）下 `titleLarge` 已为 w600，原样保留不致过粗。
+  static const int _editorialWeightFloor = 500;
+
+  /// 四级字阶的递进行高与字距（长篇原样继承 `bodyLarge` 以对齐纸张横线）。
+  static const double _editorialLineHeight = 1.40;
+  static const double _compactLineHeight = 1.48;
+  static const double _mediumMinLineHeight = 1.56;
+
+  static const double _editorialLetterSpacing = 0.25;
+  static const double _compactLetterSpacing = 0.15;
+  static const double _mediumLetterSpacing = 0.10;
+
+  /// 按笔记字数与显式行数从 `textTheme` 派生由大到小的四级自适应正文样式阶梯。
   ///
-  /// - 极短摘录（<= 35 字且 <= 2 行、无媒体）：优先 `headlineSmall`，逐级回退至 `bodyLarge`
-  /// - 短笔记（<= 75 字且 <= 4 行）：优先 `titleLarge`，逐级回退至 `bodyLarge`
-  /// - 中等篇幅（<= 140 字且 <= 6 行）：优先 `bodyLarge * 1.15`，回退至 `bodyLarge`
-  /// - 长笔记：直接使用 `bodyLarge`
+  /// 与 `DailyQuoteView` 一致，短句 / 中短句均以 `titleLarge` 为基准而非
+  /// `headlineSmall`：`AppTheme._applyStyleTypography` 只给 title* / body* 抬字重
+  /// 下限，headline* 仅换字体族，直接用 headline 会让衬线风格下的短句掉回 w400
+  /// 细横画，反而比长正文更虚。
   ///
-  /// 所有样式均从主题 `TextTheme` 派生，保留字体族、字重与 `TextScaler` 无障碍缩放。
+  /// - 短句（<= 35 字且 <= 2 行、无媒体）：`titleLarge * 1.05`，字重不低于 w500（衬线保留 w600），行高 1.40，字距 0.25
+  /// - 中短句（<= 75 字且 <= 4 行）：`titleLarge * 0.92`，行高 1.48，字距 0.15
+  /// - 中篇（<= 140 字且 <= 6 行）：`bodyLarge * 1.12`，行高 >= 1.56，字距 0.10
+  /// - 长篇：原样使用 `bodyLarge`（保留主题正文行高以精准对齐纸张横线）
+  ///
+  /// 所有样式均从主题 `TextTheme` 派生，保留字体族、暗亮色与 `TextScaler` 无障碍缩放。
   static List<TextStyle> adaptiveBodyStyles(
     TextTheme textTheme, {
     required Color color,
@@ -72,14 +96,41 @@ class HomeMemoryCard extends StatefulWidget {
       color: color,
     );
     final baseBodyFontSize = baseBody.fontSize;
+    final mediumHeight = math.max(baseBody.height ?? 1.5, _mediumMinLineHeight);
     final mediumBody = baseBodyFontSize != null
-        ? baseBody.copyWith(fontSize: baseBodyFontSize * _mediumBodyScale)
-        : (textTheme.titleMedium ?? baseBody).copyWith(color: color);
-    final compactBody = (textTheme.titleLarge ?? mediumBody).copyWith(
+        ? baseBody.copyWith(
+            fontSize: baseBodyFontSize * _mediumBodyScale,
+            height: mediumHeight,
+            letterSpacing: _mediumLetterSpacing,
+          )
+        : (textTheme.titleMedium ?? baseBody).copyWith(
+            color: color,
+            height: mediumHeight,
+            letterSpacing: _mediumLetterSpacing,
+          );
+
+    final titleBase = (textTheme.titleLarge ?? mediumBody).copyWith(
       color: color,
     );
-    final editorialBody = (textTheme.headlineSmall ?? compactBody).copyWith(
-      color: color,
+    final titleBaseFontSize = titleBase.fontSize;
+    final compactBody = titleBase.copyWith(
+      fontSize: titleBaseFontSize != null
+          ? titleBaseFontSize * _compactBodyScale
+          : null,
+      height: _compactLineHeight,
+      letterSpacing: _compactLetterSpacing,
+    );
+    final editorialWeight = ThemeStyleForm.weightAtLeast(
+      titleBase.fontWeight ?? FontWeight.w400,
+      _editorialWeightFloor,
+    );
+    final editorialBody = titleBase.copyWith(
+      fontSize: titleBaseFontSize != null
+          ? titleBaseFontSize * _editorialBodyScale
+          : null,
+      fontWeight: editorialWeight,
+      height: _editorialLineHeight,
+      letterSpacing: _editorialLetterSpacing,
     );
 
     if (charCount <= 35 && explicitLines <= 2 && !hasMedia) {
@@ -509,8 +560,10 @@ class _MemoryBodyAndFooter extends StatelessWidget {
         }
 
         if (excerpt.truncated && excerpt.height > 0) {
-          final fadeFraction =
-              (lineHeight * 1.5 / excerpt.height).clamp(0.0, 0.6);
+          final fadeFraction = (lineHeight * 1.5 / excerpt.height).clamp(
+            0.0,
+            0.6,
+          );
           textBlock = ShaderMask(
             blendMode: BlendMode.dstIn,
             shaderCallback: (rect) => LinearGradient(
@@ -806,8 +859,10 @@ class _MemoryFooter extends StatelessWidget {
     return Row(
       children: [
         Expanded(
-          child:
-              Align(alignment: AlignmentDirectional.centerStart, child: left),
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: left,
+          ),
         ),
         if (showFavoriteButton)
           HomeMemoryFavoriteHeart(
@@ -857,18 +912,24 @@ class _HomeMemoryFavoriteHeartState extends State<HomeMemoryFavoriteHeart>
 
   late final Animation<double> _scale = TweenSequence<double>([
     TweenSequenceItem(
-      tween:
-          Tween(begin: 1.0, end: 1.32).chain(CurveTween(curve: Curves.easeOut)),
+      tween: Tween(
+        begin: 1.0,
+        end: 1.32,
+      ).chain(CurveTween(curve: Curves.easeOut)),
       weight: 38,
     ),
     TweenSequenceItem(
-      tween: Tween(begin: 1.32, end: 0.92)
-          .chain(CurveTween(curve: Curves.easeInOut)),
+      tween: Tween(
+        begin: 1.32,
+        end: 0.92,
+      ).chain(CurveTween(curve: Curves.easeInOut)),
       weight: 32,
     ),
     TweenSequenceItem(
-      tween: Tween(begin: 0.92, end: 1.0)
-          .chain(CurveTween(curve: Curves.easeOutBack)),
+      tween: Tween(
+        begin: 0.92,
+        end: 1.0,
+      ).chain(CurveTween(curve: Curves.easeOutBack)),
       weight: 30,
     ),
   ]).animate(_pop);
@@ -933,10 +994,7 @@ class _HomeMemoryFavoriteHeartState extends State<HomeMemoryFavoriteHeart>
             mainAxisSize: MainAxisSize.min,
             children: [
               icon,
-              if (countText != null) ...[
-                const SizedBox(width: 4),
-                countText,
-              ],
+              if (countText != null) ...[const SizedBox(width: 4), countText],
             ],
           );
 

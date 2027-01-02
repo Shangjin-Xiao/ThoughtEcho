@@ -534,7 +534,9 @@ void main() {
 
         // 眉题、正文、珍藏心形与计数均正确渲染。
         expect(
-            find.textContaining(l10n.homeMemoryEyebrowYearAgo), findsOneWidget);
+          find.textContaining(l10n.homeMemoryEyebrowYearAgo),
+          findsOneWidget,
+        );
         expect(find.textContaining('MockPOI'), findsOneWidget);
         expect(find.text(quote.content), findsOneWidget);
         expect(find.byType(HomeMemoryFavoriteHeart), findsOneWidget);
@@ -649,9 +651,8 @@ void main() {
                       onEdit: () {
                         Navigator.of(context).push(
                           MaterialPageRoute<void>(
-                            builder: (_) => const Scaffold(
-                              body: Text('mock-editor-route'),
-                            ),
+                            builder: (_) =>
+                                const Scaffold(body: Text('mock-editor-route')),
                           ),
                         );
                       },
@@ -819,7 +820,7 @@ void main() {
 
   group('HomeMemoryCard adaptive typography & anti-flicker stability', () {
     testWidgets(
-      'scales short notes up to editorial headlineSmall on tall card and steps down cleanly for long notes or tight heights',
+      'scales short notes up to DailyQuote-aligned titleLarge editorial tier and steps down cleanly across 4 tiers and tight heights',
       (tester) async {
         const shortText = '风吹过树梢，午后安静得像一页旧书。';
         final longText = List<String>.filled(
@@ -829,18 +830,20 @@ void main() {
 
         final shortCandidate = HomeMemoryCandidate(
           quote: _makeQuote(
-              id: 'short-1',
-              content: shortText,
-              date: DateTime(2026, 5, 15, 10, 0)),
+            id: 'short-1',
+            content: shortText,
+            date: DateTime(2026, 5, 15, 10, 0),
+          ),
           reason: HomeMemoryReason.monthAgoToday,
           basePriority: 70,
           score: 80,
         );
         final longCandidate = HomeMemoryCandidate(
           quote: _makeQuote(
-              id: 'long-1',
-              content: longText,
-              date: DateTime(2026, 4, 15, 10, 0)),
+            id: 'long-1',
+            content: longText,
+            date: DateTime(2026, 4, 15, 10, 0),
+          ),
           reason: HomeMemoryReason.randomMemory,
           basePriority: 35,
           score: 50,
@@ -866,10 +869,18 @@ void main() {
 
         final shortTextWidget = tester.widget<Text>(find.text(shortText));
         final theme = Theme.of(tester.element(find.text(shortText)));
+        final expectedEditorialSize =
+            theme.textTheme.titleLarge!.fontSize! * 1.05;
         expect(
           shortTextWidget.style?.fontSize,
-          theme.textTheme.headlineSmall?.fontSize,
+          closeTo(expectedEditorialSize, 0.01),
         );
+        expect(
+          shortTextWidget.style?.fontWeight?.value,
+          greaterThanOrEqualTo(500),
+        );
+        expect(shortTextWidget.style?.height, closeTo(1.40, 0.01));
+        expect(shortTextWidget.style?.letterSpacing, closeTo(0.25, 0.01));
         expect(
           shortTextWidget.style!.fontSize!,
           greaterThan(theme.textTheme.bodyLarge!.fontSize!),
@@ -924,12 +935,74 @@ void main() {
         await tester.pumpAndSettle();
 
         final steppedDown = tester.widget<Text>(find.text(shortText));
-        expect(
-          steppedDown.style!.fontSize!,
-          lessThan(theme.textTheme.headlineSmall!.fontSize!),
-        );
+        expect(steppedDown.style!.fontSize!, lessThan(expectedEditorialSize));
       },
     );
+
+    test(
+        'adaptiveBodyStyles produces distinct 4-tier progression and preserves serif titleLarge weight floor',
+        () {
+      final materialTheme = ThemeData.localize(
+        ThemeData.light(useMaterial3: true),
+        Typography.material2021().dense,
+      ).textTheme;
+      final shortTiers = HomeMemoryCard.adaptiveBodyStyles(
+        materialTheme,
+        color: Colors.black,
+        plainText: '风吹过树梢，午后安静得像一页旧书。',
+        hasMedia: false,
+      );
+      expect(shortTiers, hasLength(4));
+      final editorial = shortTiers[0];
+      final compact = shortTiers[1];
+      final medium = shortTiers[2];
+      final base = shortTiers[3];
+
+      // 4 个字阶字号严格递减，行高与字距层次分明
+      expect(editorial.fontSize!, greaterThan(compact.fontSize!));
+      expect(compact.fontSize!, greaterThan(medium.fontSize!));
+      expect(medium.fontSize!, greaterThan(base.fontSize!));
+      expect(editorial.fontWeight, FontWeight.w500);
+      expect(compact.fontWeight, materialTheme.titleLarge?.fontWeight);
+      expect(editorial.height, closeTo(1.40, 0.001));
+      expect(compact.height, closeTo(1.48, 0.001));
+      expect(medium.height!, greaterThanOrEqualTo(1.56));
+      expect(base.height, materialTheme.bodyLarge?.height);
+      expect(editorial.letterSpacing, closeTo(0.25, 0.001));
+      expect(compact.letterSpacing, closeTo(0.15, 0.001));
+      expect(medium.letterSpacing, closeTo(0.10, 0.001));
+
+      // 模拟衬线风格（纸与墨 / 素笺）：titleLarge 为 w600、headlineSmall 仍为 w400，
+      // 短句必须继承 titleLarge 的 w600，绝不退化到 headlineSmall 的 w400，也不被降回 w500。
+      final serifTextTheme = materialTheme.copyWith(
+        headlineSmall: materialTheme.headlineSmall?.copyWith(
+          fontSize: 24,
+          fontWeight: FontWeight.w400,
+        ),
+        titleLarge: materialTheme.titleLarge?.copyWith(
+          fontSize: 22 * 1.0625,
+          fontWeight: FontWeight.w600,
+        ),
+        bodyLarge: materialTheme.bodyLarge?.copyWith(
+          fontSize: 16 * 1.0625,
+          fontWeight: FontWeight.w600,
+          height: 1.75,
+        ),
+      );
+      final serifTiers = HomeMemoryCard.adaptiveBodyStyles(
+        serifTextTheme,
+        color: Colors.black,
+        plainText: '一页旧书。',
+        hasMedia: false,
+      );
+      expect(serifTiers[0].fontWeight, FontWeight.w600);
+      expect(serifTiers[1].fontWeight, FontWeight.w600);
+      expect(serifTiers[0].fontSize!, greaterThan(serifTiers[1].fontSize!));
+      expect(serifTiers[1].fontSize!, greaterThan(serifTiers[2].fontSize!));
+      expect(serifTiers[2].fontSize!, greaterThan(serifTiers[3].fontSize!));
+      expect(serifTiers[2].height, closeTo(1.75, 0.001));
+      expect(serifTiers[3].height, closeTo(1.75, 0.001));
+    });
 
     testWidgets(
       'HomeCardDeck keeps front memory card stable when late location and weather arrive after cold start',
@@ -955,8 +1028,13 @@ void main() {
             Quote(
               id: 'filler-$i',
               content: '日常笔记 $i',
-              date: DateTime(2026, 3 + (i ~/ 10), 1 + (i % 10), 9, 0)
-                  .toIso8601String(),
+              date: DateTime(
+                2026,
+                3 + (i ~/ 10),
+                1 + (i % 10),
+                9,
+                0,
+              ).toIso8601String(),
               location: 'State X,City X,District A',
             ),
         ];
