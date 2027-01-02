@@ -169,11 +169,48 @@ class HomeGuideCoordinator {
     }
   }
 
+  static const String _notePageFilterGuideId = 'note_page_filter';
+  static const String _notePageFavoriteGuideId = 'note_page_favorite';
+  static const String _notePageExpandGuideId = 'note_page_expand';
+  static const String _noteItemMoreShareGuideId = 'note_item_more_share';
+  static const String _notePageMultiselectGuideId = 'note_page_multiselect';
+  static const String _smartPushEntryGuideId = 'smart_push_entry';
+
+  /// 笔记页全部引导项，供短路判定与队列构建共用，避免漏检导致引导永久短路。
+  static const List<String> _notePageGuideIds = <String>[
+    _notePageFilterGuideId,
+    _notePageFavoriteGuideId,
+    _notePageExpandGuideId,
+    _noteItemMoreShareGuideId,
+    _notePageMultiselectGuideId,
+    _smartPushEntryGuideId,
+  ];
+
   bool _allNoteGuidesShown() {
-    return FeatureGuideHelper.hasShown(context, 'note_page_filter') &&
-        FeatureGuideHelper.hasShown(context, 'note_page_favorite') &&
-        FeatureGuideHelper.hasShown(context, 'note_page_expand') &&
-        FeatureGuideHelper.hasShown(context, 'note_page_multiselect');
+    for (final guideId in _notePageGuideIds) {
+      if (guideId == _smartPushEntryGuideId) {
+        if (!_isSmartPushGuideSatisfied()) return false;
+      } else if (!FeatureGuideHelper.hasShown(context, guideId)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// 智能推送入口引导的轻量快速判定：
+  /// 已展示过或用户已开启任一推送开关时视同无需再展示，避免在笔记页反复查库计数。
+  bool _isSmartPushGuideSatisfied() {
+    if (FeatureGuideHelper.hasShown(context, _smartPushEntryGuideId)) {
+      return true;
+    }
+    try {
+      final smartPush = Provider.of<SmartPushService>(context, listen: false);
+      final settings = smartPush.settings;
+      return settings.enabled || settings.dailyQuotePushEnabled;
+    } catch (_) {
+      // 未注入 SmartPushService 时视同无需展示，避免触发无效调度。
+      return true;
+    }
   }
 
   Future<void> _showNoteGuides() async {
@@ -181,30 +218,30 @@ class HomeGuideCoordinator {
     if (noteListState == null) return;
     final guides = <(String, GlobalKey?)>[];
 
-    if (!FeatureGuideHelper.hasShown(context, 'note_page_filter') &&
+    if (!FeatureGuideHelper.hasShown(context, _notePageFilterGuideId) &&
         noteListState.isFilterGuideReady) {
-      guides.add(('note_page_filter', noteFilterKey));
+      guides.add((_notePageFilterGuideId, noteFilterKey));
     }
-    if (!FeatureGuideHelper.hasShown(context, 'note_page_favorite') &&
+    if (!FeatureGuideHelper.hasShown(context, _notePageFavoriteGuideId) &&
         noteListState.canShowFavoriteGuide) {
-      guides.add(('note_page_favorite', noteFavoriteKey));
+      guides.add((_notePageFavoriteGuideId, noteFavoriteKey));
     }
-    if (!FeatureGuideHelper.hasShown(context, 'note_page_expand') &&
+    if (!FeatureGuideHelper.hasShown(context, _notePageExpandGuideId) &&
         noteListState.canShowExpandGuide) {
-      guides.add(('note_page_expand', noteFoldKey));
+      guides.add((_notePageExpandGuideId, noteFoldKey));
     }
-    if (!FeatureGuideHelper.hasShown(context, 'note_item_more_share') &&
+    if (!FeatureGuideHelper.hasShown(context, _noteItemMoreShareGuideId) &&
         noteListState.hasQuotes) {
-      guides.add(('note_item_more_share', noteMoreKey));
+      guides.add((_noteItemMoreShareGuideId, noteMoreKey));
     }
-    if (!FeatureGuideHelper.hasShown(context, 'note_page_multiselect') &&
+    if (!FeatureGuideHelper.hasShown(context, _notePageMultiselectGuideId) &&
         noteListState.canShowMultiselectGuide) {
-      guides.add(('note_page_multiselect', noteMultiselectKey));
+      guides.add((_notePageMultiselectGuideId, noteMultiselectKey));
     }
     // 智能推送排在这一页自己的引导之后：它是「去别处看看」的发现提示，
     // 优先级低于用户此刻正看着的这个列表怎么用。
     if (await _shouldSuggestSmartPush()) {
-      guides.add(('smart_push_entry', settingsTabKey));
+      guides.add((_smartPushEntryGuideId, settingsTabKey));
     }
     // 上面那次判断要查数据库，回来时页面可能已经不在了。
     // `context.mounted` 要显式写出来，包在 `_active` 里分析器看不穿。
@@ -231,13 +268,9 @@ class HomeGuideCoordinator {
 
   Future<bool> _shouldSuggestSmartPush() async {
     if (!_active) return false;
-    if (FeatureGuideHelper.hasShown(context, 'smart_push_entry')) return false;
+    if (_isSmartPushGuideSatisfied()) return false;
 
     try {
-      final smartPush = Provider.of<SmartPushService>(context, listen: false);
-      final settings = smartPush.settings;
-      if (settings.enabled || settings.dailyQuotePushEnabled) return false;
-
       final database = Provider.of<DatabaseService>(context, listen: false);
       final count = await database.getQuotesCount();
       return count >= _smartPushNoteThreshold;

@@ -117,6 +117,31 @@ class _MemoryPreferences implements AppPreferencesService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _SpySmartPushService extends SmartPushService {
+  _SpySmartPushService({
+    required super.databaseService,
+    required super.locationService,
+    required super.mmkvService,
+    required super.notificationsPlugin,
+    super.isAndroidOverride,
+    super.isIOSOverride,
+    super.canScheduleExactAlarmsOverride,
+    super.permissionStatusOverride,
+  });
+
+  Object? saveError;
+  final List<SmartPushSettings> savedHistory = [];
+
+  @override
+  Future<void> saveSettings(SmartPushSettings newSettings) async {
+    if (saveError != null) {
+      throw saveError!;
+    }
+    savedHistory.add(newSettings);
+    await super.saveSettings(newSettings);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -143,15 +168,22 @@ void main() {
     await TestHarness.initialize();
   });
 
-  Future<void> pumpSmartPushSettingsPage(
+  Future<
+      ({
+        _SpySmartPushService smartPushService,
+        _MemoryPreferences storage,
+      })> pumpSmartPushSettingsPage(
     WidgetTester tester, {
     required SmartPushSettings initialSettings,
+    bool notificationPermissionResult = true,
+    Object? saveError,
+    bool wrapInNavigableRoute = false,
   }) async {
     final storage = _MemoryPreferences();
     storage.values['smart_push_settings_v2'] =
         jsonEncode(initialSettings.toJson());
     final db = _FakeDatabaseService();
-    final smartPushService = SmartPushService(
+    final smartPushService = _SpySmartPushService(
       databaseService: db,
       locationService: LocationService(),
       mmkvService: storage,
@@ -168,7 +200,7 @@ void main() {
         needsAutoStartPermission: false,
         autoStartGranted: true,
       ),
-    );
+    )..saveError = saveError;
     final settingsService = _TestSettingsService();
     addTearDown(settingsService.dispose);
     addTearDown(smartPushService.dispose);
@@ -192,13 +224,44 @@ void main() {
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           theme: appTheme.createLightThemeData(),
-          home: const SmartPushSettingsPage(),
+          home: wrapInNavigableRoute
+              ? Builder(
+                  builder: (context) => Scaffold(
+                    body: Center(
+                      child: ElevatedButton(
+                        onPressed: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => SmartPushSettingsPage(
+                                requestNotificationPermissionOverride:
+                                    () async => notificationPermissionResult,
+                              ),
+                            ),
+                          );
+                        },
+                        child: const Text('open_settings'),
+                      ),
+                    ),
+                  ),
+                )
+              : SmartPushSettingsPage(
+                  requestNotificationPermissionOverride: () async =>
+                      notificationPermissionResult,
+                ),
         ),
       ),
     );
+
+    if (wrapInNavigableRoute) {
+      await tester.tap(find.text('open_settings'));
+      await tester.pump();
+    }
+
     // 推进 _loadData 与 500ms 权限检查延迟
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pumpAndSettle();
+
+    return (smartPushService: smartPushService, storage: storage);
   }
 
   group('SmartPushSettingsPage 动画与模式切换测试', () {
@@ -316,6 +379,147 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('SmartPushSettingsPage 即时自动保存与异常回滚测试', () {
+    testWidgets('拨动主开关后不点击保存按钮直接返回，配置已自动持久化', (tester) async {
+      final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
+      final env = await pumpSmartPushSettingsPage(
+        tester,
+        initialSettings: SmartPushSettings.defaultSettings(),
+        wrapInNavigableRoute: true,
+      );
+
+      // 不再依赖 AppBar 手动保存按钮
+      expect(find.text(l10n.save), findsNothing);
+
+      // 拨动主开关开启智能推送
+      final mainSwitch = find.byType(Switch).first;
+      await tester.tap(mainSwitch);
+      await tester.pumpAndSettle();
+
+      expect(env.smartPushService.settings.enabled, isTrue);
+      expect(env.smartPushService.savedHistory.length, equals(1));
+
+      // 直接返回上级页面，持久化结果仍保留
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+
+      expect(find.text('open_settings'), findsOneWidget);
+      expect(env.smartPushService.settings.enabled, isTrue);
+      final persisted = jsonDecode(
+        env.storage.getString('smart_push_settings_v2')!,
+      ) as Map<String, dynamic>;
+      expect(persisted['enabled'], isTrue);
+    });
+
+    testWidgets('拨动每日一言开关后直接返回，配置已自动持久化', (tester) async {
+      final env = await pumpSmartPushSettingsPage(
+        tester,
+        initialSettings: SmartPushSettings.defaultSettings(),
+        wrapInNavigableRoute: true,
+      );
+
+      // 主开关关闭时页面有 2 个 Switch：第 1 个为主开关，第 2 个为每日一言开关
+      final dailyQuoteSwitch = find.byType(Switch).at(1);
+      await tester.ensureVisible(dailyQuoteSwitch);
+      await tester.tap(dailyQuoteSwitch);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+
+      expect(env.smartPushService.settings.dailyQuotePushEnabled, isTrue);
+      expect(env.smartPushService.savedHistory.length, equals(1));
+    });
+
+    testWidgets('开启主开关但通知权限被拒绝时不落盘且保持关闭', (tester) async {
+      final env = await pumpSmartPushSettingsPage(
+        tester,
+        initialSettings: SmartPushSettings.defaultSettings(),
+        notificationPermissionResult: false,
+      );
+
+      await tester.tap(find.byType(Switch).first);
+      await tester.pumpAndSettle();
+
+      expect(env.smartPushService.settings.enabled, isFalse);
+      expect(env.smartPushService.savedHistory, isEmpty);
+      expect(tester.widget<Switch>(find.byType(Switch).first).value, isFalse);
+    });
+
+    testWidgets('拖动智能模式频率滑块后立即返回，挂起防抖变更会被 flush 落盘', (tester) async {
+      final env = await pumpSmartPushSettingsPage(
+        tester,
+        initialSettings: SmartPushSettings.defaultSettings().copyWith(
+          enabled: true,
+          pushMode: PushMode.smart,
+          pushIntensity: PushIntensity.rare,
+        ),
+        wrapInNavigableRoute: true,
+      );
+
+      final sliderFinder = find.byType(Slider);
+      await tester.ensureVisible(sliderFinder);
+      final sliderWidget = tester.widget<Slider>(sliderFinder);
+      sliderWidget.onChanged?.call(PushIntensity.frequent.index.toDouble());
+      // 仅推进 50ms，仍在 300ms 防抖窗口内，尚未落盘
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(env.smartPushService.savedHistory, isEmpty);
+
+      // 立即返回上级页面，触发 PopScope / dispose flush
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+
+      expect(env.smartPushService.savedHistory.length, equals(1));
+      expect(
+        env.smartPushService.settings.pushIntensity,
+        equals(PushIntensity.frequent),
+      );
+    });
+
+    testWidgets('展开与折叠高级选项不触发磁盘写入与重调度', (tester) async {
+      final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
+      final env = await pumpSmartPushSettingsPage(
+        tester,
+        initialSettings: SmartPushSettings.defaultSettings().copyWith(
+          enabled: true,
+          pushMode: PushMode.custom,
+          showAdvancedOptions: false,
+        ),
+      );
+
+      final advancedHeaderFinder = find.text(l10n.smartPushAdvancedOptions);
+      await tester.scrollUntilVisible(
+        advancedHeaderFinder,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(advancedHeaderFinder);
+      await tester.pumpAndSettle();
+
+      await tester.tap(advancedHeaderFinder);
+      await tester.pumpAndSettle();
+
+      expect(env.smartPushService.savedHistory, isEmpty);
+    });
+
+    testWidgets('持久化抛出异常时回滚局部开关状态并展示错误提示', (tester) async {
+      final env = await pumpSmartPushSettingsPage(
+        tester,
+        initialSettings: SmartPushSettings.defaultSettings(),
+        saveError: StateError('disk_full'),
+      );
+
+      final mainSwitchFinder = find.byType(Switch).first;
+      await tester.tap(mainSwitchFinder);
+      await tester.pumpAndSettle();
+
+      expect(env.smartPushService.settings.enabled, isFalse);
+      expect(tester.widget<Switch>(mainSwitchFinder).value, isFalse);
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(find.textContaining('disk_full'), findsOneWidget);
     });
   });
 }
