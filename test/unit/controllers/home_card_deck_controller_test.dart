@@ -1120,5 +1120,223 @@ void main() {
       controller.selectSlot(HomeCardSlotId.dailyQuote, userInitiated: true);
       expect(controller.pendingLocationCue, isNull);
     });
+
+    test(
+      'concurrent onEnvironmentUpdated during initialize does not cancel initialize or drop memory slot',
+      () async {
+        final store = _FakeMemoryStore()
+          ..put(_quote(id: 'year-1', date: DateTime(2025, 6, 15, 9, 0)));
+        for (var i = 0; i < 20; i++) {
+          store.put(
+            _quote(
+              id: 'base-$i',
+              date: now.subtract(Duration(days: 40 + i)),
+              location: '示例省,示例市,常驻区',
+            ),
+          );
+        }
+        store.put(
+          _quote(
+            id: 'rare-loc-1',
+            date: now.subtract(const Duration(days: 45)),
+            location: '示例省,示例市,远行区',
+            poiName: 'MockPOI',
+          ),
+        );
+
+        final initLoadGate = Completer<List<Quote>>();
+        var loadCall = 0;
+        final selector = HomeMemorySelector(
+          loadQuotes: ({int limit = 5000}) {
+            loadCall++;
+            if (loadCall == 1) return initLoadGate.future;
+            return store.loadLightweight(limit: limit);
+          },
+          loadQuoteById: store.loadById,
+          isQuoteHidden: store.isHidden,
+          nowProvider: () => now,
+          random: Random(42),
+        );
+        final controller = HomeCardDeckController(
+          selector: selector,
+          isMemoryCardEnabled: () => true,
+          isDailyQuoteCardEnabled: () => true,
+          nowProvider: () => now,
+        );
+        addTearDown(controller.dispose);
+
+        final initFuture = controller.initialize();
+        expect(controller.isLoadingMemory, isTrue);
+
+        // 初始化尚在等待期间到达非高优地点环境更新（仅天气变化），不应作废 initialize()
+        await controller.onEnvironmentUpdated(currentWeather: 'rain');
+        expect(controller.isLoadingMemory, isTrue);
+
+        initLoadGate.complete(await store.loadLightweight());
+        await initFuture;
+
+        expect(controller.isLoadingMemory, isFalse);
+        expect(controller.activeMemory?.quote.id, 'year-1');
+        expect(controller.activeSlotId, HomeCardSlotId.memory);
+        expect(controller.shouldPlayNudgePeek, isTrue);
+
+        // 首屏回忆落地后晚到高优地点更新，不原地覆写前卡
+        await controller.onEnvironmentUpdated(
+          currentLocation: '示例省,示例市,远行区',
+          currentPoiName: 'MockPOI',
+        );
+        expect(controller.activeMemory?.quote.id, 'year-1');
+      },
+    );
+
+    test(
+      'backfills high-priority location memory after cycleNextMemory and deletion/hiding clear activeMemory',
+      () async {
+        final store = _FakeMemoryStore()
+          ..put(_quote(id: 'm1', date: DateTime(2025, 6, 15, 9, 0)))
+          ..put(_quote(id: 'm2', date: DateTime(2026, 5, 15, 9, 0)));
+
+        final controller = buildController(
+          store,
+          isMemoryEnabled: () => true,
+          isDailyQuoteEnabled: () => false,
+          initialEpoch: 1,
+        );
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        expect(controller.activeSlotId, HomeCardSlotId.memory);
+        expect(controller.activeMemory?.quote.id, 'm1');
+
+        // 用户手动换条至 m2
+        expect(await controller.cycleNextMemory(), isTrue);
+        expect(controller.activeMemory?.quote.id, 'm2');
+
+        // m1 被删除、m2 被隐藏，数据库变更同步清空当前回忆
+        store.put(
+          _quote(
+            id: 'm1',
+            date: DateTime(2025, 6, 15, 9, 0),
+            isDeleted: true,
+          ),
+        );
+        store.put(
+          _quote(id: 'm2', date: DateTime(2026, 5, 15, 9, 0)),
+          hidden: true,
+        );
+        await controller.syncWithDatabaseMutation(2);
+        expect(controller.activeMemory, isNull);
+        expect(controller.activeSlotId, HomeCardSlotId.memory);
+
+        // 后续环境更新带来新的高优地点回忆，应正常补全而不被残留标志阻断
+        for (var i = 0; i < 20; i++) {
+          store.put(
+            _quote(
+              id: 'filler-$i',
+              date: now.subtract(Duration(days: 60 + i)),
+              location: '示例省,示例市,常驻区',
+            ),
+          );
+        }
+        store.put(
+          _quote(
+            id: 'loc-recover',
+            date: now.subtract(const Duration(days: 45)),
+            location: '示例省,示例市,远行区',
+            poiName: 'MockPOI',
+          ),
+        );
+
+        await controller.onEnvironmentUpdated(
+          currentLocation: '示例省,示例市,远行区',
+          currentPoiName: 'MockPOI',
+        );
+        expect(controller.activeMemory?.quote.id, 'loc-recover');
+        expect(controller.activeSlotId, HomeCardSlotId.memory);
+      },
+    );
+
+    test(
+      'notification lock blocks concurrent initialize and onEnvironmentUpdated, and restores cleanly on unlock',
+      () async {
+        final store = _FakeMemoryStore()
+          ..put(
+              _quote(id: 'pin-1', date: now.subtract(const Duration(days: 5))))
+          ..put(_quote(id: 'year-1', date: DateTime(2025, 6, 15, 9, 0)))
+          ..put(
+            _quote(
+              id: 'rare-loc-1',
+              date: now.subtract(const Duration(days: 45)),
+              location: '示例省,示例市,远行区',
+              poiName: 'MockPOI',
+            ),
+          );
+        for (var i = 0; i < 20; i++) {
+          store.put(
+            _quote(
+              id: 'bg-$i',
+              date: now.subtract(Duration(days: 70 + i)),
+              location: '示例省,示例市,常驻区',
+            ),
+          );
+        }
+
+        final initLoadGate = Completer<List<Quote>>();
+        var loadCall = 0;
+        final selector = HomeMemorySelector(
+          loadQuotes: ({int limit = 5000}) {
+            loadCall++;
+            if (loadCall == 1) return initLoadGate.future;
+            return store.loadLightweight(limit: limit);
+          },
+          loadQuoteById: store.loadById,
+          isQuoteHidden: store.isHidden,
+          nowProvider: () => now,
+          random: Random(42),
+        );
+        final controller = HomeCardDeckController(
+          selector: selector,
+          isMemoryCardEnabled: () => true,
+          isDailyQuoteCardEnabled: () => true,
+          nowProvider: () => now,
+        );
+        addTearDown(controller.dispose);
+
+        final initFuture = controller.initialize();
+        expect(await controller.showPinnedNotificationNote('pin-1'), isTrue);
+        expect(controller.isNotificationLocked, isTrue);
+        expect(controller.isLoadingMemory, isFalse);
+        expect(controller.canAnimateToDailyQuoteFromNotification, isFalse);
+
+        // 锁定期间环境更新与慢初始化均不得覆盖锁定回忆或产出提示条
+        await controller.onEnvironmentUpdated(
+          currentLocation: '示例省,示例市,远行区',
+          currentPoiName: 'MockPOI',
+        );
+        initLoadGate.complete(await store.loadLightweight());
+        await initFuture;
+
+        expect(controller.activeMemory?.quote.id, 'pin-1');
+        expect(controller.isNotificationLocked, isTrue);
+        expect(controller.isLoadingMemory, isFalse);
+        expect(controller.pendingLocationCue, isNull);
+
+        // 解除锁定后状态与环境提示完整恢复
+        controller.focusDailyQuoteFromNotification();
+        expect(controller.isNotificationLocked, isFalse);
+        expect(controller.activeSlotId, HomeCardSlotId.dailyQuote);
+        expect(controller.canAnimateToDailyQuoteFromNotification, isFalse);
+
+        controller.selectSlot(HomeCardSlotId.memory, userInitiated: true);
+        expect(controller.canAnimateToDailyQuoteFromNotification, isTrue);
+
+        controller.selectSlot(HomeCardSlotId.dailyQuote, userInitiated: true);
+        await controller.onEnvironmentUpdated(
+          currentLocation: '示例省,示例市,远行区',
+          currentPoiName: 'MockPOI',
+        );
+        expect(controller.pendingLocationCue?.candidate.quote.id, 'rare-loc-1');
+      },
+    );
   });
 }

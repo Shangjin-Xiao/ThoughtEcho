@@ -1156,5 +1156,73 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'HomeCardDeck consumes nudge peek immediately when dragged during 650ms delay window and never reschedules',
+      (tester) async {
+        final now = DateTime(2026, 6, 15, 10, 0);
+        final yearAgoQuote = Quote(
+          id: 'year-nudge-1',
+          content: '去年今日的轻推测试回忆',
+          date: DateTime(2025, 6, 15, 9, 0).toIso8601String(),
+          location: '示例省,示例市,示例区',
+        );
+        final controller = _buildController(
+          notes: <Quote>[yearAgoQuote],
+          now: now,
+          memoryEnabled: true,
+          dailyQuoteEnabled: true,
+        );
+        addTearDown(controller.dispose);
+
+        await controller.initialize();
+        expect(controller.shouldPlayNudgePeek, isTrue);
+        expect(controller.visibleSlots, hasLength(2));
+
+        await tester.pumpWidget(
+          _wrapWithApp(
+            SizedBox(
+              width: 360,
+              height: 480,
+              child: HomeCardDeck(
+                controller: controller,
+                slotBuilder: (context, slot, isActive) {
+                  return Center(
+                    child: Text(
+                      slot.id == HomeCardSlotId.memory
+                          ? 'Memory Slot'
+                          : 'Daily Quote Slot',
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        // 触发 initState 的 postFrameCallback 调度 650ms 轻推定时器
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(controller.shouldPlayNudgePeek, isTrue);
+
+        // 在 650ms 延迟窗口内触发横向拖拽
+        final gesture = await tester.startGesture(
+          tester.getCenter(find.byType(HomeCardDeck)),
+        );
+        await gesture.moveBy(const Offset(-24, 0));
+        await tester.pump();
+
+        // 控制器与视图层状态立即同步为已消费，不再脱节
+        expect(controller.shouldPlayNudgePeek, isFalse);
+
+        await gesture.up();
+        await tester.pumpAndSettle();
+
+        // 后续控制器再次通知刷新（如环境更新）也不会重新触发轻推
+        await controller.onEnvironmentUpdated(currentWeather: 'sunny');
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.pumpAndSettle();
+        expect(controller.shouldPlayNudgePeek, isFalse);
+      },
+    );
   });
 }
