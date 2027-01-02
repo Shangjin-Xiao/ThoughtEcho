@@ -220,6 +220,7 @@ class _NoteFullEditorPageState extends State<NoteFullEditorPage> {
       GlobalKey<quill.EditorState>();
 
   bool _isOpeningLocationPicker = false;
+  bool _isPoppingAfterSave = false;
 
   void _updateState(VoidCallback fn) {
     if (!mounted) return;

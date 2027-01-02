@@ -281,6 +281,16 @@ void main() {
       state.markDocumentLoadDegraded();
       expect(notifyCount, 3);
 
+      // degradedPlainText is sticky: subsequent markDocumentLoaded() must not
+      // overwrite it or clear richTextLoadFailed.
+      state.markDocumentLoaded();
+      expect(
+        state.documentLoadState,
+        NoteEditorDocumentLoadState.degradedPlainText,
+      );
+      expect(state.richTextLoadFailed, isTrue);
+      expect(notifyCount, 3);
+
       state.dispose();
     });
 

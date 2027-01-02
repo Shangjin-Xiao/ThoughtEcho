@@ -39,7 +39,7 @@ extension _NoteEditorBuild on _NoteFullEditorPageState {
         child: PopScope(
           canPop: false,
           onPopInvokedWithResult: (didPop, result) async {
-            if (didPop || _mediaState.isPersisting) {
+            if (didPop || _isPoppingAfterSave || _mediaState.isPersisting) {
               return;
             }
             // 有未保存的内容，提示用户
@@ -136,7 +136,8 @@ extension _NoteEditorBuild on _NoteFullEditorPageState {
                           : Icon(Icons.save),
                       tooltip: l10n.save,
                       onPressed: _editorState.isLoadingFullQuote ||
-                              _mediaState.isSaving
+                              _mediaState.isSaving ||
+                              _isPoppingAfterSave
                           ? null
                           : _saveContent,
                     );

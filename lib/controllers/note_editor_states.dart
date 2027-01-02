@@ -408,7 +408,8 @@ class NoteEditorState extends ChangeNotifier {
   }
 
   void markDocumentLoaded() {
-    if (_disposed || _documentLoadState == NoteEditorDocumentLoadState.loaded) {
+    if (_disposed ||
+        _documentLoadState != NoteEditorDocumentLoadState.loading) {
       return;
     }
     _documentLoadState = NoteEditorDocumentLoadState.loaded;

@@ -363,8 +363,11 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
 
   Future<bool> _saveContent({bool popOnSuccess = true}) async {
     // Set the guard before the first await so every save entry point, including
-    // the app-bar action, is protected from rapid repeated taps during persistence.
-    if (_mediaState.isPersisting) return false;
+    // the app-bar action, is protected from rapid repeated taps during
+    // persistence or while the route is already popping after a save.
+    if (!mounted || _isPoppingAfterSave || _mediaState.isPersisting) {
+      return false;
+    }
 
     _editorState.cancelDraftSave();
     _editorState.suspendDraftAutoSave();
@@ -372,14 +375,13 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
     final db = Provider.of<DatabaseService>(context, listen: false);
     final l10n = AppLocalizations.of(context);
     bool saveSucceeded = false;
-    int? saveGeneration;
+    final int saveGeneration = _mediaState.beginSave(
+      status: l10n.preparingProcess,
+    );
     final List<String> movedToPermanentForThisSave = [];
 
     try {
       logDebug('开始保存笔记内容...');
-      if (mounted) {
-        saveGeneration = _mediaState.beginSave(status: l10n.preparingProcess);
-      }
 
       if (widget.initialQuote?.id != null) {
         final hydrated = await _awaitFullQuoteHydration();
@@ -568,6 +570,7 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
               AppLocalizations.of(context).noteSaved,
             );
             if (popOnSuccess) {
+              _isPoppingAfterSave = true;
               Navigator.of(context).pop(true);
             }
           }
@@ -591,6 +594,7 @@ extension _NoteEditorSaveAndDraft on _NoteFullEditorPageState {
               AppLocalizations.of(context).noteSaved,
             );
             if (popOnSuccess) {
+              _isPoppingAfterSave = true;
               Navigator.of(context).pop(true);
             }
           }

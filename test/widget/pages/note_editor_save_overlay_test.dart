@@ -375,4 +375,98 @@ void main() {
 
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'popOnSuccess prevents re-entrant save and double-pop during exit transition',
+      (tester) async {
+    final saveCompleter = Completer<void>();
+    databaseService.saveCompleter = saveCompleter;
+    bool? poppedResult;
+    var rootRoutePopCount = 0;
+
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<DatabaseService>.value(value: databaseService),
+        ChangeNotifierProvider<SettingsService>.value(
+          value: _TestSettingsService(),
+        ),
+        ChangeNotifierProvider<FeatureGuideService>(
+          create: (_) => _TestFeatureGuideService(),
+        ),
+      ],
+      child: MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: const [
+          ...AppLocalizations.localizationsDelegates,
+          FlutterQuillLocalizations.delegate,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Builder(
+          builder: (context) => PopScope(
+            onPopInvokedWithResult: (didPop, result) {
+              if (didPop) rootRoutePopCount++;
+            },
+            child: Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () async {
+                    poppedResult = await Navigator.of(context).push<bool>(
+                      MaterialPageRoute(
+                        builder: (_) => const NoteFullEditorPage(
+                          initialContent: 'Pop guard test content',
+                          skipDefaultMetadataAutofill: true,
+                        ),
+                      ),
+                    );
+                  },
+                  child: const Text('Open Editor'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // Open editor route on top of parent route
+    await tester.tap(find.text('Open Editor'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NoteFullEditorPage), findsOneWidget);
+
+    // Tap AppBar save button (popOnSuccess: true)
+    final saveButtonFinder = find.descendant(
+      of: find.byType(AppBar),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is IconButton && widget.tooltip == 'Save',
+      ),
+    );
+    await tester.tap(saveButtonFinder);
+    await tester.pump();
+    expect(databaseService.addQuoteCallCount, 1);
+
+    // Complete save -> triggers Navigator.pop(true), route begins exit transition
+    saveCompleter.complete();
+    await _flushDraftIo(tester);
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // Editor is still mounted during exit transition; save button must stay
+    // disabled and Ctrl+S must not trigger a second save or pop the parent.
+    expect(tester.widget<IconButton>(saveButtonFinder).onPressed, isNull);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyS);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyS);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // Finish exit transition and 320ms completion timer
+    await tester.pumpAndSettle();
+
+    expect(poppedResult, isTrue);
+    expect(databaseService.addQuoteCallCount, 1);
+    expect(databaseService.updateQuoteCallCount, 0);
+    expect(rootRoutePopCount, 0);
+    expect(find.text('Open Editor'), findsOneWidget);
+    expect(find.byType(NoteFullEditorPage), findsNothing);
+  });
 }
